@@ -1513,6 +1513,7 @@
     h += '<div class="lg-row"><svg class="sym" viewBox="0 0 16 12"><line x1="1" y1="6" x2="15" y2="6" stroke="#e3b341" stroke-dasharray="3 2"/></svg>way home</div>';
     h += `<div class="lg-row">${Ico.svg('boat', 'di-lg t-boat')}alarm: a boat (twin truth)</div>`;
     h += '<div class="lg-row"><svg class="sym" viewBox="0 0 16 12"><circle cx="8" cy="6" r="4.5" fill="none" stroke="#8b949e" stroke-width="1.2" stroke-dasharray="2 1.5"/></svg>alarm: nothing there</div>';
+    h += '<div class="lg-row"><svg class="sym" viewBox="0 0 16 12"><circle cx="8" cy="6" r="4.5" fill="none" stroke="#e3b341" stroke-width="1.2" stroke-dasharray="2 1.5"/></svg>alarm: the source does not say what it was</div>';
     h += '<div class="lg-row"><svg class="sym" viewBox="0 0 16 12"><path d="M1 3 H8 V9 H15" fill="none" stroke="rgba(201,209,217,.5)"/></svg>sector boundary</div>';
     if (S.site) {
       h += '<h3>Sectors</h3><table class="sec-t"><tbody>';
@@ -1864,12 +1865,15 @@
         const fade = clamp(1 - (age - 120) / 60, 0.15, 1);
         const base = this.m2px(40);
         ctx.lineWidth = 1.6;
-        if (m.boat) { ctx.setLineDash([]); ctx.strokeStyle = `rgba(245,158,11,${0.95 * fade})`; }
+        // The publisher says if it was a boat (true), nothing (false), or not at all (an alarm of unknown cause).
+        const verdict = m.boat === true ? 'boat' : m.boat === false ? 'false' : 'alarm';
+        if (verdict === 'boat') { ctx.setLineDash([]); ctx.strokeStyle = `rgba(245,158,11,${0.95 * fade})`; }
+        else if (verdict === 'alarm') { ctx.setLineDash([3, 2]); ctx.strokeStyle = `rgba(227,179,65,${0.9 * fade})`; }
         else { ctx.setLineDash([3, 2]); ctx.strokeStyle = `rgba(139,148,158,${0.9 * fade})`; }
         ctx.beginPath();
         ctx.arc(px, py, Math.max(5, base), 0, Math.PI * 2);
         ctx.stroke();
-        if (m.boat) Ico.draw(ctx, 'boat', px, py, clamp(Math.max(5, base) * 1.15, 11, 18), `rgba(245,196,81,${0.95 * fade})`);
+        if (verdict === 'boat') Ico.draw(ctx, 'boat', px, py, clamp(Math.max(5, base) * 1.15, 11, 18), `rgba(245,196,81,${0.95 * fade})`);
         if (age < 4) {
           const k = age / 4;
           ctx.globalAlpha = 1 - k;
@@ -1879,7 +1883,7 @@
           ctx.globalAlpha = 1;
         }
         ctx.setLineDash([]);
-        if (age < 60) this.label(ctx, m.boat ? 'boat' : 'false alarm', px + Math.max(5, base) + 4, py - 6, m.boat ? '#f5c451' : '#8b949e');
+        if (age < 60) this.label(ctx, verdict === 'boat' ? 'boat' : verdict === 'false' ? 'false alarm' : 'alarm', px + Math.max(5, base) + 4, py - 6, verdict === 'boat' ? '#f5c451' : verdict === 'false' ? '#8b949e' : '#e3b341');
       }
 
       // Sector labels, with the owner: above the alarm marks, so that a mark never hides a number.
