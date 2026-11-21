@@ -1038,7 +1038,7 @@ async fn get_cache(State(app): State<App>, axum::extract::Path((kind, id)): axum
     if app.cfg.kind != Kind::Hub || !(kind == "releases" || kind == "models") || !plain_name(&id) {
         return Err(fail(StatusCode::NOT_FOUND, "no such artifact here"));
     }
-    std::fs::read(app.cache_dir(&kind).join(&id)).map_err(|_| fail(StatusCode::NOT_FOUND, format!("{id} is not in this hub's cache")))
+    tokio::fs::read(app.cache_dir(&kind).join(&id)).await.map_err(|_| fail(StatusCode::NOT_FOUND, format!("{id} is not in this hub's cache")))
 }
 
 async fn post_stop(State(app): State<App>) -> Json<DeviceState> {
