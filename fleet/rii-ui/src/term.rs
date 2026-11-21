@@ -497,18 +497,40 @@ pub fn parse(line: &str, root: &Path, nodes: &[String]) -> Result<Parsed, String
 }
 
 /// On the box only the box's own releases may be sent to the drones: a stub release onto real PX4 vehicles would be
-/// wrong. Every path-like word of run, rollout and preflight must be under payloads/brain-px4*.
+/// wrong. Every project (the positional word of run, rollout and preflight), every model path and every other word
+/// that looks like a path must be under payloads/brain-px4* — `.` and `payloads` are not.
 fn box_guard(profile: Profile, args: &[String]) -> Result<(), String> {
-    if profile != Profile::Box || !args.first().is_some_and(|s| ["run", "rollout", "preflight"].contains(&s.as_str())) {
-        return Ok(());
-    }
-    for a in &args[1..] {
-        let v = a.split_once('=').map_or(a.as_str(), |x| x.1);
-        if v.contains('/') && !v.trim_start_matches("./").starts_with("payloads/brain-px4") {
-            return Err(format!("'{v}': mission control of the box sends only the box's releases (payloads/brain-px4*) to its drones"));
+    let Some(spec) = args.first().filter(|_| profile == Profile::Box).and_then(|sub| SPECS.iter().find(|s| s.name == sub && ["run", "rollout", "preflight"].contains(&s.name))) else { return Ok(()) };
+    let mut words = args[1..].iter();
+    while let Some(a) = words.next() {
+        // The words that name a place: the positionals, and the values of the flags that take a project or a model.
+        let mut places: Vec<&str> = Vec::new();
+        if a.starts_with('-') && a.len() > 1 && a.parse::<f64>().is_err() {
+            let (name, inline) = a.split_once('=').map_or((a.as_str(), None), |(n, v)| (n, Some(v)));
+            if let Some(kind) = spec.flags.iter().find(|f| f.0 == name).and_then(|f| f.1) {
+                let value = inline.or_else(|| words.next().map(String::as_str));
+                if matches!(kind, V::Project | V::Model) {
+                    places.extend(value);
+                }
+            } else {
+                places.extend(inline);
+            }
+        } else {
+            places.push(a);
+        }
+        for v in places {
+            if !is_box_release(v) {
+                return Err(format!("'{v}': mission control of the box sends only the box's releases (payloads/brain-px4*) to its drones"));
+            }
         }
     }
     Ok(())
+}
+
+/// `payloads/brain-px4*` (and what is inside it), however it is spelled (`./`, a double slash, a trailing slash).
+fn is_box_release(v: &str) -> bool {
+    let mut c = Path::new(v).components().filter(|c| !matches!(c, Component::CurDir));
+    matches!((c.next(), c.next()), (Some(Component::Normal(a)), Some(Component::Normal(b))) if a == "payloads" && b.to_string_lossy().starts_with("brain-px4"))
 }
 
 /// One command of a job.
@@ -964,6 +986,28 @@ mod tests {
         assert!(box_guard(Profile::Box, &a("rollout payloads/brain-px4-demo-sky --skip-preflight")).is_ok());
         assert!(box_guard(Profile::Box, &a("run payloads/brain-v1 --node d2")).is_err());
         assert!(box_guard(Profile::Box, &a("rollout payloads/brain-v2 --waves 1,3")).is_err());
+    }
+
+    #[test]
+    fn the_box_takes_only_a_brain_px4_project_whatever_the_word_looks_like() {
+        let guard = |l: &str| box_guard(Profile::Box, &l.split_whitespace().map(String::from).collect::<Vec<_>>());
+        // a word without a slash is a project too: the repository root and the folder of all payloads are not releases
+        for bad in ["rollout .", "rollout payloads", "run payloads --node d2", "preflight .", "preflight payloads/brain-v2 --seeds 1-3", "rollout payloads/brain-px4-demo --model payloads/models/x.toml", "rollout --model=payloads/models/x.toml payloads/brain-px4-demo", "rollout payloads/brain-px4-demo-sky ../x"] {
+            assert!(guard(bad).is_err(), "{bad}");
+        }
+        for good in [
+            "rollout payloads/brain-px4-demo --skip-preflight --wind=0,0 --gust 0",
+            "rollout ./payloads/brain-px4-demo-high/ --waves 1,3",
+            "run payloads/brain-px4-demo --node d2 --node d3 --node d4",
+            "preflight payloads/brain-px4 --seeds 1-3 --drones 2",
+            "rollout payloads/brain-px4-demo --model payloads/brain-px4-demo/model.toml",
+            "status",
+            "rollouts 3",
+            "health --node d2",
+        ] {
+            assert!(guard(good).is_ok(), "{good}");
+        }
+        assert!(box_guard(Profile::Local, &["rollout".into(), ".".into()]).is_ok(), "only the box is guarded");
     }
 
     #[test]
