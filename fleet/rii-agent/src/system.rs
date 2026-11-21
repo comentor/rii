@@ -215,9 +215,18 @@ pub(crate) fn report(cache: &Cache, i: Inputs) -> SystemReport {
 
 // ───────────────────────── commands and files ─────────────────────────
 
-/// stdout of a short command, None when it is not there, fails or takes longer than `secs`.
+/// stdout of a short command, None when it is not there, fails or takes longer than `secs`. The output
+/// is read WHILE the command runs: a pipe holds 64 KiB, and a command that writes more would wait for a
+/// reader that only comes after it has ended.
 fn run(prog: &str, args: &[&str], secs: u64) -> Option<String> {
     let mut child = Command::new(prog).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).env("LC_ALL", "C").spawn().ok()?;
+    let mut pipe = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut pipe, &mut out);
+        let _ = tx.send(out);
+    });
     let until = Instant::now() + Duration::from_secs(secs);
     loop {
         match child.try_wait() {
@@ -231,9 +240,8 @@ fn run(prog: &str, args: &[&str], secs: u64) -> Option<String> {
             Ok(None) => std::thread::sleep(Duration::from_millis(10)),
         }
     }
-    let mut out = String::new();
-    std::io::Read::read_to_string(&mut child.stdout.take()?, &mut out).ok()?;
-    Some(out)
+    // The command has ended; a child of it that kept the pipe open must not hold this up either.
+    String::from_utf8(rx.recv_timeout(Duration::from_secs(2)).ok()?).ok()
 }
 
 fn first_line(s: Option<String>) -> Option<String> {
@@ -466,7 +474,7 @@ fn gpus() -> (Vec<GpuInfo>, String) {
         let cuda = run(&smi, &[], 5).and_then(|t| t.split("CUDA Version:").nth(1).and_then(|x| x.split_whitespace().next()).map(str::to_string));
         let q = run(&smi, &["--query-gpu=name,driver_version,memory.used,memory.total,temperature.gpu,utilization.gpu", "--format=csv,noheader,nounits"], 5);
         return match q {
-            Some(t) => (nvidia_csv(&t, cuda), format!("{smi}")),
+            Some(t) => (nvidia_csv(&t, cuda), smi),
             None => (Vec::new(), format!("{smi} is there but did not answer (no driver loaded?)")),
         };
     }
@@ -676,5 +684,17 @@ mod tests {
         let v = report(&cache, inputs()).vehicle.unwrap();
         assert_eq!((v.simulated, v.source.as_deref(), v.report["gps"]["fix"].is_null()), (Some(true), Some("twin"), true));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_command_that_writes_more_than_a_pipe_holds_is_still_read() {
+        // 300 KB is more than the 64 KiB a pipe holds: it used to wait for a reader until the timeout.
+        let t0 = Instant::now();
+        let out = run("sh", &["-c", "yes x | head -c 300000"], 10).expect("the output arrives");
+        assert_eq!(out.len(), 300_000);
+        assert!(t0.elapsed() < Duration::from_secs(5), "and without waiting for the timeout");
+        assert_eq!(run("sh", &["-c", "echo hi; exit 3"], 5), None, "a failing command gives nothing");
+        assert_eq!(run("sh", &["-c", "sleep 5"], 0), None, "a command that is too slow gives nothing");
+        assert_eq!(first_line(run("sh", &["-c", "echo hi"], 5)).as_deref(), Some("hi"));
     }
 }
