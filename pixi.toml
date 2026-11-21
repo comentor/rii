@@ -37,9 +37,10 @@ test = { cmd = "cargo build --locked --release --manifest-path fleet/Cargo.toml 
 # the mini fleet manager (docs/rii.md)
 # the fleet CLI against fleet.toml; e.g. pixi run rii status · pixi run rii rollout payloads/brain-v2
 rii = { cmd = "bash scripts/rii.sh", description = "The fleet CLI against fleet.toml, e.g. pixi run rii status, pixi run rii rollout payloads/brain-v2" }
-# one device agent by hand; needs RII_TOKEN in the environment, see the README ("Run one agent by hand")
+# one device agent by hand (scripts/agent.sh); needs RII_TOKEN in the environment: the README's "Honest limits" has the bullet
+# "A token for a manual `pixi run agent`" (how to make one and where it must be the same)
 # e.g. pixi run agent --name d1 --kind drone --index 1 --listen 127.0.0.1:7711 --root out/rii/d1
-agent = { cmd = "bash scripts/agent.sh", description = "Run one device agent by hand (needs RII_TOKEN; see the README), e.g. pixi run agent --name d1 --kind drone --index 1 --listen 127.0.0.1:7711 --root out/rii/d1" }
+agent = { cmd = "bash scripts/agent.sh", description = "Run one device agent by hand (needs RII_TOKEN: see the token bullet in the README's Honest limits), e.g. pixi run agent --name d1 --kind drone --index 1 --listen 127.0.0.1:7711 --root out/rii/d1" }
 # 2 hubs + 4 drones on localhost and the whole rollout story; `pixi run demo-local down` stops them
 demo-local = { cmd = "bash scripts/demo-local.sh", description = "2 hubs and 4 drones on localhost and the whole rollout story; `pixi run demo-local down` stops them" }
 # the real brains, one process per drone: 4 drones + 2 hubs on localhost (kinematic bodies, Zenoh peers), a
@@ -56,5 +57,5 @@ ui = { cmd = "bash scripts/ui.sh", description = "Mission control on http://127.
 # the real brains flying real PX4 SITL drones on that machine (bc world): `pixi run swarm-box up|down|status|ui` (docs/brain.md)
 swarm-box = { cmd = "bash scripts/swarm-box.sh", description = "With the simulator (optional): the real brains flying PX4 SITL drones on the Linux machine, needs BOX=user@host (up, down, status, ui)" }
 # the live boat detector of drone 1 in Rerun; the node runs on the simulator machine
-# (ssh "$BOX" '$ROBOLAB_DETECTOR_DIR/live/run.sh start', default dir robolab-detector; docs/detector.md, "Live")
+# (ssh "$BOX" "${ROBOLAB_DETECTOR_DIR:-robolab-detector}/live/run.sh start"; docs/detector.md, "Live")
 live-view = { cmd = "bash -c 'rerun --connect rerun+http://${RII_BOX_HOST:?set RII_BOX_HOST to the host of the simulator machine}:9877/proxy'", description = "With the simulator (optional): the live boat detector of drone 1 in Rerun; needs RII_BOX_HOST (the simulator machine)" }
