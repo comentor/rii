@@ -25,6 +25,7 @@ while [ $# -gt 0 ]; do
     --no-replay) NO_REPLAY=1 ;;
     --zenoh) ZENOH=1; NO_REPLAY=1 ;;
     --no-open) OPEN=0 ;;
+    -h|--help) awk 'NR > 1 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "$0"; exit 0 ;;   # the head comment, up to the first line that is not one
     --) shift; EXTRA+=("$@"); break ;;
     *) echo "unknown option: $1 (see the head of scripts/ui.sh)" >&2; exit 2 ;;
   esac

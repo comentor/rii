@@ -46,7 +46,7 @@ while [ $# -gt 0 ]; do
     --model) MODEL="$2"; shift 2 ;;
     --light) LIGHT="$2"; shift 2 ;;
     --detached) DETACHED=1; shift ;;
-    -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) awk 'NR > 1 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "$0"; exit 0 ;;   # the head comment, up to the first line that is not one
     *) echo "unknown option $1 (swarm-local.sh --help)" >&2; exit 2 ;;
   esac
 done

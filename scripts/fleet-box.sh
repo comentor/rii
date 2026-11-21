@@ -211,6 +211,8 @@ fi
 
 # ── on the Mac ────────────────────────────────────────────────────────────────────────────────────
 # BOX is checked here, not at the top: the --on-box half runs on the box itself, over ssh, where BOX is not set
+usage() { awk 'NR > 1 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "$0"; }   # the head comment, up to the first line that is not one
+case "${1:-}" in -h|--help|help) usage; exit 0 ;; esac
 BOX=${BOX:?set BOX=user@host (or an ssh alias) of the Linux machine that runs the simulator (no default)}
 cmd=${1:-}; [ $# -gt 0 ] && shift
 # FLEET_BOX_SSH_OPTS: extra ssh options; mission control (rii-ui) sets "-o BatchMode=yes -o ConnectTimeout=5" so that a box
@@ -294,5 +296,5 @@ EOF
     echo "RII_TOKEN=... RII_BOX=$BOX RII_FLEET=$OUT/fleet.toml RII_SITE=$HERE/patrol/site-bc \\"
     echo "  ${UI[*]}"
     ;;
-  *) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) usage; exit 2 ;;
 esac

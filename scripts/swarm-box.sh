@@ -2,8 +2,8 @@
 # The real brains flying real PX4 SITL drones on the box over the bc (Nanaimo) world. Run it on the Mac.
 # docs/brain.md ("On the box").
 #
-#   swarm-box.sh up [--drones 2,3,4] [--hubs] [--no-sync]   sync the repo to box:~/robolab-brain, build the brain
-#                                                             there, start one brain per drone (+ the two hubs)
+#   swarm-box.sh up [--drones 2,3,4] [--no-hubs] [--no-sync]   sync the repo to box:~/robolab-brain, build the brain
+#                                                             there, start one brain per drone and the two hubs (--no-hubs: drones only)
 #   swarm-box.sh down                                         stop every process this script started on the box
 #   swarm-box.sh status                                       processes, the last state line of every drone
 #   swarm-box.sh take N | release N                           a Zenoh stand-in for a pilot's mode switch (d N)
@@ -94,6 +94,8 @@ fi
 
 # ── on the Mac ────────────────────────────────────────────────────────────────────────────────────
 # BOX is checked here, not at the top: the --on-box half runs on the box itself, over ssh, where BOX is not set
+usage() { awk 'NR > 1 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "$0"; }   # the head comment, up to the first line that is not one
+case "${1:-}" in -h|--help|help) usage; exit 0 ;; esac
 BOX=${BOX:?set BOX=user@host (or an ssh alias) of the Linux machine that runs the simulator (no default)}
 DRONES=2,3,4 HUBS=1 SYNC=1
 cmd=${1:-}; [ $# -gt 0 ] && shift
@@ -138,5 +140,5 @@ Listening only (no UI):
   fleet/target/release/brain --role watch --site patrol/site-bc --connect tcp/$IP:7752,tcp/$IP:7753,tcp/$IP:7754
 EOF
     ;;
-  *) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) usage; exit 2 ;;
 esac
