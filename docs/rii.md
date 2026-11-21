@@ -108,7 +108,10 @@ history; today it is a boat-detector parameter file (`payloads/models/boat-good.
    `POST /install?release=<id>` (or `?model=<id>`): the drone takes the bytes from its **home hub**
    (`--hub name=url`, the first is home) itself, checks the hash against the id **before** unpacking (foreign
    bytes are refused), goes to the next hub if the home hub refuses or is unreachable, and does it only on the
-   pad (`docked`). The rollout record has a `release.fetch` step for every drone (hub, bytes, ms); the agent's
+   pad (`docked`): the check is made when the command arrives and **again right before the old load is stopped**
+   (the environment may take minutes), so a drone that took off meanwhile answers `409 not on the pad any more`
+   and tries again at its next landing, with the environment already made. The agent's connection to a hub times
+   out after 5 s, so a black-holed hub costs a few seconds, not the OS's two minutes. The rollout record has a `release.fetch` step for every drone (hub, bytes, ms); the agent's
    event is `release.fetch`. `rii status` shows the hub's real cache (releases · models · bytes), and
    `GET /system` shows the same in the `cache` field. `rii rollout --direct` keeps the old path (the CLI sends
    the bytes to every drone) for a fleet without hubs.
@@ -158,7 +161,8 @@ What the agent does when a release has a `pixi.lock` (`fleet/rii-agent/src/lib.r
    No load receives `RII_TOKEN`.
 5. If the install fails, the answer is 422 with the tail of pixi's stderr; **the old load keeps running, the
    history has not moved**, and the half-installed `.pixi` is removed. `rii` counts this as red and stops the
-   rollout.
+   rollout. The same holds when a later step fails (`pixi shell-hook` does not give the activation, the new load
+   does not start): the environment is removed (`env.removed`) and the files of the release stay.
 
 **Rollback** is `POST /rollback`: the previous folder already has its environment and its record, so the agent
 only restarts the load with the recorded activation: **no pixi call, no network** (a test counts the pixi
@@ -195,11 +199,40 @@ links.
 
 ## On the device's disk (`--root`)
 
-`releases/<id>/` (old ones stay for rollback, the last `--keep` are kept); in it `.pixi/` and `.rii-env.json`
+`releases/<id>/` (old ones stay for rollback; after a switch the agent removes the oldest ones in `history.json`
+beyond the last `--keep`, never the current release or the one before it; a release that is not in the history,
+as on a hub, is never removed: see "Known limits"); in it `.pixi/` and `.rii-env.json`
 if the release had a `pixi.lock`; `history.json`, `payload.pid.json`, `models/`, `model-history.json`,
 `work/` (`health.json`, `docked`, `scenario.json`, `run.log`). State files are written atomically (tmp + fsync + rename + fsync of the folder); a `history.json` that cannot be read is an error state (`error` in `/state`, all changes are rejected with 409), not an "empty device". After a restart the agent brings up the
 current release itself (with its recorded environment); on SIGTERM it stops the load. The agent looks for pixi
 in this order: `--pixi` / `RII_PIXI`, then `PIXI_EXE`, `pixi` in `PATH`, `~/.pixi/bin/pixi`.
+
+## Known limits
+
+What the code does not do, so that nobody finds it out in the field. Each is a choice for now, not an oversight.
+
+- **Report freshness uses the drone's clock.** A `Report` carries `at` as the drone wrote it; `rii` and the
+  hub (which keeps the newer `at`) judge a report fresh or newer by it. A drone with no RTC or NTP, off by more
+  than the presence window (30 s), is never fresh (the canary aborts); a clock stepped back makes a hub ignore
+  that drone's new reports until `at` passes the old value. Keep the clocks of the drones on a time source. The
+  fix is for the hub to stamp when it received a report and for the readers to judge by that (a field in
+  `rii_proto::Report`, the hub's PUT, and the places in `rii` and `rii-ui` that read `at`).
+- **Environments are removed only for what the agent knows.** On a failed activation and on `rollback --to`
+  (the releases skipped over) the environment is deleted. A release that is not in `history.json` (for example
+  one a hub unpacked while it stored the archive) keeps its folder and any `.pixi` until someone removes it;
+  `prune` never touches an id it cannot rank, because a history that cannot be read must not make a release
+  look unused. Releases are small, environments are not: on a hub with a `pixi.lock` release, clean by hand.
+- **The hub's cache keeps `--keep` × 2 artifacts of each kind** (the newest by modification time), while the
+  releases on a drone's disk are pruned to `--keep` by the history. The sentence "the last `--keep` are kept"
+  is about the device's `releases/`, not about the hub's cache.
+- **Memory.** `POST /runs` and `POST /models` read the whole body into memory (the limit is 512 MiB), and
+  `rii` sends a release in one request. A hub serves a cached artifact by reading the file with tokio's file API (off the
+  async workers), but the whole artifact is still in memory while it is sent. For the sizes of a release
+  or a model on a drone this is fine; a multi-gigabyte model needs a streaming body.
+- **A release that reaches a drone by `POST /runs` is not held to the pad**; it is the operator's command, like
+  `POST /rollback`. Only the pull path (`/install`, the reconcile loop) waits for the pad.
+- **A payload with no `pixi.lock` inherits the agent's environment** (all but `RII_TOKEN`); see
+  `docs/interfaces.md` §4. With a lock it gets only its own environment and the allow-listed variables.
 
 ## What is real and what is stubbed
 
@@ -211,6 +244,9 @@ Real:
 
 Stubbed or weak:
 - The brain is a stub; its health numbers come from the twin, not from a flight.
+  `brain-stub` is drone `RII_INDEX` of `RII_FLEET_SIZE` (default 4; not `RII_FLEET`, the CLI's fleet file): an index
+  outside 1..`RII_FLEET_SIZE`, for example an agent started without `--index`, is refused at start instead of
+  flying as someone else. It writes `work/docked` whole (a temporary file, then a rename).
 - The boat-detector model (layer 2) is a parameter file (two probabilities), not a network; the numbers are
   invented. The perception network is a separate process, not the boat detector, and it does not fly in the twin.
 - A device runs one load: in `demo-three` perception **replaces** `brain-stub` on the drones (there is no brain
@@ -239,14 +275,14 @@ also still talk to drones directly.
 `device, release, model, generation, rollout, wave, set_at`, plus the scenario the stub flies and the
 gate (the health bounds and the numbers that must be reported), so the CLI never has to reach the drone:
 the agent writes `work/scenario.json` itself. A drone writes back a `Report`: what it runs, the
-generation it acted on, a state (`idle · pending · fetch-failed · settling · converged · refused ·
-self-rollback`), the reason, its latest health and where it fetched from. A hub keeps both as files
+generation it acted on, a state (`idle · held · pending · fetch-failed · settling · converged · refused ·
+broken · self-rollback`), the reason, its latest health and where it fetched from. A hub keeps both as files
 (`desired/<device>.json`, `reports/<device>.json`) and serves `PUT/GET /desired/<device>`,
 `GET /desired`, `PUT/GET /reports/<device>`, `GET /reports` (docs/interfaces.md §1).
 
 **Convergence: read repair, no gossip.** The higher generation wins; ties are broken by `set_at`, then by
 the JSON text, so every hub and drone picks the same winner. The CLI writes to every hub it can reach,
-with generation = 1 + the highest it reads from any hub. A drone reads **all** hubs (home first), takes
+with generation = 1 + the highest it reads from any hub **or the drone itself reports** (`seen_generation`; a drone ignores a generation that is not above what it handled, so a hub that was replaced and forgot its records must not hand out a number the drone has already passed). A drone reads **all** hubs (home first), takes
 the newest record and PUTs it back to any hub that answered with an older one or none. So a hub that
 missed a write catches up the next time any drone asks. Hubs do not talk to each other. Known gap: the
 generation is read from the reachable hubs only; if the CLI could see only a hub that is stale and later
@@ -255,7 +291,8 @@ decides (this assumes clocks that are roughly right).
 
 **Reconcile on the drone.** Every `--reconcile-ms` (default 2000; tests use 100-200) the agent asks its
 hubs, only while it may switch (`docked`, or the payload is not running at all, which is the one
-exception: a dead payload may be replaced). Airborne, it asks and switches nothing. If the newest record
+exception: a dead payload may be replaced). Airborne, it asks and switches nothing, and a switch that was
+started on the pad is stopped at the last moment if the drone took off while the environment was made ready. If the newest record
 differs from what it runs it fetches (the existing hash-checked path), installs, switches, flies its
 sortie, then evaluates its own health with the record's gate and POSTs the report. A separate loop keeps
 reporting (so a long `pixi install` does not make the drone look lost). State survives a restart in
