@@ -239,3 +239,66 @@ fn the_default_site_is_nanaimo_with_its_operating_point() {
     assert!(site_dir().join("site.json").exists());
     assert_eq!(twin::site_operating_point(&site_dir()), Some((84.0, 200.0)));
 }
+
+// ───────────────────────────── input the run must not panic on ─────────────────────────────
+
+#[test]
+fn a_fleet_the_site_cannot_hold_is_an_error_to_ask_about() {
+    let s = site();
+    let v2 = Logic::parse("v2").unwrap();
+    let pads: usize = s.hubs.iter().map(|h| h.pads as usize).sum();
+    assert!(twin::check(&s, &Config { fleet: vec![v2; pads], ..base() }).is_ok());
+    let e = twin::check(&s, &Config { fleet: vec![v2; pads + 1], ..base() }).unwrap_err();
+    assert!(e.contains("more drones than pads"), "{e}");
+    // Drone ids are a byte: 256 drones fail on that even where there are pads for them.
+    let mut roomy = (*s).clone();
+    roomy.hubs.iter_mut().for_each(|h| h.pads = 255);
+    let e = twin::check(&roomy, &Config { fleet: vec![v2; 256], ..base() }).unwrap_err();
+    assert!(e.contains("at most 255"), "{e}");
+    assert!(twin::check(&roomy, &Config { fleet: vec![v2; 255], ..base() }).is_ok());
+}
+
+#[test]
+fn a_site_whose_hubs_or_pads_do_not_fit_a_byte_is_refused() {
+    let dir = std::env::temp_dir().join(format!("twin-site-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let hub = |pads: &str| format!(r#"{{"name": "a", "local_m": [0.0, 0.0], "z_m": 0.0, "pads": {pads}}}"#);
+    let load = |hubs: Vec<String>| {
+        std::fs::write(dir.join("site.json"), format!(r#"{{"bbox": {{"rows": 1, "cols": 1}}, "grid": {{"sp_m": 30.0}}, "hubs": [{}]}}"#, hubs.join(","))).unwrap();
+        load_site(&dir).err().unwrap_or_else(|| "loaded".to_string())
+    };
+    let e = load(vec![hub("300")]);
+    assert!(e.contains("hubs[0].pads") && e.contains("300"), "{e}");
+    let e = load(vec![hub("2.5")]);
+    assert!(e.contains("not a whole number"), "{e}");
+    let e = load((0..257).map(|_| hub("2")).collect());
+    assert!(e.contains("at most 256"), "{e}");
+    // In range, the error is the missing rasters, not the hubs.
+    let e = load(vec![hub("255"), hub("2")]);
+    assert!(e.contains("sectors.npy"), "{e}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A writer on a full disk.
+struct Full;
+
+impl std::io::Write for Full {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::other("disk full"))
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_trace_that_cannot_be_written_is_reported_and_the_run_still_ends() {
+    let cfg = Config { minutes: 1.0, ..base() };
+    let o = run(site(), &cfg, Some(&mut Full));
+    assert!(o.trace_error.as_deref().is_some_and(|e| e.contains("disk full")), "{:?}", o.trace_error);
+    assert!(o.summary["freshness_whole_run"].is_object(), "the summary is whole");
+    let mut buf = Vec::new();
+    let ok = run(site(), &cfg, Some(&mut buf));
+    assert!(ok.trace_error.is_none() && !buf.is_empty());
+    assert_eq!(ok.summary, o.summary, "the numbers do not depend on the trace");
+}

@@ -108,6 +108,12 @@ fn parse() -> Result<Args, String> {
     Ok(a)
 }
 
+/// An error that is the machine's, not the command line's (a folder that cannot be made, a full disk): say it and stop.
+fn fail(msg: String) -> ! {
+    eprintln!("twin: {msg}");
+    std::process::exit(1)
+}
+
 fn main() {
     let Args { mut cfg, site: site_dir, out, trace: want_trace, pads, health, swath, agl } = match parse() {
         Ok(v) => v,
@@ -139,12 +145,20 @@ fn main() {
         s.hubs.iter_mut().for_each(|h| h.pads = n);
         site = std::sync::Arc::new(s);
     }
-    std::fs::create_dir_all(&out).expect("create the output folder");
+    if let Err(e) = twin::check(&site, &cfg) {
+        eprintln!("twin: {e}");
+        std::process::exit(2);
+    }
+    std::fs::create_dir_all(&out).unwrap_or_else(|e| fail(format!("cannot create the output folder {}: {e}", out.display())));
     let started = Instant::now();
     let outcome = if want_trace {
-        let mut w = BufWriter::new(std::fs::File::create(out.join("trace.jsonl")).expect("create trace.jsonl"));
+        let path = out.join("trace.jsonl");
+        let mut w = BufWriter::new(std::fs::File::create(&path).unwrap_or_else(|e| fail(format!("cannot create {}: {e}", path.display()))));
         let o = run(site, &cfg, Some(&mut w));
-        w.flush().unwrap();
+        if let Some(e) = &o.trace_error {
+            fail(format!("cannot write {}: {e}", path.display()));
+        }
+        w.flush().unwrap_or_else(|e| fail(format!("cannot write {}: {e}", path.display())));
         o
     } else {
         run(site, &cfg, None)
@@ -153,7 +167,8 @@ fn main() {
     let mut summary = outcome.summary;
     summary["wall_ms"] = serde_json::json!((wall_ms * 10.0).round() / 10.0);
     summary["speedup"] = serde_json::json!((outcome.sim_seconds / (wall_ms / 1000.0)).round());
-    std::fs::write(out.join("summary.json"), serde_json::to_string_pretty(&summary).unwrap() + "\n").expect("write summary.json");
+    let summary_path = out.join("summary.json");
+    std::fs::write(&summary_path, serde_json::to_string_pretty(&summary).unwrap() + "\n").unwrap_or_else(|e| fail(format!("cannot write {}: {e}", summary_path.display())));
 
     let f = &summary["freshness_after_warmup"];
     println!("fleet            {}", summary["config"]["fleet"]);

@@ -39,14 +39,23 @@ pub fn load_site(dir: &Path) -> Result<Arc<Site>, String> {
     let cols = v["bbox"]["cols"].as_u64().ok_or("bbox.cols")? as usize;
     let cell_m = v["grid"]["sp_m"].as_f64().ok_or("grid.sp_m")?;
     let mut hubs = vec![];
-    for (i, h) in v["hubs"].as_array().ok_or("hubs")?.iter().enumerate() {
+    let hubs_json = v["hubs"].as_array().ok_or("hubs")?;
+    for (i, h) in hubs_json.iter().enumerate() {
+        let id = u8::try_from(i).map_err(|_| format!("hubs: {} hubs, at most 256 (ids are a byte)", hubs_json.len()))?;
+        let pads = match h.get("pads").filter(|p| !p.is_null()) {
+            None => 2,
+            Some(p) => {
+                let n = p.as_u64().ok_or_else(|| format!("hubs[{i}].pads: {p} is not a whole number"))?;
+                u8::try_from(n).map_err(|_| format!("hubs[{i}].pads: {n} pads, at most 255"))?
+            }
+        };
         hubs.push(Hub {
-            id: i as u8,
+            id,
             name: h["name"].as_str().unwrap_or("hub").to_string(),
             x: h["local_m"][0].as_f64().ok_or("hub.local_m")?,
             y: h["local_m"][1].as_f64().ok_or("hub.local_m")?,
             z: h["z_m"].as_f64().ok_or("hub.z_m")?,
-            pads: h["pads"].as_u64().unwrap_or(2) as u8,
+            pads,
         });
     }
     let sectors = npy::read_u8(&dir.join("sectors.npy"), rows, cols)?;
@@ -184,17 +193,57 @@ struct Acc {
 pub struct Outcome {
     pub summary: Value,
     pub sim_seconds: f64,
+    /// The first error the trace writer returned, if any. The run goes on without a trace after it and the summary is
+    /// complete, but the trace file is cut off there.
+    pub trace_error: Option<String>,
+}
+
+/// Whether a drone fleet can fly from this site: every drone needs a pad to start on, and drone ids are a byte (1..=255).
+/// A caller that takes its numbers from a user (the binary does) asks first; [`run`] panics on a fleet that fails it.
+pub fn check(site: &Site, cfg: &Config) -> Result<(), String> {
+    let pads: usize = site.hubs.iter().map(|h| h.pads as usize).sum();
+    if cfg.fleet.len() > pads {
+        return Err(format!("more drones than pads: {} drones, {pads} pads in the site", cfg.fleet.len()));
+    }
+    if cfg.fleet.len() > u8::MAX as usize {
+        return Err(format!("{} drones, at most 255 (ids are a byte)", cfg.fleet.len()));
+    }
+    Ok(())
+}
+
+/// A writer that keeps the first error and swallows every write after it, so a full disk cannot panic the run.
+struct Sticky<'a> {
+    inner: &'a mut dyn Write,
+    error: Option<std::io::Error>,
+}
+
+impl Write for Sticky<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.error.is_none() {
+            if let Err(e) = self.inner.write_all(buf) {
+                self.error = Some(e);
+            }
+        }
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Runs the patrol. The trace (one JSON object per line) goes to `trace` if given.
-pub fn run(site: Arc<Site>, cfg: &Config, mut trace: Option<&mut dyn Write>) -> Outcome {
+pub fn run(site: Arc<Site>, cfg: &Config, trace: Option<&mut dyn Write>) -> Outcome {
+    if let Err(e) = check(&site, cfg) {
+        panic!("{e}");
+    }
+    let mut sink = trace.map(|inner| Sticky { inner, error: None });
+    let mut trace: Option<&mut dyn Write> = sink.as_mut().map(|s| s as &mut dyn Write);
     let p = cfg.params.clone();
     let dt = 0.1;
     let steps = (cfg.minutes * 60.0 / dt).round() as u64;
     let mut rng = Rng(cfg.seed);
     let n = site.n();
-    let total_pads: usize = site.hubs.iter().map(|h| h.pads as usize).sum();
-    assert!(cfg.fleet.len() <= total_pads, "more drones than pads");
+    // check() above holds the fleet to the pads and to 255 drones, so ids fit a byte.
 
     // Drones start charged, on the pads, filling the hubs in order.
     let mut drones: Vec<Drone> = vec![];
@@ -202,7 +251,7 @@ pub fn run(site: Arc<Site>, cfg: &Config, mut trace: Option<&mut dyn Write>) -> 
     for h in &site.hubs {
         for _ in 0..h.pads {
             if slot < cfg.fleet.len() {
-                let id = slot as u8 + 1;
+                let id = (slot + 1) as u8;
                 drones.push(Drone {
                     id,
                     brain: Brain::new(id, cfg.fleet[slot], site.clone(), p.clone(), cfg.initial_age),
@@ -636,7 +685,8 @@ pub fn run(site: Arc<Site>, cfg: &Config, mut trace: Option<&mut dyn Write>) -> 
         "killed_sector_retaken_after_s": match (cfg.kill, reassigned_at) { (Some((_, at)), Some(t)) => Some(round1(t - at)), _ => None },
         "drones": per_drone,
     });
-    Outcome { summary, sim_seconds: steps as f64 * dt }
+    let trace_error = sink.and_then(|s| s.error).map(|e| e.to_string());
+    Outcome { summary, sim_seconds: steps as f64 * dt, trace_error }
 }
 
 fn round1(v: f64) -> f64 {
