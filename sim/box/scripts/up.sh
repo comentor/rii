@@ -5,7 +5,7 @@
 #          Mac and pushed by sim/sync.sh), else PX4's Tools/simulation/gz/worlds/<world>.sdf.
 #          "bc" = Nanaimo, BC (real lat/lon): scripts/up.sh gz_x500_mono_cam_down bc   (run on the box 2026-11-19)
 # Env:   SIM_MEM_MAX (default 8G) hard RAM cap for gz sim; GZ_SERVER_CONFIG (default: ours, without
-#        PX4's GstCameraSystem); GALLIUM_DRIVER (default d3d12).
+#        PX4's GstCameraSystem); GALLIUM_DRIVER (default d3d12 on WSL2, i.e. where /dev/dxg exists; not set elsewhere).
 #        PX4_GZ_MODEL_POSE "x,y,z,roll,pitch,yaw" spawn pose; default for our worlds: "spawn" in world/<world>.json.
 #        PX4_HOME_LAT/LON/ALT  default for our worlds whose world/<world>.json has spherical.px4_home (bc): its
 #                 lat_deg/lon_deg/elevation_m = the WORLD ORIGIN (px4-rc.gzsim v1.17 sends them to
@@ -62,9 +62,12 @@ export GZ_SIM_SERVER_CONFIG_PATH=${GZ_SERVER_CONFIG:-$SIM_DIR/gz/server-nogst.co
 # our models first: gz/models (mono_cam shadow = the camera budget), world/models (bc_terrain)
 export GZ_SIM_RESOURCE_PATH=$SIM_DIR/gz/models:$SIM_DIR/world/models:$SIM_DIR/world:$GZ_SIM_RESOURCE_PATH
 # WSL2: headless EGL (surfaceless) defaults to llvmpipe = CPU rendering (camera RTF ~0.12).
-# Mesa's D3D12 Gallium driver renders on the NVIDIA GPU via /dev/dxg.
-export GALLIUM_DRIVER=${GALLIUM_DRIVER:-d3d12}
-export MESA_D3D12_DEFAULT_ADAPTER_NAME=${MESA_D3D12_DEFAULT_ADAPTER_NAME:-NVIDIA}
+# Mesa's D3D12 Gallium driver renders on the NVIDIA GPU via /dev/dxg, so it is the default only where /dev/dxg exists. On a
+# native Linux box nothing is forced (its own GPU driver renders); an exported GALLIUM_DRIVER / adapter name is kept either way.
+if [ -e /dev/dxg ]; then
+  export GALLIUM_DRIVER=${GALLIUM_DRIVER:-d3d12}
+  export MESA_D3D12_DEFAULT_ADAPTER_NAME=${MESA_D3D12_DEFAULT_ADAPTER_NAME:-NVIDIA}
+fi
 
 WORLD_SDF=$PX4_GZ_WORLDS/$WORLD.sdf
 if [ -f "$SIM_DIR/world/$WORLD.sdf" ]; then
@@ -103,7 +106,7 @@ fi
 SIM_MEM_MAX=${SIM_MEM_MAX:-8G}
 nohup systemd-run --user --scope -q -p MemoryMax=$SIM_MEM_MAX -p MemorySwapMax=0 \
   gz sim --verbose=1 -r -s "$WORLD_SDF" > "$LOG/gz.log" 2>&1 &
-echo "gz sim started (world=$WORLD_SDF, partition=$GZ_PARTITION, MemoryMax=$SIM_MEM_MAX, config=$GZ_SIM_SERVER_CONFIG_PATH, GALLIUM_DRIVER=$GALLIUM_DRIVER)"
+echo "gz sim started (world=$WORLD_SDF, partition=$GZ_PARTITION, MemoryMax=$SIM_MEM_MAX, config=$GZ_SIM_SERVER_CONFIG_PATH, GALLIUM_DRIVER=${GALLIUM_DRIVER:-unset})"
 for _ in $(seq 1 300); do
   gz topic -l 2>/dev/null | grep -q "^/world/$WORLD/clock" && break
   sleep 0.2

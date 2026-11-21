@@ -57,8 +57,9 @@ placed objects and one light. Everything is a deterministic function of (world, 
   them in boat-sized clumps. It also adds lit lamps and windows on the shore.
 
 **Capture** (`detector/capture.py`). The apt `gz.sim8` Python server runs in-process, one per worker, each
-in its own `GZ_PARTITION=detector-N`. Workers run server-only with no GstCameraSystem, `GALLIUM_DRIVER=d3d12`,
-and no PX4. Each worker sits in its own `systemd-run --user --scope -p MemoryMax=2G -p MemorySwapMax=0`
+in its own `GZ_PARTITION=detector-N`. Workers run server-only with no GstCameraSystem, with `GALLIUM_DRIVER=d3d12`
+(set by default only where `/dev/dxg` exists, i.e. on WSL2; on a native Linux box nothing is forced, and an exported value
+is kept) and no PX4. Each worker sits in its own `systemd-run --user --scope -p MemoryMax=2G -p MemorySwapMax=0`
 scope. For every frame it sets the camera pose, waits for a frame rendered after the move, and records
 the camera and boat poses that Gazebo reports. Four workers capture ~15 scenes/min. One bc server is
 0.87 GB RSS and +0.76 GB VRAM, and its first frame comes after ~5 s. A worker waits while MemAvailable is

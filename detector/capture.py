@@ -7,7 +7,7 @@ the pixi env. The gz-sim server runs INSIDE this process (gz.sim8.Server), so:
     (pgrep / pkill "^gz sim") neither see it nor kill it;
   * GZ_PARTITION=detector keeps every topic and service apart from any other running simulation;
   * server-only, the detector server config (= sim/box/gz/server-nogst.config: no GstCameraSystem),
-    GALLIUM_DRIVER=d3d12 (GPU rendering in WSL), one 640x480 camera.
+    GALLIUM_DRIVER=d3d12 on WSL2 (/dev/dxg exists: GPU rendering; elsewhere nothing is forced), one 640x480 camera.
 
     python3 capture.py --all ~/robolab-detector/scenes [--split train,val,test,demo] [--workers 5] [--mem-max 2G]
     python3 capture.py ~/robolab-detector/scenes/train/1000          # one scene (what --all runs), GZ_PARTITION from env
@@ -58,8 +58,10 @@ def env_for(world_dir, partition="detector"):
     e["GZ_IP"] = "127.0.0.1"
     e["GZ_SIM_RESOURCE_PATH"] = f"{world_dir}/models:{world_dir}"
     e["GZ_SIM_SERVER_CONFIG_PATH"] = os.path.join(DET_DIR, "gz", "detector-server.config")
-    e["GALLIUM_DRIVER"] = e.get("GALLIUM_DRIVER", "d3d12")
-    e["MESA_D3D12_DEFAULT_ADAPTER_NAME"] = e.get("MESA_D3D12_DEFAULT_ADAPTER_NAME", "NVIDIA")
+    if os.path.exists("/dev/dxg"):                  # WSL2: Mesa's D3D12 driver renders on the GPU (else EGL falls back to llvmpipe, CPU)
+        e["GALLIUM_DRIVER"] = e.get("GALLIUM_DRIVER", "d3d12")
+        e["MESA_D3D12_DEFAULT_ADAPTER_NAME"] = e.get("MESA_D3D12_DEFAULT_ADAPTER_NAME", "NVIDIA")
+    # native Linux with a GPU driver: nothing is forced here (set GALLIUM_DRIVER yourself if the box needs it)
     e.pop("GZ_SIM_SYSTEM_PLUGIN_PATH", None)
     return e
 
