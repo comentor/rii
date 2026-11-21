@@ -734,6 +734,14 @@ struct Watched {
     took_over: u32,
 }
 
+/// Telemetry goes out twice a second: a drone silent for this many wall seconds counts as gone.
+const SILENT_AFTER_S: f64 = 5.0;
+
+/// Whether a telemetry record is recent enough to be believed at wall time `now_s` (its `t` is the sender's unix time).
+fn is_live(v: &Value, now_s: f64) -> bool {
+    v["t"].as_f64().is_some_and(|t| now_s - t < SILENT_AFTER_S)
+}
+
 fn run_watch(cli: &Cli, site: Arc<patrol_core::Site>, netcfg: NetCfg) -> Result<()> {
     let session = brain::net::session(&netcfg)?;
     let w = Arc::new(Mutex::new(Watched::default()));
@@ -793,10 +801,13 @@ fn run_watch(cli: &Cli, site: Arc<patrol_core::Site>, netcfg: NetCfg) -> Result<
         }
         let sim = drones.iter().filter_map(|v| v["sim_t"].as_f64()).fold(0.0, f64::max);
         let first = *first_sim.get_or_insert(sim);
-        let air = drones.iter().filter(|v| v["airborne"] == true).count();
+        let now_s = unix_now();
+        // A drone that has stopped talking (dead, or its process gone) is not in the air and owns nothing any more, whatever
+        // its last telemetry said.
+        let air = drones.iter().filter(|v| is_live(v, now_s) && v["airborne"] == true).count();
         let mut owners: BTreeMap<u64, u32> = BTreeMap::new();
         for v in &drones {
-            if v["sector_owned"] == true && v["state"] != "OFFLINE" {
+            if is_live(v, now_s) && v["sector_owned"] == true && v["state"] != "OFFLINE" {
                 if let Some(s) = v["sector"].as_u64() {
                     *owners.entry(s).or_default() += 1;
                 }
@@ -828,7 +839,7 @@ fn run_watch(cli: &Cli, site: Arc<patrol_core::Site>, netcfg: NetCfg) -> Result<
                 (Some(s), false) => format!(" s{s}?"),
                 _ => String::new(),
             };
-            let fresh = v["t"].as_f64().is_some_and(|t| unix_now() - t < 3.0);
+            let fresh = is_live(v, now_s);
             line += &format!(" | {} {short}{sec} {:.0}%{}", v["device"].as_str().unwrap_or("?"), v["battery"].as_f64().unwrap_or(0.0) * 100.0, if fresh { "" } else { " (silent)" });
         }
         line += &format!(" | air {air}");
@@ -873,3 +884,15 @@ fn run_watch(cli: &Cli, site: Arc<patrol_core::Site>, netcfg: NetCfg) -> Result<
     std::process::exit(0);
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_silent_drone_is_not_believed_whatever_its_last_telemetry_said() {
+        let rec = |t: f64| json!({"kind": "drone", "t": t, "airborne": true, "sector_owned": true});
+        assert!(is_live(&rec(100.0), 102.0));
+        assert!(!is_live(&rec(100.0), 106.0), "silent for more than SILENT_AFTER_S");
+        assert!(!is_live(&json!({"kind": "drone", "airborne": true}), 100.0), "no time stamp, no belief");
+    }
+}
