@@ -1,7 +1,7 @@
 #!/bin/bash
 # run_all.sh - one command, from the Mac: retrain the boat detector for a world and fetch the results.
 #
-#   WORLD=bc detector/run_all.sh                  the whole recipe (under an hour on the box, see docs/detector.md)
+#   WORLD=bc detector/run_all.sh                  the whole recipe (about 35 minutes on the box by the measured steps, docs/detector.md)
 #   WORLD=bc FROM=train detector/run_all.sh       reuse the captured scenes, retrain and re-measure
 #
 # 1. detector/sync.sh push: code, the box pixi env manifest (+ lock), sim/world/$WORLD (read-only copy)

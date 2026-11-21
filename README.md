@@ -77,7 +77,7 @@ sim/sync.sh                                               # push sim/box and the
 sim/box/scripts/fleet.sh 4 bc                             # on the Linux machine: four PX4 drones over Nanaimo
 scripts/swarm-box.sh up                                   # the real brains on drones 2 to 4, with both hubs
 scripts/swarm-box.sh ui                                   # prints the commands for the page over Zenoh
-WORLD=bc detector/run_all.sh                              # retrain both detectors, about 1.5 hours
+WORLD=bc detector/run_all.sh                              # retrain both detectors, about 35 minutes by the measured steps
 ```
 
 Never start the simulation with `make px4_sitl gz_x500_mono_cam*`: PX4's camera plugin leaks about 100 MB a second. `sim/box/scripts/up.sh` uses our server config without it. `detector/run_all.sh` has not been run as one call from scratch (its parts have), and it does not change `payloads/models/*.toml`: that stays a manual step. `pixi run live-view` connects to `$RII_BOX_HOST` (the Linux machine's host name; no default). The live detector node needs `detector/live/boats_layout.json`, which is not in this repository (it holds absolute paths of the machine it was made on): make it once on the Linux machine with `detector/live/make_layout.py`.

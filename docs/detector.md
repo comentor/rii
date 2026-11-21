@@ -394,8 +394,9 @@ Knobs: `STEPS` (16000), `TRAIN` / `VAL` / `TEST` (100 / 40 / 40 scenes), `WORKER
 
 **Measured time on the box.** Capture of 182 scenes with 4 workers takes ~11 min (9.2 min for 158 scenes
 plus 1.3 min for 24). Training takes 9 min per model, and eval → export → bench → demo 2.5 min.
-`FROM=train` therefore takes ~21 min. Scene building and labelling were not timed but are short. The whole
-recipe should take under an hour.
+`FROM=train` therefore takes ~21 min (two models of 9 min, then 2.5 min). Scene building and labelling were not timed but
+are short. The whole recipe is therefore about 35 minutes (11 + 21 + a few for the scenes and labels); that sum is derived
+from the measured steps, not timed as one call.
 
 **Human steps after a retrain:**
 
