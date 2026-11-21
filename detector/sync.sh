@@ -1,6 +1,6 @@
 #!/bin/bash
 # sync.sh - the repo is the source of truth for the detector; this pushes it to the box.
-#   detector/sync.sh            detector/            -> box:$DET_DIR/        (code; never touches .pixi/ scenes/ runs/ logs/)
+#   detector/sync.sh            detector/            -> box:$DET_DIR/        (code, infer.py as a real file; never touches .pixi/ scenes/ runs/ logs/)
 #                               detector/box/pixi.toml (+ pixi.lock) -> box:$DET_DIR/pixi.toml
 #                               sim/world/<world>/   -> box:$DET_DIR/world/<world>/    (read-only copy of the world)
 #                               sim/box/gz/server-nogst.config minus PX4's OpticalFlow plugin -> box:$DET_DIR/gz/detector-server.config
@@ -15,8 +15,12 @@ DET=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(dirname "$DET")
 case "${1:-push}" in
   push)
+    # detector/infer.py is a git symlink to payloads/perception-boat/app/infer.py. It is pushed as the file it points to (-L): a
+    # link would arrive dangling and every script that does `import infer` (make_golden.py, demo.py, live/perceive.py) would fail.
+    # A checkout that turned the link into a text file (Windows without symlinks) has nothing to push: stop here, not 30 minutes in.
+    grep -q '^import ' "$DET/infer.py" || { echo "$DET/infer.py is not Python: clone on Linux, macOS or WSL2 (git symlinks)" >&2; exit 1; }
     ssh "$BOX" "mkdir -p $DET_DIR/gz $DET_DIR/world $DET_DIR/logs"
-    rsync -a --itemize-changes --exclude '.pixi/' --exclude 'scenes/' --exclude 'runs/' --exclude 'logs/' --exclude 'out/' \
+    rsync -aL --itemize-changes --exclude '.pixi/' --exclude 'scenes/' --exclude 'runs/' --exclude 'logs/' --exclude 'out/' \
       --exclude 'world/' --exclude 'worlds/' --exclude 'box/' --exclude '__pycache__/' --exclude 'pixi.toml' --exclude 'pixi.lock' "$DET/" "$BOX:$DET_DIR/"
     rsync -a --itemize-changes "$DET/box/pixi.toml" "$BOX:$DET_DIR/pixi.toml"
     [ -f "$DET/box/pixi.lock" ] && rsync -a --itemize-changes "$DET/box/pixi.lock" "$BOX:$DET_DIR/pixi.lock"
