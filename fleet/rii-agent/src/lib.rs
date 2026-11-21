@@ -438,6 +438,9 @@ impl App {
         }
         if let Ok(mut f) = tokio::fs::OpenOptions::new().create(true).append(true).open(&path).await {
             let _ = f.write_all(format!("{line}\n").as_bytes()).await;
+            // A tokio file hands its bytes to a helper thread: without this the line may still be on its
+            // way when the file is dropped, and a reader (the log follower, a test) would not see it yet.
+            let _ = f.flush().await;
         }
         drop(_one);
         let _ = self.log.send(line);
@@ -716,13 +719,7 @@ impl App {
         self.say(format!("[agent] release {id}: started '{}' (pid {pid}; environment: {})", argv.join(" "), env.note)).await;
         for (tag, pipe) in [("out", child.stdout.take().map(|p| Box::new(p) as Box<dyn tokio::io::AsyncRead + Unpin + Send>)), ("err", child.stderr.take().map(|p| Box::new(p) as _))] {
             if let Some(p) = pipe {
-                let app = self.clone();
-                tokio::spawn(async move {
-                    let mut lines = BufReader::new(p).lines();
-                    while let Ok(Some(l)) = lines.next_line().await {
-                        app.say(if tag == "err" { format!("[stderr] {l}") } else { l }).await;
-                    }
-                });
+                tokio::spawn(self.clone().pump_output(tag, p));
             }
         }
         let done = Arc::new(AtomicBool::new(false));
@@ -750,6 +747,30 @@ impl App {
         self.starts.lock().unwrap().count += 1;
         inner.running = Some(Running { pid, stop_timeout: m.stop_timeout_seconds.unwrap_or(10), done, command: argv, started_at: now() });
         Ok(())
+    }
+
+    /// Copies one of the payload's output pipes to the log, line by line. A line that is not UTF-8
+    /// is logged with the bad bytes replaced; the pipe is read until the payload closes it, whatever
+    /// it holds, because a reader that stops makes the payload's next write fail with EPIPE.
+    async fn pump_output(self, tag: &str, pipe: impl tokio::io::AsyncRead + Unpin) {
+        let mut r = BufReader::new(pipe);
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            match r.read_until(b'\n', &mut buf).await {
+                Ok(0) => return,
+                Ok(_) => {
+                    let line = String::from_utf8_lossy(&buf);
+                    let line = line.trim_end_matches(['\n', '\r']);
+                    self.say(if tag == "err" { format!("[stderr] {line}") } else { line.to_string() }).await;
+                }
+                Err(e) => {
+                    self.say(format!("[agent] reading the payload's output failed ({e}); the rest of it is dropped")).await;
+                    let _ = tokio::io::copy(&mut r, &mut tokio::io::sink()).await;
+                    return;
+                }
+            }
+        }
     }
 
     /// Drops the oldest releases beyond `keep`; never the current one or the one before it.
@@ -1385,5 +1406,26 @@ mod tests {
         assert!(is_same_process(&real));
         assert!(!is_same_process(&PayloadPid { started: "Thu Jan  1 00:00:00 1970".into(), ..real.clone() }), "same pid, other start time");
         assert!(!is_same_process(&PayloadPid { pid: 0, ..real }), "pid 0 is never a payload");
+    }
+
+    /// An app in a folder of its own; `pixi` is the `fake-pixi` script of that folder (see `fake_pixi`).
+    fn test_app(tag: &str, kind: Kind, hubs: Vec<HubRef>) -> (PathBuf, App) {
+        let d = std::env::temp_dir().join(format!("rii-agent-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let cfg = AgentCfg { name: "d".into(), kind, root: d.clone(), token: "tok-12345".into(), index: 1, keep: 3, hubs, pixi: d.join("fake-pixi"), reconcile_ms: 0 };
+        let (_, app) = build(cfg).unwrap();
+        (d, app)
+    }
+
+    #[tokio::test]
+    async fn a_line_that_is_not_utf8_does_not_stop_the_reading_of_the_payloads_output() {
+        let (d, app) = test_app("pump", Kind::Drone, vec![]);
+        app.clone().pump_output("out", &b"a\xffb\nnext\r\nlast without a newline"[..]).await;
+        app.clone().pump_output("err", &b"oops\xc3\n"[..]).await;
+        let log = std::fs::read_to_string(app.work().join("run.log")).unwrap();
+        let lines: Vec<&str> = log.lines().collect();
+        assert_eq!(lines, vec!["a\u{fffd}b", "next", "last without a newline", "[stderr] oops\u{fffd}"], "{log:?}");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
