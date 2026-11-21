@@ -742,8 +742,8 @@
     h += '<div class="kv"><span class="k">pads</span><span class="v"><span class="pads">';
     for (const p of pads) {
       h += p.occupied_by
-        ? `<span class="pad occ t-${devClass(p.occupied_by)}">${p.pad} ${esc(p.occupied_by)}${p.charging ? ' ⚡' : ''}</span>`
-        : `<span class="pad">${p.pad} free</span>`;
+        ? `<span class="pad occ t-${devClass(p.occupied_by)}">${esc(p.pad)} ${esc(p.occupied_by)}${p.charging ? ' ⚡' : ''}</span>`
+        : `<span class="pad">${esc(p.pad)} free</span>`;
     }
     h += '</span></span></div>';
     if (site) {
