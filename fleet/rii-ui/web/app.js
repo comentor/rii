@@ -1915,6 +1915,7 @@
 
       // Sector labels, with the owner: above the alarm marks, so that a mark never hides a number.
       const fr = (S.hdr.fresh && S.hdr.fresh.sectors) || [];
+      const secBoxes = []; // where the sector labels are: a drone's label keeps out of them
       for (const s of S.site.sector_info) {
         const [px, py] = this.toPx(s.centroid[0], s.centroid[1]);
         const owner = Object.values(S.tel).find((t) => t.kind === 'drone' && t.sector === s.id && t.sector_owned);
@@ -1929,6 +1930,7 @@
         ctx.roundRect(px - w / 2, py - 11, w, 22, 4);
         ctx.fill();
         ctx.stroke();
+        secBoxes.push({ x: px - w / 2, y: py - 11, w, h: 22 });
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
         ctx.fillStyle = '#c9d1d9';
@@ -2011,7 +2013,15 @@
         ctx.fill();
         Ico.draw(ctx, iconOf(name), px, py, 20, rgb(name), p.h);
         const bt = t.battery != null ? ` ${Math.round(t.battery * 100)}%` : '';
-        this.label(ctx, `${name}${bt}`, px + 19, py - 13, rgb(name));
+        // The label sits up and to the right of the drone; where that would cover a sector label it moves to the next
+        // corner (down-right, up-left, down-left).
+        const text = `${name}${bt}`;
+        ctx.font = '600 12px "SF Mono", ui-monospace, Menlo, monospace';
+        const lw = ctx.measureText(text).width;
+        const spots = [[px + 19, py - 13], [px + 19, py + 15], [px - 19 - lw, py - 13], [px - 19 - lw, py + 15]];
+        const clear = ([x, y]) => !secBoxes.some((b) => x < b.x + b.w && x + lw > b.x && y + 8 > b.y && y - 8 < b.y + b.h);
+        const [lx, ly] = spots.find(clear) || spots[0];
+        this.label(ctx, text, lx, ly, rgb(name));
       }
 
       // North, scale, wind, and what this is.
