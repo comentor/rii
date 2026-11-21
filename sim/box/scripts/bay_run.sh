@@ -25,7 +25,7 @@ mkdir -p "$LOG"
 cd "$SIM_DIR"
 # activate the pixi env in this shell (also runs env.sh: px4_msgs overlay, ROS_DOMAIN_ID) and start the
 # binaries directly: no pixi wrapper processes in the RSS numbers
-set +u; eval "$(~/.pixi/bin/pixi shell-hook --manifest-path "$SIM_DIR/pixi.toml")"; set -u   # activate.d scripts use unset vars
+set +u; eval "$("${PIXI:-$HOME/.pixi/bin/pixi}" shell-hook --manifest-path "$SIM_DIR/pixi.toml")"; set -u   # activate.d scripts use unset vars
 scope() { local mem=$1; shift; systemd-run --user --scope -q -p MemoryMax=$mem -p MemorySwapMax=0 "$@"; }
 
 [ -n "$(sim_pgrep -x px4)" ] || { echo "PX4 is not running: scripts/up.sh gz_x500_mono_cam_down $WORLD first" >&2; exit 1; }

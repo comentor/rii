@@ -10,7 +10,7 @@
 #        PX4_HOME_LAT/LON/ALT  default for our worlds whose world/<world>.json has spherical.px4_home (bc): its
 #                 lat_deg/lon_deg/elevation_m = the WORLD ORIGIN (px4-rc.gzsim v1.17 sends them to
 #                 /world/<world>/set_spherical_coordinates, which sets the origin; the SDF says the same).
-#                 bay has no px4_home: nothing is exported, as before.
+#                 a world without px4_home: nothing is exported (PX4 uses its own default home).
 #        GCS_IP   if set, an extra MAVLink link (UDP, local port 14560 -> GCS_IP:14550) and the
 #                 GCS-loss failsafe is reset to the airframe value (NAV_DLL_ACT 2 = RTL): a GCS that sends
 #                 HEARTBEATs must then be connected, else PX4 does not pass its pre-arm checks.

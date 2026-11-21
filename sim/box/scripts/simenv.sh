@@ -20,7 +20,7 @@ fi
 SIM_PARTITION=${SIM_PARTITION:-sim}
 export GZ_PARTITION=$SIM_PARTITION
 export GZ_IP=127.0.0.1
-PX4_DIR=$HOME/PX4-Autopilot
+PX4_DIR=${PX4_DIR:-$HOME/PX4-Autopilot}   # the PX4 v1.17 checkout, built for px4_sitl_default (mag_fix.py reads the same variable)
 PX4_BUILD=$PX4_DIR/build/px4_sitl_default
 BIN=$PX4_BUILD/bin
 
