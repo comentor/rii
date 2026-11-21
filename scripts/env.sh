@@ -1,5 +1,6 @@
 # Sourced by the scripts: where the binaries and the local fleet live.
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$(dirname "${BASH_SOURCE[0]}")/pids.sh"   # pids_stop & co: a stale pids file never gets an unrelated process killed
 BIN="$ROOT/fleet/target/release"
 # RII_PORT_BASE moves the whole local fleet (hubs base+1, base+2; drones base+11..14) to other ports,
 # RII_STATE moves its state; with a port base the registry is generated into the state dir.

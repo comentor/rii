@@ -20,7 +20,7 @@ BASE="${SWARM_PORT_BASE:-7740}"
 
 down() {
   if [ -f "$SW/pids" ]; then
-    while read -r pid; do kill "$pid" 2> /dev/null; done < "$SW/pids"
+    pids_stop "$SW/pids" "$PID_RE_BRAIN" # only what is still a brain
     rm -f "$SW/pids"
     sleep 0.5
   fi

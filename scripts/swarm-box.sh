@@ -29,12 +29,12 @@ if [ "${1:-}" = "--on-box" ]; then
   BIN=$PWD/fleet/target/release/brain
   mkdir -p "$OUT"
   cmd=$1; shift
+  source "$HERE/scripts/pids.sh"
   stop_all() {
     if [ -f "$OUT/pids" ]; then
-      # TERM: a brain lands nothing and flies nothing on its own after this; PX4 then runs its offboard-loss failsafe
-      while read -r pid; do kill "$pid" 2>/dev/null || true; done < "$OUT/pids"
-      sleep 1
-      while read -r pid; do kill -9 "$pid" 2>/dev/null || true; done < "$OUT/pids"
+      # TERM: a brain lands nothing and flies nothing on its own after this; PX4 then runs its offboard-loss failsafe.
+      # Only a pid that is still a brain is signalled (the file may be stale after a reboot); then KILL what is left.
+      pids_stop "$OUT/pids" "$PID_RE_BRAIN" 1
       rm -f "$OUT/pids"
     fi
   }
@@ -80,7 +80,7 @@ if [ "${1:-}" = "--on-box" ]; then
       ;;
     down) stop_all; echo "swarm stopped" ;;
     status)
-      [ -f "$OUT/pids" ] && while read -r pid; do kill -0 "$pid" 2>/dev/null && echo "alive $pid $(tr '\0' ' ' < /proc/$pid/cmdline | cut -c1-120)" || echo "DEAD  $pid"; done < "$OUT/pids" || echo "nothing started"
+      [ -f "$OUT/pids" ] && while read -r pid; do if pid_is_ours "$pid" "$PID_RE_BRAIN"; then echo "alive $pid $(pid_cmdline "$pid" | cut -c1-120)"; else echo "DEAD  $pid"; fi; done < "$OUT/pids" || echo "nothing started"
       for f in "$OUT"/d*/state.jsonl; do [ -f "$f" ] && echo "$(basename "$(dirname "$f")"): $(tail -n1 "$f")"; done
       free -m | awk 'NR==2 {print "MemAvailable MB:", $7}' ;;
     take|release)

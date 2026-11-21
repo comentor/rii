@@ -16,7 +16,7 @@ write_fleet() {
 
 down() {
   if [ -f "$STATE/pids" ]; then
-    while read -r pid; do kill "$pid" 2>/dev/null || true; done < "$STATE/pids" # a dead one is already stopped
+    pids_stop "$STATE/pids" "$PID_RE_AGENT" # only what is still a rii-agent; a dead one is already stopped
     rm -f "$STATE/pids"
     sleep 0.5
   fi

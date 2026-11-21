@@ -47,7 +47,7 @@ build() {
 running() { # every agent of the last start still alive
   [ -f "$STATE/pids" ] || return 1
   local n=0
-  while read -r pid; do kill -0 "$pid" 2>/dev/null || return 1; n=$((n + 1)); done < "$STATE/pids"
+  while read -r pid; do pid_is_ours "$pid" "$PID_RE_AGENT" || return 1; n=$((n + 1)); done < "$STATE/pids"
   [ "$n" -gt 0 ]
 }
 

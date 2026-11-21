@@ -37,6 +37,8 @@ if [ "${1:-}" = "--on-box" ]; then
   ST=$F/state
   PIXI=${PIXI:-$HOME/.pixi/bin/pixi}
   cd "$SRC"
+  source "$HERE/scripts/pids.sh"
+  PID_RE_ANY='(^|/)(brain|rii-agent)( |$)'   # every process of the pids file is one of these two
   cmd=$1; shift
   IP=$(tailscale ip -4 | head -n1)
   agent_port() { case "$1" in hub-beach) echo 7701 ;; hub-hill) echo 7702 ;; d[234]) echo "771${1#d}" ;; esac; }
@@ -46,7 +48,7 @@ if [ "${1:-}" = "--on-box" ]; then
     d1_alive && [ ! -f "$ST/d1/work/human" ] && echo "d1"
     true
   }
-  d1_alive() { [ -f "$ST/pids" ] && while read -r name pid; do [ "$name" = d1 ] && kill -0 "$pid" 2>/dev/null && return 0; done < "$ST/pids"; return 1; }
+  d1_alive() { [ -f "$ST/pids" ] && while read -r name pid; do [ "$name" = d1 ] && pid_is_ours "$pid" "$PID_RE_ANY" && return 0; done < "$ST/pids"; return 1; }
   # every drone on its pad and charging (the brain's own state line), not merely "armed on the pad"
   down_count() { # prints how many of d2 d3 d4 are NOT down
     local air=0 d
@@ -66,7 +68,7 @@ if [ "${1:-}" = "--on-box" ]; then
       sleep 5; t=$((t + 5))
     done
   }
-  alive() { [ -f "$ST/pids" ] && while read -r name pid; do kill -0 "$pid" 2>/dev/null && echo "$name $pid"; done < "$ST/pids"; true; }
+  alive() { [ -f "$ST/pids" ] && while read -r name pid; do pid_is_ours "$pid" "$PID_RE_ANY" && echo "$name $pid"; done < "$ST/pids"; true; }
   case "$cmd" in
     build)
       free -m | awk 'NR==2 {print "MemAvailable MB:", $7}'
@@ -136,16 +138,15 @@ if [ "${1:-}" = "--on-box" ]; then
         for d in $(swarm); do mkdir -p "$ST/$d/work"; : > "$ST/$d/work/standby"; done
         wait_down 480 || echo "still airborne after 8 min: stopping anyway" >&2
       fi
-      [ -f "$ST/pids" ] && while read -r name pid; do kill "$pid" 2>/dev/null || true; done < "$ST/pids"
-      sleep 3
-      [ -f "$ST/pids" ] && while read -r name pid; do kill -0 "$pid" 2>/dev/null && kill -9 "$pid" 2>/dev/null || true; done < "$ST/pids"
+      # only a pid that is still a brain or an agent is signalled (the file may be stale after a reboot): TERM, 3 s, KILL
+      pids_stop "$ST/pids" "$PID_RE_ANY" 3
       rm -f "$ST/pids"
       # a fresh `up` flies; the flag was only for this run
       for d in d1 d2 d3 d4; do rm -f "$ST/$d/work/standby"; done
       echo "fleet stopped" ;;
     status)
       if [ -z "$(alive)" ]; then echo "nothing running"; else
-        [ -f "$ST/pids" ] && while read -r name pid; do kill -0 "$pid" 2>/dev/null && echo "alive $name $pid" || echo "DEAD  $name $pid"; done < "$ST/pids"
+        [ -f "$ST/pids" ] && while read -r name pid; do if pid_is_ours "$pid" "$PID_RE_ANY"; then echo "alive $name $pid"; else echo "DEAD  $name $pid"; fi; done < "$ST/pids"
       fi
       for d in d2 d3 d4; do
         w=$ST/$d/work
@@ -197,7 +198,7 @@ if [ "${1:-}" = "--on-box" ]; then
         down)
           d1_alive && [ ! -f "$ST/d1/work/human" ] && { echo "the brain flies drone 1: take it first" >&2; exit 1; }
           if [ -f "$ST/pids" ]; then
-            while read -r name pid; do [ "$name" = d1 ] && kill "$pid" 2>/dev/null || true; done < "$ST/pids"
+            while read -r name pid; do [ "$name" = d1 ] && pid_is_ours "$pid" "$PID_RE_ANY" && kill "$pid" 2>/dev/null || true; done < "$ST/pids"
             grep -v '^d1 ' "$ST/pids" > "$ST/pids.new" || true; mv "$ST/pids.new" "$ST/pids"
           fi
           echo "drone 1's brain stopped" ;;
