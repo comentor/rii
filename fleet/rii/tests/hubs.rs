@@ -496,3 +496,26 @@ async fn a_payload_that_is_timed_is_checked_one_device_at_a_time() {
     let order: Vec<(&str, &str)> = rec.steps.iter().filter(|s| (s.kind == "release.desired" || s.kind == "health.green") && s.device != "d1").map(|s| (s.device.as_str(), s.kind.as_str())).collect();
     assert_eq!(&order[..3], &[("d2", "release.desired"), ("d2", "health.green"), ("d3", "release.desired")], "{order:?}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_name_with_characters_of_a_query_string_arrives_as_it_is() {
+    let w = world().await;
+    // `+` is a space in a query string, `&` and `#` end a value, `%41` is an `A`: none of that may happen to a name.
+    let name = "yolo+v2 &x#1%41.toml";
+    let (b1, b2) = (b"0.5".to_vec(), b"0.6".to_vec());
+    let id1 = format!("{}-{name}", hash_id(&b1));
+    // A hub keeps it (the drone fetches it from there) ...
+    let s = w.fleet.cache_model(&w.hubs[0].dev, &b1, name).await.unwrap();
+    assert_eq!(s.cache.unwrap().models, 1);
+    assert!(w.hubs[0].root.join("cache/models").join(&id1).exists(), "the hub stored it under the name it was given");
+    let s = w.fleet.install(&w.drones[0].dev, true, &id1).await.unwrap();
+    assert_eq!(s.model.as_deref(), Some(id1.as_str()), "the drone asked for, fetched and installed that very name");
+    assert_eq!(std::fs::read(w.drones[0].root.join("models").join(&id1)).unwrap(), b1);
+    // ... a drone can be sent it directly ...
+    let s = w.fleet.send_model(&w.drones[1].dev, &b1, name).await.unwrap();
+    assert_eq!(s.model.as_deref(), Some(id1.as_str()));
+    // ... and rolled back to it.
+    w.fleet.send_model(&w.drones[1].dev, &b2, "plain.toml").await.unwrap();
+    let s = w.fleet.post_q(&w.drones[1].dev, "/models/rollback", &[("to", id1.as_str())]).await.unwrap();
+    assert_eq!(s.model.as_deref(), Some(id1.as_str()));
+}

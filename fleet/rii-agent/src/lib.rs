@@ -259,6 +259,14 @@ fn pad_says(file: std::io::Result<String>) -> bool {
     }
 }
 
+/// The address of one artifact in a hub's cache. The name goes in as ONE path segment: a model named
+/// `a b` or `x?y` is encoded, never read as part of the address.
+fn cache_url(base: &str, kind: &str, id: &str) -> Option<reqwest::Url> {
+    let mut url = reqwest::Url::parse(base).ok()?;
+    url.path_segments_mut().ok()?.pop_if_empty().extend(["cache", kind, id]);
+    Some(url)
+}
+
 /// Compares two secrets without stopping at the first difference, so the time a rejection takes
 /// does not say how many leading characters were right. (The length is not secret enough to hide.)
 fn same_secret(a: &str, b: &str) -> bool {
@@ -424,9 +432,9 @@ impl App {
         let mut skipped: Vec<String> = Vec::new();
         for hub in &self.cfg.hubs {
             let t0 = Instant::now();
-            let url = format!("{}/cache/{kind}/{id}", hub.url);
             let got = async {
-                let r = self.http.get(&url).bearer_auth(&self.cfg.token).timeout(Duration::from_secs(900)).send().await.map_err(|e| format!("not reachable ({e})"))?;
+                let url = cache_url(&hub.url, kind, id).ok_or_else(|| format!("its address '{}' is not a URL", hub.url))?;
+                let r = self.http.get(url).bearer_auth(&self.cfg.token).timeout(Duration::from_secs(900)).send().await.map_err(|e| format!("not reachable ({e})"))?;
                 if !r.status().is_success() {
                     return Err(format!("answered {}", r.status()));
                 }
@@ -1554,6 +1562,15 @@ mod tests {
         assert!(!same_secret("abc", &long), "the length difference must not be truncated to a byte");
         assert!(!same_secret(&long, "abc"));
         assert!(same_secret(&long, &long));
+    }
+
+    #[test]
+    fn a_hub_address_takes_the_name_as_one_path_segment() {
+        let u = |base: &str, id: &str| cache_url(base, "models", id).map(|u| u.to_string());
+        assert_eq!(u("http://h:1", "ab-yolo+v2.onnx").as_deref(), Some("http://h:1/cache/models/ab-yolo+v2.onnx"));
+        assert_eq!(u("http://h:1/", "a b?x#y%z").as_deref(), Some("http://h:1/cache/models/a%20b%3Fx%23y%25z"), "what is not a name is encoded, never read as address");
+        assert_eq!(u("http://h:1/base", "a/b").as_deref(), Some("http://h:1/base/cache/models/a%2Fb"));
+        assert_eq!(u("not a url", "a"), None);
     }
 
     /// An app in a folder of its own; `pixi` is the `fake-pixi` script of that folder (see `fake_pixi`).

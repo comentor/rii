@@ -101,13 +101,19 @@ impl Fleet {
     }
 
     pub async fn post(&self, d: &Device, path: &str) -> Result<DeviceState> {
-        let r = self.http.post(format!("{}{path}", d.url)).timeout(Duration::from_secs(120));
+        self.post_q(d, path, &[]).await
+    }
+
+    /// `post` with a query string. The values are encoded for the address, whatever is in them: a model
+    /// called `yolo+v2.onnx` or `a&b` reaches the agent as the name it has, never as a different one.
+    pub async fn post_q(&self, d: &Device, path: &str, query: &[(&str, &str)]) -> Result<DeviceState> {
+        let r = self.http.post(format!("{}{path}", d.url)).query(query).timeout(Duration::from_secs(120));
         Ok(self.done(d, r).await?.json().await?)
     }
 
     /// Sends a code release. `start = false` only stores it on the device (a hub's cache).
     pub async fn send_release(&self, d: &Device, bytes: &[u8], id: &str, start: bool) -> Result<DeviceState> {
-        let r = self.http.post(format!("{}/runs?hash={id}&start={start}", d.url)).body(bytes.to_vec()).timeout(Duration::from_secs(900));
+        let r = self.http.post(format!("{}/runs", d.url)).query(&[("hash", id), ("start", if start { "true" } else { "false" })]).body(bytes.to_vec()).timeout(Duration::from_secs(900));
         Ok(self.done(d, r).await?.json().await?)
     }
 
@@ -118,14 +124,14 @@ impl Fleet {
 
     /// A hub only keeps a model file for the drones (it does not make it current).
     pub async fn cache_model(&self, d: &Device, bytes: &[u8], name: &str) -> Result<DeviceState> {
-        let r = self.http.post(format!("{}/models?name={name}&start=false", d.url)).body(bytes.to_vec()).timeout(Duration::from_secs(900));
+        let r = self.http.post(format!("{}/models", d.url)).query(&[("name", name), ("start", "false")]).body(bytes.to_vec()).timeout(Duration::from_secs(900));
         Ok(self.done(d, r).await?.json().await?)
     }
 
     /// The small command: install this artifact, fetching its bytes from the hubs. No bytes go to `d`.
     pub async fn install(&self, d: &Device, is_model: bool, id: &str) -> Result<DeviceState> {
         let what = if is_model { "model" } else { "release" };
-        let r = self.http.post(format!("{}/install?{what}={id}", d.url)).timeout(Duration::from_secs(900));
+        let r = self.http.post(format!("{}/install", d.url)).query(&[(what, id)]).timeout(Duration::from_secs(900));
         Ok(self.done(d, r).await?.json().await?)
     }
 
@@ -1298,10 +1304,10 @@ async fn roll_back(run: &mut Run<'_>, touched: &[Touched<'_>], is_model: bool, t
         let u = t.d;
         let before = if is_model { &t.model } else { &t.release };
         let r = match before {
-            Some(to) if is_model => fleet.post(u, &format!("/models/rollback?to={to}")).await.map(|s| (s.model, Some(to.clone()))),
-            Some(to) => fleet.post(u, &format!("/rollback?to={to}")).await.map(|s| (s.release, Some(to.clone()))),
+            Some(to) if is_model => fleet.post_q(u, "/models/rollback", &[("to", to.as_str())]).await.map(|s| (s.model, Some(to.clone()))),
+            Some(to) => fleet.post_q(u, "/rollback", &[("to", to.as_str())]).await.map(|s| (s.release, Some(to.clone()))),
             // No model before: going back is running without one.
-            None if is_model => fleet.post(u, &format!("/models/rollback?to={}", rii_proto::NO_MODEL)).await.map(|s| (s.model.or_else(|| Some(rii_proto::NO_MODEL.to_string())), Some(rii_proto::NO_MODEL.to_string()))),
+            None if is_model => fleet.post_q(u, "/models/rollback", &[("to", rii_proto::NO_MODEL)]).await.map(|s| (s.model.or_else(|| Some(rii_proto::NO_MODEL.to_string())), Some(rii_proto::NO_MODEL.to_string()))),
             None => fleet.post(u, "/stop").await.map(|s| (s.release, None)),
         };
         match r {

@@ -380,12 +380,12 @@ async fn real_main() -> Result<()> {
         }
         Cmd::Rollback { node, model, to } => {
             let d = fleet.device(&node)?;
-            let q = to.map(|t| format!("?to={t}")).unwrap_or_default();
+            let q: Vec<(&str, &str)> = to.as_deref().map(|t| vec![("to", t)]).unwrap_or_default();
             if model {
-                let s = fleet.post(d, &format!("/models/rollback{q}")).await?;
+                let s = fleet.post_q(d, "/models/rollback", &q).await?;
                 println!("{node}: model → {} (code release {} untouched)", short(&s.model), short(&s.release));
             } else {
-                let s = fleet.post(d, &format!("/rollback{q}")).await?;
+                let s = fleet.post_q(d, "/rollback", &q).await?;
                 println!("{node}: release → {} (model {} untouched)", short(&s.release), short(&s.model));
             }
         }
