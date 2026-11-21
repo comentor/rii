@@ -355,10 +355,7 @@ fn run() -> Result<()> {
             libc::signal(libc::SIGINT, on_signal as *const () as libc::sighandler_t);
         }
     }
-    let toml: BrainToml = match std::fs::read_to_string("brain.toml") {
-        Ok(t) => toml::from_str(&t).context("brain.toml")?,
-        Err(_) => BrainToml::default(),
-    };
+    let toml = read_brain_toml(Path::new("brain.toml"))?;
     let scale = cli.time_scale.or(toml.time_scale).unwrap_or(1.0);
     if !(scale > 0.0 && scale.is_finite()) {
         bail!("--time-scale must be > 0");
@@ -403,6 +400,16 @@ fn run() -> Result<()> {
             println!("{key}: {}", if human { "a person flies it" } else { "given back to the brain" });
             Ok(())
         }
+    }
+}
+
+/// `brain.toml` in the working directory: no file means the defaults, but a file that cannot be read (no permission,
+/// not UTF-8, a directory) or parsed is an error: silently falling back would change the logic and the time scale.
+fn read_brain_toml(path: &Path) -> Result<BrainToml> {
+    match std::fs::read_to_string(path) {
+        Ok(t) => toml::from_str(&t).with_context(|| path.display().to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BrainToml::default()),
+        Err(e) => Err(e).with_context(|| path.display().to_string()),
     }
 }
 
@@ -899,5 +906,22 @@ mod tests {
         assert!(is_live(&rec(100.0), 102.0));
         assert!(!is_live(&rec(100.0), 106.0), "silent for more than SILENT_AFTER_S");
         assert!(!is_live(&json!({"kind": "drone", "airborne": true}), 100.0), "no time stamp, no belief");
+    }
+
+    #[test]
+    fn a_brain_toml_that_is_missing_means_defaults_but_one_that_cannot_be_read_is_an_error() {
+        let dir = std::env::temp_dir().join(format!("brain-toml-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(read_brain_toml(&dir.join("absent.toml")).unwrap().logic.is_none(), "no file: the defaults");
+        std::fs::write(dir.join("ok.toml"), "logic = \"v3\"\ntime_scale = 2.0\n").unwrap();
+        let t = read_brain_toml(&dir.join("ok.toml")).unwrap();
+        assert_eq!((t.logic.as_deref(), t.time_scale), (Some("v3"), Some(2.0)));
+        std::fs::write(dir.join("bad.toml"), "logic = [").unwrap();
+        assert!(read_brain_toml(&dir.join("bad.toml")).is_err(), "a file that does not parse");
+        std::fs::write(dir.join("latin1.toml"), [b'l', b'o', 0xFF, 0xFE]).unwrap();
+        assert!(read_brain_toml(&dir.join("latin1.toml")).is_err(), "a file that is not UTF-8");
+        std::fs::create_dir_all(dir.join("dir.toml")).unwrap();
+        assert!(read_brain_toml(&dir.join("dir.toml")).is_err(), "something that is not a file");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
