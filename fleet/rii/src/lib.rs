@@ -386,8 +386,9 @@ pub struct Record {
     pub preflight: String,
     pub preflight_checks: Vec<Check>,
     pub steps: Vec<Step>,
-    /// green · red-preflight · rolled-back · failed; `running` while the rollout goes (the record is
-    /// written after every step, so a watcher sees it live).
+    /// green · partial (every drone that could be reached is green; some are deferred or held) · held (the
+    /// canary cannot run the release: nothing was written) · red-preflight · rolled-back · failed;
+    /// `running` while the rollout goes (the record is written after every step, so a watcher sees it live).
     pub verdict: String,
     pub reason: Option<String>,
     pub canary: Option<String>,

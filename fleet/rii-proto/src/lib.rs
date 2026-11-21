@@ -20,6 +20,8 @@ pub const AGENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 #[derive(Deserialize, Serialize, Clone, Debug, Default)]
 pub struct Files {
     /// Files and folders (paths, no globs) that go into the release besides pixi.toml and pixi.lock.
+    /// (Left out, it is empty: a `[tool.rii.files]` table with only `shared` is valid.)
+    #[serde(default)]
     pub include: Vec<String>,
     /// Folders OUTSIDE the project that a symlink inside it may point into (e.g. `../perception`
     /// for `app -> ../perception`). Each must be a relative path that stays inside the project's
@@ -172,7 +174,7 @@ struct Tool {
 pub fn read_manifest(dir: &Path) -> Result<Manifest> {
     let path = dir.join("pixi.toml");
     let text = std::fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
-    let doc: PixiToml = toml::from_str(&text).with_context(|| format!("{} is not valid TOML for a deployment", path.display()))?;
+    let doc: PixiToml = toml::from_str(&text).with_context(|| format!("{} cannot be read as a deployment manifest (TOML syntax, or a [tool.rii] field of the wrong type)", path.display()))?;
     let tool = doc.tool.unwrap_or_default();
     let m = tool.rii.with_context(|| format!("{} has no [tool.rii] table", path.display()))?;
     if m.entrypoint.is_empty() {
@@ -773,7 +775,8 @@ pub struct Report {
     pub model: Option<String>,
     /// `idle` (nothing desired) · `pending` (a newer desired state, not yet made so) · `fetch-failed` ·
     /// `settling` (switched, waiting for its first report under the new release) · `converged` ·
-    /// `refused` (the new environment was refused) · `held` (the device does not satisfy the release's requirements; nothing was fetched) · `self-rollback` (it went back on its own).
+    /// `refused` (the new environment was refused) · `held` (the device does not satisfy the release's requirements; nothing was fetched) · `self-rollback` (it went back on its own) ·
+    /// `broken` (the agent's own state is corrupt, see `DeviceState.error`: it changes nothing until that is fixed).
     pub state: String,
     #[serde(default)]
     pub reason: Option<String>,
@@ -1050,6 +1053,16 @@ mod tests {
         assert!(unpack(&[b'x'; 1024], &out.join("bad")).is_err(), "a file that is no archive is refused");
         assert!(!out.join("bad").exists());
         assert_eq!(left(&out), vec!["abc".to_string()], "a refused archive leaves no work folder either");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_files_table_with_only_shared_is_a_valid_manifest() {
+        let d = tmp("files-default");
+        let proj = d.join("proj");
+        std::fs::write(proj.join("pixi.toml"), "[tool.rii]\nentrypoint = [\"x\"]\n[tool.rii.files]\nshared = []\n").unwrap();
+        let m = read_manifest(&proj).expect("include may be left out");
+        assert!(m.files.is_some_and(|f| f.include.is_empty() && f.shared.is_empty()));
         let _ = std::fs::remove_dir_all(&d);
     }
 }
