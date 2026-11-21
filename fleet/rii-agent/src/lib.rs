@@ -233,6 +233,15 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// A drone may be switched while it is on the pad, or when its payload is dead (nothing airborne to
+/// interrupt: the way back from a release that died must not wait for a pad it will never report).
+fn may_switch(st: &DeviceState) -> bool {
+    st.docked || !st.running
+}
+
+/// How the 409 starts that says a drone took off while a release was being made ready.
+const AIRBORNE: &str = "not on the pad any more";
+
 /// Compares two secrets without stopping at the first difference, so the time a rejection takes
 /// does not say how many leading characters were right. (The length is not secret enough to hide.)
 fn same_secret(a: &str, b: &str) -> bool {
@@ -461,6 +470,12 @@ impl App {
 
     async fn state(&self) -> DeviceState {
         let inner = self.inner.lock().await;
+        self.state_with(&inner)
+    }
+
+    /// The state, read while the caller holds `inner`, so that a check made right before a switch
+    /// and the switch itself see the same payload.
+    fn state_with(&self, inner: &Inner) -> DeviceState {
         let running = inner.running.as_ref().is_some_and(|r| !r.done.load(Ordering::SeqCst));
         let (rel, mods, error) = match self.histories() {
             Ok((r, m)) => (r, m, None),
@@ -749,6 +764,19 @@ impl App {
         Ok(())
     }
 
+    /// A drone is switched only on the pad (or with a dead payload: nothing airborne to interrupt), and
+    /// the caller has checked so when it started. Making a release ready can take minutes, so this asks
+    /// again under `inner`, right before the old payload would be stopped. Refused: 409, which the
+    /// reconcile loop treats as transient (the environment is recorded, so the retry costs nothing).
+    async fn refuse_if_airborne(&self, inner: &Inner, what: &str) -> Result<(), Fail> {
+        if self.cfg.kind == Kind::Drone && !may_switch(&self.state_with(inner)) {
+            let why = format!("{AIRBORNE}: {what} is ready but the drone is flying, nothing was switched; it is tried again on the pad");
+            self.say(format!("[agent] {why}")).await;
+            return Err(fail(StatusCode::CONFLICT, why));
+        }
+        Ok(())
+    }
+
     /// Copies one of the payload's output pipes to the log, line by line. A line that is not UTF-8
     /// is logged with the bad bytes replaced; the pipe is read until the payload closes it, whatever
     /// it holds, because a reader that stops makes the payload's next write fail with EPIPE.
@@ -842,12 +870,15 @@ async fn post_runs(State(app): State<App>, Query(q): Query<RunQ>, body: Bytes) -
         return Err(fail(StatusCode::BAD_REQUEST, format!("the archive hashes to {id}, the request says {}", q.hash.unwrap())));
     }
     *app.last_fetch.lock().unwrap() = None;
-    install_release(&app, &body, id, q.start.unwrap_or(true)).await
+    install_release(&app, &body, id, q.start.unwrap_or(true), false).await
 }
 
 /// Unpacks a release (when it is not on the disk yet) and, with `start`, makes it current.
-/// `bytes` may be empty when the release is already unpacked.
-async fn install_release(app: &App, bytes: &[u8], id: String, start: bool) -> Result<Json<DeviceState>, Fail> {
+/// `bytes` may be empty when the release is already unpacked. `on_pad_only`: the caller is the pull
+/// path (`/install`, the reconcile loop), which switches a drone only on the pad; the environment may
+/// take minutes to make ready, so this is checked once more right before the old payload is stopped.
+/// (`POST /runs` is the operator's own command and is not held to the pad.)
+async fn install_release(app: &App, bytes: &[u8], id: String, start: bool, on_pad_only: bool) -> Result<Json<DeviceState>, Fail> {
     let dir = app.cfg.root.join("releases").join(&id);
     if !dir.exists() {
         unpack(bytes, &dir).map_err(|e| fail(StatusCode::BAD_REQUEST, e))?;
@@ -868,6 +899,9 @@ async fn install_release(app: &App, bytes: &[u8], id: String, start: bool) -> Re
             }
         };
         let mut inner = app.inner.lock().await;
+        if on_pad_only {
+            app.refuse_if_airborne(&inner, &format!("release {id}")).await?;
+        }
         let old = app.history("history.json").map_err(oops)?;
         let previous = old.last().cloned();
         let mut new = old.clone();
@@ -924,12 +958,12 @@ async fn do_install(app: &App, kind: &str, id: String) -> Result<(), Fail> {
     *app.last_fetch.lock().unwrap() = None;
     if kind == "releases" && app.cfg.root.join("releases").join(&id).join("pixi.toml").exists() {
         app.say(format!("[agent] release {id} is already on the disk, nothing to fetch")).await;
-        return install_release(app, &[], id, true).await.map(|_| ());
+        return install_release(app, &[], id, true, true).await.map(|_| ());
     }
     let (bytes, info) = app.fetch(kind, &id).await.map_err(|e| fail(StatusCode::BAD_GATEWAY, e))?;
     *app.last_fetch.lock().unwrap() = Some(info);
     if kind == "releases" {
-        install_release(app, &bytes, id, true).await.map(|_| ())
+        install_release(app, &bytes, id, true, true).await.map(|_| ())
     } else {
         let name = id.split_once('-').map(|(_, n)| n.to_string()).unwrap_or_default();
         install_model(app, &bytes, &name).await.map(|_| ())
@@ -965,34 +999,42 @@ struct RollbackQ {
 }
 
 async fn post_rollback(State(app): State<App>, Query(q): Query<RollbackQ>) -> Result<Json<DeviceState>, Fail> {
-    do_rollback(&app, q.to).await?;
+    do_rollback(&app, q.to, false).await?;
     Ok(Json(app.state().await))
 }
 
-/// Goes back to release `to` (the one before the current one when None).
-async fn do_rollback(app: &App, to: Option<String>) -> Result<(), Fail> {
-    let (mut h, _) = app.guard()?;
-    let old = h.clone();
+/// What a rollback does to the release history `h`: `(the release left, the release gone back to, the
+/// history afterwards)`; None when `to` is the current release already.
+fn rollback_plan(h: &[String], to: &Option<String>) -> Result<Option<(String, String, Vec<String>)>, Fail> {
+    let mut new = h.to_vec();
     let Some(bad) = h.last().cloned() else { return Err(fail(StatusCode::CONFLICT, "there is no release to roll back from")) };
-    let prev = match &to {
-        Some(to) if *to == bad => {
-            app.say(format!("[agent] rollback to {to}: it is already current, nothing to do")).await;
-            return Ok(());
-        }
+    let prev = match to {
+        Some(to) if *to == bad => return Ok(None),
         Some(to) => {
             let Some(pos) = h.iter().rposition(|x| x == to) else {
                 return Err(fail(StatusCode::CONFLICT, format!("release {to} was never current on this device (history: {})", h.join(", "))));
             };
-            h.truncate(pos + 1);
+            new.truncate(pos + 1);
             to.clone()
         }
         None => {
             if h.len() < 2 {
                 return Err(fail(StatusCode::CONFLICT, "there is no previous release to roll back to"));
             }
-            h.pop();
-            h.last().unwrap().clone()
+            new.pop();
+            new.last().unwrap().clone()
         }
+    };
+    Ok(Some((bad, prev, new)))
+}
+
+/// Goes back to release `to` (the one before the current one when None). `on_pad_only`: see
+/// [`install_release`].
+async fn do_rollback(app: &App, to: Option<String>, on_pad_only: bool) -> Result<(), Fail> {
+    let (cur, _) = app.guard()?;
+    let Some((_, prev, _)) = rollback_plan(&cur, &to)? else {
+        app.say(format!("[agent] rollback to {}: it is already current, nothing to do", to.as_deref().unwrap_or_default())).await;
+        return Ok(());
     };
     if !app.cfg.root.join("releases").join(&prev).exists() {
         return Err(fail(StatusCode::CONFLICT, format!("release {prev} is no longer on the disk")));
@@ -1001,8 +1043,21 @@ async fn do_rollback(app: &App, to: Option<String>) -> Result<(), Fail> {
     // record, with no pixi call and no network.
     let env = app.env_for_restart(&prev).await.map_err(oops)?;
     let mut inner = app.inner.lock().await;
+    if on_pad_only {
+        app.refuse_if_airborne(&inner, &format!("release {prev}")).await?;
+    }
+    // The history is read again under the lock: another change may have come in while the environment
+    // was made ready, and the history that is written back must be the one this rollback is made from.
+    let (old, _) = app.guard()?;
+    let Some((bad, prev_now, new_h)) = rollback_plan(&old, &to)? else {
+        app.say(format!("[agent] rollback to {prev}: it is already current, nothing to do")).await;
+        return Ok(());
+    };
+    if prev_now != prev {
+        return Err(fail(StatusCode::CONFLICT, format!("the release history changed while the rollback to {prev} was being prepared; ask again")));
+    }
     app.say(format!("[agent] rollback: {bad} → {prev}")).await;
-    app.activate(&mut inner, &prev, &env, &old, &h).await.map_err(oops)?;
+    app.activate(&mut inner, &prev, &env, &old, &new_h).await.map_err(oops)?;
     drop(inner);
     app.event("warn", "rollback.release", format!("rolled back: release {bad} → {prev} (environment: {})", env.note), serde_json::json!({"from": bad, "to": prev, "env": env.note}));
     // The rolled-back release stays (files only, a few KB); its environment goes, so a bad update
@@ -1416,6 +1471,93 @@ mod tests {
         let cfg = AgentCfg { name: "d".into(), kind, root: d.clone(), token: "tok-12345".into(), index: 1, keep: 3, hubs, pixi: d.join("fake-pixi"), reconcile_ms: 0 };
         let (_, app) = build(cfg).unwrap();
         (d, app)
+    }
+
+    /// A pixi that does what the agent asks of it without a network: `install` waits until the test
+    /// creates `<root>/go` (so the test decides what happens meanwhile), `shell-hook` says the
+    /// activation, or fails when `<root>/hook-fails` exists.
+    fn fake_pixi(root: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        let script = r#"#!/bin/sh
+m=""; p=""
+for a in "$@"; do if [ "$p" = "--manifest-path" ]; then m="$a"; fi; p="$a"; done
+rel=$(dirname "$m"); root=$(dirname "$(dirname "$rel")")
+case "$1" in
+install)
+  touch "$root/install-started"
+  while [ ! -f "$root/go" ]; do sleep 0.05; done
+  mkdir -p "$rel/.pixi/envs/default" ;;
+shell-hook)
+  if [ -f "$root/hook-fails" ]; then echo "boom" >&2; exit 1; fi
+  printf '{"environment_variables":{"CONDA_PREFIX":"%s/.pixi/envs/default","PATH":"/usr/bin:/bin"}}' "$rel" ;;
+esac
+"#;
+        let p = root.join("fake-pixi");
+        std::fs::write(&p, script).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// A project whose payload just sleeps; `lock` gives it a pixi.lock (so: an environment step).
+    fn sleeper(root: &Path, name: &str, lock: bool) -> (Vec<u8>, String) {
+        let p = root.join(format!("proj-{name}"));
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::write(p.join("pixi.toml"), format!("[tool.rii]\nentrypoint = [\"sh\", \"-c\", \"sleep 60 # {name}\"]\nstop-timeout-seconds = 2\n")).unwrap();
+        if lock {
+            std::fs::write(p.join("pixi.lock"), format!("version: 6 # {name}\n")).unwrap();
+        }
+        rii_proto::pack(&p).unwrap()
+    }
+
+    async fn wait_for(path: &Path) {
+        for _ in 0..200 {
+            if path.exists() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("{} never appeared", path.display());
+    }
+
+    #[tokio::test]
+    async fn a_drone_that_took_off_while_a_release_was_made_ready_is_not_switched() {
+        let (d, app) = test_app("airborne", Kind::Drone, vec![]);
+        fake_pixi(&d);
+        let (a_bytes, a) = sleeper(&d, "a", false);
+        let (b_bytes, b) = sleeper(&d, "b", true);
+        let _ = install_release(&app, &a_bytes, a.clone(), true, false).await.map_err(|e| e.1).unwrap();
+        std::fs::write(app.work().join("docked"), "1").unwrap();
+        let st = app.state().await;
+        assert!(st.running && st.docked, "release a runs, and sits on the pad");
+        // The new release's environment takes its time; meanwhile the drone takes off.
+        let job = tokio::spawn({
+            let (app, bytes, id) = (app.clone(), b_bytes.clone(), b.clone());
+            async move { install_release(&app, &bytes, id, true, true).await.map(|_| ()) }
+        });
+        wait_for(&d.join("install-started")).await;
+        std::fs::write(app.work().join("docked"), "0").unwrap();
+        std::fs::write(d.join("go"), "").unwrap();
+        let err = job.await.unwrap().expect_err("the switch is refused: it is flying");
+        assert_eq!(err.0, StatusCode::CONFLICT, "a 409 is what the reconcile loop retries");
+        assert!(err.1.starts_with(AIRBORNE), "{}", err.1);
+        let st = app.state().await;
+        assert_eq!(st.release.as_deref(), Some(a.as_str()), "the flying payload was not touched");
+        assert!(st.running);
+        assert!(d.join("releases").join(&b).join(ENV_RECORD).exists(), "its environment stays recorded: the retry costs no pixi call");
+        // Back on the pad: the same call goes through, from the record.
+        std::fs::write(app.work().join("docked"), "1").unwrap();
+        let _ = install_release(&app, &b_bytes, b.clone(), true, true).await.map_err(|e| e.1).unwrap();
+        assert_eq!(app.state().await.release.as_deref(), Some(b.as_str()));
+        // The way back is held to the pad in the same way, unless the operator asks for it himself.
+        std::fs::write(app.work().join("docked"), "0").unwrap();
+        let err = do_rollback(&app, Some(a.clone()), true).await.expect_err("airborne");
+        assert!(err.0 == StatusCode::CONFLICT && err.1.starts_with(AIRBORNE), "{err:?}");
+        assert_eq!(app.state().await.release.as_deref(), Some(b.as_str()));
+        do_rollback(&app, Some(a.clone()), false).await.map_err(|e| e.1).unwrap();
+        assert_eq!(app.state().await.release.as_deref(), Some(a.as_str()), "the operator's own rollback is not held to the pad");
+        let mut inner = app.inner.lock().await;
+        app.stop(&mut inner).await;
+        drop(inner);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[tokio::test]

@@ -274,10 +274,6 @@ async fn reconcile_tick(app: &App) {
         return;
     }
     let mut rs = app.rstate();
-    // A drone may be switched on the pad. A payload that is dead is no longer flying anything either:
-    // the way back from a new release that died must not wait for a pad it will never report.
-    let may_switch = |st: &DeviceState| st.docked || !st.running;
-
     if rs.phase == "settling" {
         settle(app, &mut rs, &st).await;
         app.save_rstate(&rs);
@@ -359,7 +355,7 @@ async fn apply(app: &App, rs: &mut RState, d: &Desired, st: &DeviceState) {
     let mut result: Result<(), Fail> = Ok(());
     if let Some(r) = want_release {
         let h = app.history("history.json").unwrap_or_default();
-        result = if h.contains(&r) && app.cfg.root.join("releases").join(&r).join("pixi.toml").exists() { do_rollback(app, Some(r)).await } else { do_install(app, "releases", r).await };
+        result = if h.contains(&r) && app.cfg.root.join("releases").join(&r).join("pixi.toml").exists() { do_rollback(app, Some(r), true).await } else { do_install(app, "releases", r).await };
     }
     if let (Ok(()), Some(m)) = (&result, want_model) {
         let h = app.history("model-history.json").unwrap_or_default();
@@ -447,7 +443,13 @@ async fn self_rollback(app: &App, rs: &mut RState, d: &Desired, why: &str) {
     let mut notes: Vec<String> = Vec::new();
     let st = app.state().await;
     if let Some(prev) = rs.prev_release.clone().filter(|p| st.release.as_ref() != Some(p)) {
-        if let Err(e) = do_rollback(app, Some(prev.clone())).await {
+        if let Err(e) = do_rollback(app, Some(prev.clone()), true).await {
+            if e.1.starts_with(crate::AIRBORNE) {
+                // It took off again before the way back could be taken: the way back waits for the next landing.
+                app.say(format!("[agent] generation {}: {why}; the way back to release {prev} waits for the next landing", d.generation)).await;
+                rs.phase = "settling".into();
+                return;
+            }
             notes.push(format!("could not go back to release {prev}: {}", e.1));
         }
     }
