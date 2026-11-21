@@ -259,6 +259,7 @@ async fn run(a: Args) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(a.listen).await.with_context(|| format!("cannot listen on {}", a.listen))?;
     // The Host names come from the address actually bound (a port of 0 is whatever the system gave).
     let bound = listener.local_addr().context("the address of the listener")?;
+    let jobs = term.clone();
     let state = AppState { bus: bus.clone(), term, replay: replay_ctl, site: Arc::new(site_json), ortho, web_dir: a.web_dir.clone(), hosts: Arc::new(allowed_hosts(bound)), fleet: fleet_ref };
     let app = router(state);
     let url = format!("http://{bound}");
@@ -267,8 +268,30 @@ async fn run(a: Args) -> Result<()> {
         let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
         let _ = std::process::Command::new(opener).arg(&url).spawn();
     }
-    axum::serve(listener, app).await?;
+    // The commands of the terminal run in process groups of their own (so that Stop reaches what they started), which
+    // Ctrl-C in this terminal no longer reaches: on an interrupt or a SIGTERM they are stopped here before the exit.
+    tokio::select! {
+        r = axum::serve(listener, app) => r?,
+        _ = interrupted() => jobs.stop(None).iter().for_each(|id| eprintln!("rii-ui: stopped job {id}")),
+    }
     Ok(())
+}
+
+/// Ctrl-C or SIGTERM.
+async fn interrupted() {
+    use tokio::signal::unix::{signal, SignalKind};
+    let mut term = signal(SignalKind::terminate()).ok();
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = async {
+            match term.as_mut() {
+                Some(s) => {
+                    s.recv().await;
+                }
+                None => std::future::pending::<()>().await,
+            }
+        } => {}
+    }
 }
 
 /// The `Host` values this server answers to (DNS-rebinding guard): the loopback names on the bound port, and the bound

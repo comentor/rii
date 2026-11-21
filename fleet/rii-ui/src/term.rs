@@ -559,6 +559,8 @@ fn start_step(step: &Step, root: &Path, env: &[(String, String)]) -> Result<toki
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        // Its own process group: Stop ends the whole tree (a script and what it started), not only the first process.
+        .process_group(0)
         .spawn()
         .map_err(|e| format!("cannot start {}: {e}", step.program.display()))
 }
@@ -619,8 +621,23 @@ async fn box_answers(ssh: &Path, host: &str, limit: std::time::Duration) -> bool
     matches!(tokio::time::timeout(limit, child.wait()).await, Ok(Ok(s)) if s.success())
 }
 
+/// SIGTERM to the process group that `start_step` made for a step (its leader's pid is the group's id); to the process
+/// alone if there is no such group.
+fn signal_group(pid: u32) {
+    // SAFETY: plain killpg(2) / kill(2) calls on the pid of our own child.
+    unsafe {
+        if libc::killpg(pid as i32, libc::SIGTERM) != 0 {
+            libc::kill(pid as i32, libc::SIGTERM);
+        }
+    }
+}
+
 struct Running {
+    /// The step that runs now, and the leader of its process group (0: none runs at this moment: the box is being
+    /// asked, or the job is between two steps).
     pid: u32,
+    /// Stop was asked. A job with no process at that moment (pid 0) ends before its next step starts.
+    stop: bool,
     exclusive: bool,
     line: String,
 }
@@ -785,7 +802,7 @@ impl Term {
             }
             // a box action first asks the box (in the task, below): nothing is started before it answers
             let child = if probe.is_some() { None } else { Some(start_step(&first, &self.cfg.root, &env)?) };
-            running.insert(id, Running { pid: child.as_ref().and_then(|c| c.id()).unwrap_or(0), exclusive, line: shown.clone() });
+            running.insert(id, Running { pid: child.as_ref().and_then(|c| c.id()).unwrap_or(0), stop: false, exclusive, line: shown.clone() });
             child
         };
         let started = now();
@@ -822,16 +839,15 @@ impl Term {
                     bus.term(json!({"job": id, "s": "cmd", "x": format!("$ {}\n", step.shown())}));
                 }
                 let child = match child {
-                    Some(c) => Ok(c),
-                    None => {
-                        let started = start_step(&step, &me.cfg.root, &env);
-                        if let Ok(c) = &started {
-                            if let Some(r) = me.running.lock().unwrap().get_mut(&id) {
-                                r.pid = c.id().unwrap_or(0);
-                            }
-                        }
-                        started
-                    }
+                    Some(c) => Some(Ok(c)),
+                    None => me.start_unless_stopped(id, &step, &env),
+                };
+                let Some(child) = child else {
+                    // Stop came while no process ran (the box was being asked, or between two steps).
+                    bus.term(json!({"job": id, "s": "sys", "x": "(stopped before this step started)
+"}));
+                    (state, code, note) = ("stopped", None, "stopped before it ran to its end".to_string());
+                    break;
                 };
                 let status = match child {
                     Ok(mut c) => {
@@ -839,6 +855,10 @@ impl Term {
                         let o = out.map(|o| tokio::spawn(pump(o, bus.clone(), id, "out")));
                         let e = err.map(|e| tokio::spawn(pump(e, bus.clone(), id, "err")));
                         let status = c.wait().await;
+                        // The leader is gone: its pid may be given to another process, so nobody signals it any more.
+                        if let Some(r) = me.running.lock().unwrap().get_mut(&id) {
+                            r.pid = 0;
+                        }
                         for h in [o, e].into_iter().flatten() {
                             let _ = h.await;
                         }
@@ -875,21 +895,38 @@ impl Term {
         Ok((id, task))
     }
 
-    /// SIGTERM to one job (or every running one).
+    /// Starts a step of a job and records its pid, unless Stop was asked meanwhile (then `None`). The check and the
+    /// start are one step under the lock, so a Stop is never lost between them.
+    fn start_unless_stopped(&self, id: u64, step: &Step, env: &[(String, String)]) -> Option<Result<tokio::process::Child, String>> {
+        let mut running = self.running.lock().unwrap();
+        let r = running.get_mut(&id)?;
+        if r.stop {
+            return None;
+        }
+        let started = start_step(step, &self.cfg.root, env);
+        if let Ok(c) = &started {
+            r.pid = c.id().unwrap_or(0);
+        }
+        Some(started)
+    }
+
+    /// Stop one job (or every running one): SIGTERM to the whole process group of its step. A job that has no process
+    /// at this moment (it is asking the box, or is between two steps) is marked and ends before its next step.
+    /// What a remote command already started on a drone or the box is not reached from here (the ssh session ends,
+    /// the remote side goes on unless it handles the hang-up).
     pub fn stop(&self, job: Option<u64>) -> Vec<u64> {
-        let running = self.running.lock().unwrap();
+        let mut running = self.running.lock().unwrap();
         let mut stopped = Vec::new();
-        for (id, r) in running.iter().filter(|(id, _)| job.is_none_or(|j| j == **id)) {
+        for (id, r) in running.iter_mut().filter(|(id, _)| job.is_none_or(|j| j == **id)) {
+            r.stop = true;
             if r.pid > 0 {
-                // SAFETY: a plain kill(2) of our own child's pid.
-                unsafe {
-                    libc::kill(r.pid as i32, libc::SIGTERM);
-                }
-                stopped.push(*id);
+                signal_group(r.pid);
             }
+            stopped.push(*id);
         }
         stopped
     }
+
 }
 
 #[cfg(test)]
@@ -1162,6 +1199,55 @@ mod tests {
         let want = "the box does not answer over ssh: run \"ssh test-box true\" in a terminal and pass the login check";
         assert!(t.contains(&want), "{t}");
         assert!(calls(&dir).is_empty(), "nothing ran: {:?}", calls(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Is this process alive (a zombie is not)?
+    fn alive(pid: u32) -> bool {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).ok().and_then(|s| s.rsplit_once(')').and_then(|(_, r)| r.trim().chars().next())).is_some_and(|c| c != 'Z')
+    }
+
+    #[tokio::test]
+    async fn stop_ends_the_whole_process_group_and_a_job_that_asks_the_box_is_stopped_before_it_runs() {
+        use std::time::{Duration, Instant};
+        // A script that starts a long child of its own and waits for it: Stop must reach the child too.
+        let (dir, term, bus) = stub("stop", 0, 0, 0);
+        std::fs::write(dir.join("fleet-box.sh"), format!("#!/bin/sh
+sleep 300 &
+echo $! > '{d}/gc'
+wait
+", d = dir.display())).unwrap();
+        let (id, task) = term.start_live("fleet-home", false).unwrap();
+        let t0 = Instant::now();
+        let gc = loop {
+            if let Some(p) = std::fs::read_to_string(dir.join("gc")).ok().and_then(|s| s.trim().parse::<u32>().ok()) {
+                break p;
+            }
+            assert!(t0.elapsed() < Duration::from_secs(10), "the script did not start");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        assert!(alive(gc));
+        assert_eq!(term.stop(Some(id)), [id]);
+        tokio::time::timeout(Duration::from_secs(10), task).await.expect("the job ends").unwrap();
+        let t1 = Instant::now();
+        while alive(gc) && t1.elapsed() < Duration::from_secs(5) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(!alive(gc), "what the script started is stopped with it");
+        assert_eq!(bus.read(|s| s.jobs[&id]["state"].as_str().map(String::from)), Some("stopped".into()));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // A box action is asking the box (no process of the job to signal yet, pid 0): the stop is not lost.
+        let (dir, term, bus) = stub("stopprobe", 0, 0, 0);
+        std::fs::write(dir.join("ssh"), "#!/bin/sh
+exec sleep 1
+").unwrap();
+        let (id, task) = term.start_live("fleet-home", false).unwrap();
+        assert_eq!(term.stop(Some(id)), [id], "a job whose process has not started is stopped too");
+        task.await.unwrap();
+        assert!(calls(&dir).is_empty(), "nothing ran: {:?}", calls(&dir));
+        assert_eq!(bus.read(|s| s.jobs[&id]["state"].as_str().map(String::from)), Some("stopped".into()));
+        assert!(term.stop(None).is_empty(), "a finished job is not there to stop");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
