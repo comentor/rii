@@ -179,7 +179,8 @@ impl Inbound {
             return None;
         }
         // Written so that a NaN scale is dropped too.
-        if !((e.scale - self.scale).abs() <= 1e-9 * self.scale.max(1.0)) {
+        let off = (e.scale - self.scale).abs();
+        if off.is_nan() || off > 1e-9 * self.scale.max(1.0) {
             self.dropped.scale += 1;
             return None;
         }
@@ -372,7 +373,8 @@ mod tests {
     #[test]
     fn numbers_that_are_not_finite_or_far_out_of_range_are_dropped() {
         let mut a = Inbound::new("d1", 1, 0.0, 10.0);
-        let bad: Vec<Box<dyn Fn(&mut Envelope)>> = vec![
+        type Corrupt = Box<dyn Fn(&mut Envelope)>;
+        let bad: Vec<Corrupt> = vec![
             Box::new(|e: &mut Envelope| e.msg.as_mut().unwrap().t = 1e300),
             Box::new(|e: &mut Envelope| e.msg.as_mut().unwrap().t = f64::NAN),
             Box::new(|e: &mut Envelope| e.msg.as_mut().unwrap().pos[1] = 1e308),
