@@ -228,6 +228,9 @@ header numbers), `ages` (the freshness raster), `mark` (an alarm on the map), `f
 restarted), `sys` (`{device, at, system: SystemReport without packages | null, error}`, every 10 s per device),
 `pull` (every 1.5 s, read from the hubs only, a drone is never asked: `{at, window, drones: {<d>: {desired, report, reported_to, age, presence}}, hubs: {<hub>: {ok, error, desired, reports, gens: {<d>: generation}}}}`;
 `desired` is the winning record over all hubs, `report` the newest, `presence` Online ≤ window/3 · Stale ≤ window · Offline, as `rii status` says it; `gens` lets the page show a hub that is behind).
+"Newest" and `age` come from the report's own `at`, the drone's clock, the same as in `rii status`: the page copies that rule (`pull.rs`) and
+does not decide it. A drone whose clock is off by more than the window therefore reads Offline here too, until the rule in the `rii` library
+judges by the hub's receive time; then `pull.rs` follows it.
 
 ## 7. What the page shows
 
