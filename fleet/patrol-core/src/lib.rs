@@ -16,6 +16,12 @@ const PAD_MOVE_GAIN: f64 = 0.03;
 /// Time constant of the wind estimate, seconds.
 const WIND_TAU_S: f64 = 30.0;
 
+/// The order of two floats for a sort: exactly `partial_cmp` on numbers, and a fixed place for NaN (`total_cmp`'s)
+/// instead of the panic of `partial_cmp().unwrap()`. A NaN that gets this far (a broken sensor) must not kill the brain.
+pub fn float_order(a: f64, b: f64) -> std::cmp::Ordering {
+    a.partial_cmp(&b).unwrap_or_else(|| a.total_cmp(&b))
+}
+
 // ───────────────────────────── the site ─────────────────────────────
 
 #[derive(Clone, Debug)]
@@ -130,7 +136,7 @@ impl Site {
         let mut p95 = 0.0f64;
         for s in &self.sector_info {
             let mut v: Vec<(f64, f64)> = s.cells.iter().map(|&i| ((now - seen[i] as f64).min(window_s), self.weights[i] as f64)).collect();
-            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            v.sort_by(|a, b| float_order(a.0, b.0).then(float_order(a.1, b.1)));
             let mut cum = 0.0;
             for (age, w) in v {
                 cum += w;
@@ -928,7 +934,7 @@ impl Brain {
                 }
             }
         }
-        order.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        order.sort_by(|a, b| float_order(a.0, b.0).then(a.1.cmp(&b.1)));
         let mut leave = f64::INFINITY;
         for &(t, id) in order.iter().rev() {
             leave = t.min(leave - self.p.stagger_s);
@@ -1218,6 +1224,41 @@ mod tests {
         assert_eq!(site.worst_sector_p95_age(7200.0, &fresh), 60.0);
         // The window is a parameter, for anyone who wants another one.
         assert_eq!(site.worst_sector_p95_age_within(7200.0, &never, 600.0), 600.0);
+    }
+
+    #[test]
+    fn floats_sort_as_before_and_a_nan_neither_panics_nor_reorders_the_numbers() {
+        use std::cmp::Ordering::{Equal, Less};
+        assert_eq!(float_order(1.0, 2.0), Less);
+        assert_eq!(float_order(2.0, 2.0), Equal);
+        assert_eq!(float_order(-0.0, 0.0), Equal, "as partial_cmp: the zeros stay in their order");
+        let mut v = vec![3.0, f64::NAN, 1.0, 2.0];
+        v.sort_by(|a, b| float_order(*a, *b));
+        assert_eq!(v.iter().filter(|x| x.is_finite()).copied().collect::<Vec<_>>(), vec![1.0, 2.0, 3.0]);
+    }
+
+    /// A drone whose own battery reads NaN (a broken sensor) flies on with others in the air: the departure order, which
+    /// sorts every drone's leave-by time, must not panic on it.
+    #[test]
+    fn a_nan_battery_does_not_panic_the_departure_order() {
+        let site = tiny_site();
+        let mut brains = vec![
+            Brain::new(1, Logic::V2StaleGreedy, site.clone(), Params::default(), 0.0),
+            Brain::new(2, Logic::V2StaleGreedy, site, Params::default(), 0.0),
+        ];
+        for b in &mut brains {
+            b.phase = Phase::Transit;
+        }
+        let states = [own(100.0, 100.0, f64::NAN), own(100.0, 100.0, 0.9)];
+        let mut mail: Vec<FleetMsg> = vec![];
+        for k in 0..400 {
+            let now = k as f64 * 0.1;
+            let mut next = vec![];
+            for (b, s) in brains.iter_mut().zip(&states) {
+                next.extend(b.step(now, s, &mail).1);
+            }
+            mail = next;
+        }
     }
 
     fn tiny_site() -> Arc<Site> {

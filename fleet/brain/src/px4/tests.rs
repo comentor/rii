@@ -157,6 +157,24 @@ fn messages_from_anyone_but_the_autopilot_are_ignored() {
 }
 
 #[test]
+fn a_position_with_a_nan_in_it_is_dropped_and_the_last_good_one_stays() {
+    let mut h = Heard::default();
+    let ap = MavHeader { system_id: 1, component_id: 1, sequence: 0 };
+    h.feed(&ap, &MavMessage::HEARTBEAT(HEARTBEAT_DATA { autopilot: MavAutopilot::MAV_AUTOPILOT_PX4, ..Default::default() }), 1.0);
+    let at = |x: f32, vz: f32| MavMessage::LOCAL_POSITION_NED(LOCAL_POSITION_NED_DATA { x, y: 2.0, z: -3.0, vx: 0.0, vy: 0.0, vz, ..Default::default() });
+    h.feed(&ap, &at(5.0, 0.5), 2.0);
+    assert_eq!(h.local, Some([5.0, 2.0, -3.0, 0.0, 0.0, 0.5]));
+    // PX4 says NaN while its estimate is invalid (or infinity): the sample is not taken, the link is still alive.
+    h.feed(&ap, &at(f32::NAN, 0.5), 3.0);
+    h.feed(&ap, &at(6.0, f32::INFINITY), 4.0);
+    assert_eq!(h.local, Some([5.0, 2.0, -3.0, 0.0, 0.0, 0.5]));
+    assert_eq!(h.at, Some(4.0));
+    // The next good sample is taken as before.
+    h.feed(&ap, &at(7.0, 0.0), 5.0);
+    assert_eq!(h.local.map(|l| l[0]), Some(7.0));
+}
+
+#[test]
 fn the_corridor_floor_follows_the_highest_ground_under_the_leg() {
     let s = site();
     let hill = s.hubs[1].clone();

@@ -4,7 +4,7 @@
 //! changes their ground speed, the battery drains with time in the air. What is real here is the
 //! brain ([`patrol_core::Brain`]) and the gossip between brains, with delay and loss.
 
-use patrol_core::{circle_goto, Body, Brain, FleetMsg, Hub, Logic, OwnState, Params, Phase, ReturnForecast, Site};
+use patrol_core::{circle_goto, float_order, Body, Brain, FleetMsg, Hub, Logic, OwnState, Params, Phase, ReturnForecast, Site};
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::Path;
@@ -159,7 +159,7 @@ fn median(v: &[f64]) -> Option<f64> {
         return None;
     }
     let mut s = v.to_vec();
-    s.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    s.sort_by(|a, b| float_order(*a, *b));
     let m = s.len() / 2;
     Some(if s.len() % 2 == 1 { s[m] } else { (s[m - 1] + s[m]) / 2.0 })
 }

@@ -132,7 +132,14 @@ impl Heard {
                 self.armed = hb.base_mode.contains(MavModeFlag::MAV_MODE_FLAG_SAFETY_ARMED);
                 self.critical = matches!(hb.system_status, MavState::MAV_STATE_CRITICAL | MavState::MAV_STATE_EMERGENCY);
             }
-            MavMessage::LOCAL_POSITION_NED(p) => self.local = Some([p.x as f64, p.y as f64, p.z as f64, p.vx as f64, p.vy as f64, p.vz as f64]),
+            MavMessage::LOCAL_POSITION_NED(p) => {
+                // PX4 sends NaN while its estimate is invalid. Such a sample is dropped (the last good one stays; the
+                // link still counts as alive): a NaN position would reach the brain's sorting and its auction.
+                let v = [p.x as f64, p.y as f64, p.z as f64, p.vx as f64, p.vy as f64, p.vz as f64];
+                if v.iter().all(|x| x.is_finite()) {
+                    self.local = Some(v);
+                }
+            }
             MavMessage::GLOBAL_POSITION_INT(g) => self.global = Some([g.lat as f64 * 1e-7, g.lon as f64 * 1e-7, g.alt as f64 * 1e-3, g.relative_alt as f64 * 1e-3]),
             MavMessage::GPS_GLOBAL_ORIGIN(o) => self.origin = Some([o.latitude as f64 * 1e-7, o.longitude as f64 * 1e-7, o.altitude as f64 * 1e-3]),
             MavMessage::EXTENDED_SYS_STATE(s) => self.landed_state = Some(s.landed_state),

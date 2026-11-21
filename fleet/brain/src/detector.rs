@@ -2,7 +2,7 @@
 //! a chance per pass and a false-alarm rate per km, boats come from the same seeded world as the
 //! twin's. A real detector (an ONNX network on the camera frames) implements [`Detector`] too.
 
-use patrol_core::Site;
+use patrol_core::{float_order, Site};
 use std::path::PathBuf;
 use std::time::Instant;
 use twin::detector::LightParams;
@@ -102,7 +102,7 @@ impl Detector for Emulated {
             return None;
         }
         let mut v = self.lat_ms.clone();
-        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        v.sort_by(|a, b| float_order(*a, *b));
         Some(v[((v.len() as f64 * 0.95) as usize).min(v.len() - 1)])
     }
     fn reset_latency(&mut self) {
