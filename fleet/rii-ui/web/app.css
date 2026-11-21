@@ -156,7 +156,7 @@ button { cursor: pointer; }
   position: relative;
   /* the three vars are set only by a drag handle (see "panel splitters" in app.js); the fallbacks are the defaults */
   grid-template-columns: minmax(0, var(--col-l, 45fr)) minmax(0, var(--col-r, 55fr));
-  grid-template-rows: minmax(0, 1fr) var(--row-ro, auto) var(--row-log, clamp(180px, 24vh, 360px));
+  grid-template-rows: minmax(0, 1fr) var(--row-ro, auto) var(--row-log, clamp(240px, 30vh, 400px));
   grid-template-areas:
     "map cards"
     "map rollout"
@@ -459,7 +459,8 @@ body.rz-drag-h, body.rz-drag-h * { cursor: row-resize !important; }
 .log-panel { position: relative; }
 
 /* ───────── terminal ───────── */
-.presets { display: flex; flex-wrap: wrap; gap: 4px 10px; padding: 6px 8px; border-bottom: 1px solid var(--border); align-items: center; }
+/* The buttons give way to the output: they scroll in a strip of about two rows, the output keeps at least 8 lines. */
+.presets { display: flex; flex-wrap: wrap; gap: 4px 10px; padding: 6px 8px; border-bottom: 1px solid var(--border); align-items: center; flex: 0 1 auto; max-height: 72px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
 .pg { display: flex; align-items: center; gap: 3px; }
 .pg .gl { color: var(--dim); font-size: 10px; letter-spacing: .06em; text-transform: uppercase; margin-right: 2px; }
 .pb {
@@ -493,7 +494,7 @@ body.rz-drag-h, body.rz-drag-h * { cursor: row-resize !important; }
 .pb:disabled { opacity: .45; cursor: default; }
 .pb .ex { font: 600 9px var(--mono); letter-spacing: .04em; padding: 1px 3px; border-radius: 2px; color: #0b0e12; }
 .term {
-  flex: 1;
+  flex: 1 0 calc(8 * 1.45em + 12px);
   margin: 0;
   padding: 6px 10px;
   overflow: auto;
@@ -639,6 +640,7 @@ body.rz-drag-h, body.rz-drag-h * { cursor: row-resize !important; }
   .legend { position: static; width: auto; border: 0; border-top: 1px solid var(--border); border-radius: 0; }
   .log { height: 420px; flex: none; }
   .term { height: 340px; flex: none; }
+  .presets { max-height: none; overflow: visible; }
   .ro-body { grid-template-columns: minmax(0, 1fr); overflow: visible; }
   .rollout-panel { max-height: none; }
   .cards { flex: none; }
