@@ -199,8 +199,9 @@ pixi run --frozen twin --site patrol/site-bc --fleet v2,v2,v2,v2 --swath 200 --m
   of the soil under the forest.
 - 2049² is already ~17 MB of float on Terra and ~17 MB on dartsim. 4097² would be four times as much.
 
-Sizes in the repo: `sim/world/bc/` is 19 MB (albedo 12.95 MB, heightmap 3.50 MB, preview 3.47 MB, the rest
-< 20 KB). `patrol/site-bc/` is 0.7 MB (`site.png` 0.64 MB). Together ~20.7 MB, against a limit of ~40 MB.
+Sizes in the repo: `sim/world/bc/` is 19.9 MB (albedo 12.95 MB, heightmap 3.50 MB, preview 3.47 MB, the rest
+< 20 KB). `patrol/site-bc/` is 1.24 MB (`site.png` 0.64 MB, `ortho.jpg` 0.52 MB, the scripts and json the rest). Together
+~21.2 MB, against a limit of ~40 MB.
 
 ## Box
 
