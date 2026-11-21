@@ -204,6 +204,9 @@ struct App {
     sys: Arc<system::Cache>,
     http: reqwest::Client,
     last_fetch: Arc<std::sync::Mutex<Option<FetchInfo>>>,
+    /// The failed fetches already said in the log and the events since the last good one: a drone that
+    /// cannot reach its hub retries every tick, and says each way it failed once, not every 2 s.
+    fetch_said: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     /// A hub: one writer of the desired-state and report files at a time (read, compare, write).
     store_lock: Arc<std::sync::Mutex<()>>,
     /// A drone: one reconcile step at a time (a step may fetch, install, switch: it takes long).
@@ -429,6 +432,7 @@ impl App {
             let why = match got {
                 Ok(b) if hash_id(&b) == want => {
                     let info = FetchInfo { artifact: id.into(), hub: hub.name.clone(), bytes: b.len() as u64, ms: t0.elapsed().as_millis() as u64, skipped: skipped.clone() };
+                    self.fetch_said.lock().unwrap().clear();
                     self.say(format!("[agent] fetched {id} from {} ({} bytes, {} ms)", hub.name, info.bytes, info.ms)).await;
                     self.event(
                         "info",
@@ -441,8 +445,18 @@ impl App {
                 Ok(b) => format!("sent bytes that hash to {}, not {want}: REFUSED", hash_id(&b)),
                 Err(e) => e,
             };
-            self.say(format!("[agent] {id}: {} did not serve it: {why}", hub.name)).await;
-            self.event("warn", "release.fetch_failed", format!("{id}: hub {} did not serve it: {why}", hub.name), serde_json::json!({"artifact": id, "kind": kind, "hub": hub.name, "why": why}));
+            // The reconcile loop asks again every tick: each way of failing is said once until a fetch works.
+            let new = {
+                let mut said = self.fetch_said.lock().unwrap();
+                if said.len() >= 64 {
+                    said.clear();
+                }
+                said.insert(format!("{kind}/{id}|{}|{why}", hub.name))
+            };
+            if new {
+                self.say(format!("[agent] {id}: {} did not serve it: {why}", hub.name)).await;
+                self.event("warn", "release.fetch_failed", format!("{id}: hub {} did not serve it: {why}", hub.name), serde_json::json!({"artifact": id, "kind": kind, "hub": hub.name, "why": why}));
+            }
             skipped.push(format!("{}: {why}", hub.name));
         }
         Err(format!("no hub could serve {id}: {}", if skipped.is_empty() { "no hub is configured".to_string() } else { skipped.join("; ") }))
@@ -1381,6 +1395,7 @@ fn build(cfg: AgentCfg) -> std::io::Result<(Router, App)> {
         // the next hub is tried after 5 s, well inside a rollout's sortie timeout.
         http: reqwest::Client::builder().connect_timeout(Duration::from_secs(5)).build().expect("http client"),
         last_fetch: Arc::new(std::sync::Mutex::new(None)),
+        fetch_said: Arc::new(std::sync::Mutex::new(Default::default())),
         store_lock: Arc::new(std::sync::Mutex::new(())),
         reconcile_lock: Arc::new(Mutex::new(())),
     };
@@ -1681,6 +1696,22 @@ esac
         let log = std::fs::read_to_string(app.work().join("run.log")).unwrap();
         let lines: Vec<&str> = log.lines().collect();
         assert_eq!(lines, vec!["a\u{fffd}b", "next", "last without a newline", "[stderr] oops\u{fffd}"], "{log:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn a_hub_that_stays_down_is_said_once_not_on_every_tick() {
+        let dead = HubRef { name: "home".into(), url: "http://127.0.0.1:1".into() };
+        let (d, app) = test_app("down", Kind::Drone, vec![dead]);
+        for _ in 0..4 {
+            assert!(app.fetch("releases", "0123456789abcdef").await.is_err());
+        }
+        let log = std::fs::read_to_string(app.work().join("run.log")).unwrap();
+        assert_eq!(log.matches("did not serve it").count(), 1, "{log}");
+        assert_eq!(app.events.lock().unwrap().0.iter().filter(|e| e.contains("release.fetch_failed")).count(), 1);
+        // Another reason is news again.
+        app.fetch("releases", "fedcba9876543210").await.unwrap_err();
+        assert_eq!(std::fs::read_to_string(app.work().join("run.log")).unwrap().matches("did not serve it").count(), 2);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

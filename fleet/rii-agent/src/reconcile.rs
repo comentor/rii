@@ -337,20 +337,22 @@ async fn apply(app: &App, rs: &mut RState, d: &Desired, st: &DeviceState) {
         app.event("info", "release.reconcile", format!("generation {}: already on the desired state, nothing to do", d.generation), serde_json::json!({"generation": d.generation, "result": "unchanged"}));
         return;
     }
-    if rs.attempt != d.generation {
-        // First try for this generation: remember the way back (a retry after a failed fetch keeps it).
+    let first_try = rs.attempt != d.generation;
+    if first_try {
+        // First try for this generation: remember the way back (a retry after a failed fetch keeps it), and say so.
+        // A retry (every tick while a hub cannot serve) is quiet; it says "not done yet" once.
         rs.attempt = d.generation;
         rs.prev_release = st.release.clone();
         rs.prev_model = st.model.clone();
         rs.fetched = None;
+        app.say(format!("[agent] reconciling to generation {}: release {} → {}, model {} → {}", d.generation, st.release.as_deref().unwrap_or("—"), d.release.as_deref().unwrap_or("—"), st.model.as_deref().unwrap_or("—"), d.model.as_deref().unwrap_or("—"))).await;
+        app.event(
+            "info",
+            "release.reconcile",
+            format!("generation {}: switching to release {}, model {}", d.generation, d.release.as_deref().unwrap_or("(same)"), d.model.as_deref().unwrap_or("(same)")),
+            serde_json::json!({"generation": d.generation, "from_release": st.release, "from_model": st.model, "release": d.release, "model": d.model}),
+        );
     }
-    app.say(format!("[agent] reconciling to generation {}: release {} → {}, model {} → {}", d.generation, st.release.as_deref().unwrap_or("—"), d.release.as_deref().unwrap_or("—"), st.model.as_deref().unwrap_or("—"), d.model.as_deref().unwrap_or("—"))).await;
-    app.event(
-        "info",
-        "release.reconcile",
-        format!("generation {}: switching to release {}, model {}", d.generation, d.release.as_deref().unwrap_or("(same)"), d.model.as_deref().unwrap_or("(same)")),
-        serde_json::json!({"generation": d.generation, "from_release": st.release, "from_model": st.model, "release": d.release, "model": d.model}),
-    );
     *app.last_fetch.lock().unwrap() = None;
     let mut result: Result<(), Fail> = Ok(());
     if let Some(r) = want_release {
