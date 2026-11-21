@@ -82,7 +82,7 @@ least 120 s, counted back from the last one. So the first one goes to a hub long
 | Number | What it means |
 |---|---|
 | `mean_weighted_age_s` | the mean age of a cell, weighted by importance |
-| `worst_sector_p95_age_s` | the time within which 95 % of each sector's weight has still been looked at (the worst moment) |
+| `worst_sector_p95_age_s` | the time within which 95 % of each sector's weight has still been looked at (the worst moment). A cell not seen in the last 30 minutes (`HEALTH_WINDOW_S`, 1800 s) counts as 1800 s old, so the number cannot exceed 1800 |
 | `worst_cell_age_s` | the oldest cell of the run |
 | `all_sectors_fresh_share` | the share of time when all sectors are fresh (95 % of the weight seen within 10 min) |
 | `fresh_targets.targets[]` | the same for every target T (`--targets 600,900,1200`): `all_sectors_fresh_share`, `sector_fresh_share` per sector |
@@ -209,16 +209,16 @@ with the blind one in the evening. A check of the rate: 200 seeds, 558 alarms ov
 
 ## The human-readable output
 
-After a run `twin` prints every health number against the threshold from the policy the project refers to
+After a run `twin` prints every health number against its bound from the policy the project refers to
 (`--health payloads/brain-v2` by default → `payloads/fleet-policy.toml`), a column per drone, and one line:
-"healthy" or "sick: d1 (v3-bad) return_cost_error = 0.032, threshold ≤ 0.025; ...". Colours only when stdout is
-a terminal and `NO_COLOR` is not set. The exit code is always 0 (rii treats a non-zero exit as a twin failure).
+"healthy" or "unhealthy: d1 (v3-bad) return_cost_error = 0.032, bound ≤ 0.025; ...". Colours only when stdout is
+a terminal and `NO_COLOR` is not set. A finished run exits 0 whatever the verdict (rii treats a non-zero exit as a twin failure); a bad option or a site the twin cannot use exits 2 or 1 with one line on stderr.
 
 ## What is simplified compared with PX4
 
 - **Kinematics, not dynamics.** A drone is a point with a constant airspeed of 10 m/s. No acceleration,
   braking, turn radius, or position-hold error.
-- **The battery is a linear timer** of 18 min + the cost of the climb. No dependence on speed, headwind,
+- **The battery is a linear timer** of 18 min + the cost of the climb (a goto and the way-home forecast charge it; the take-off climb itself costs its time only, about 36 s of battery per sortie at 0.6 s/m and 60 m, kept as a known gap). No dependence on speed, headwind,
   temperature, or voltage sag.
 - **The wind is known exactly** and is the same over the whole harbour area; the gusts are one random process for
   everyone. A real drone estimates the wind itself, with error.
