@@ -209,7 +209,12 @@ async fn run(a: Args) -> Result<()> {
         },
         "fresh_target": fresh_target,
         "rii": shown(&root, &rii_bin),
+        // Said in the intro of the terminal when the command-line tool is not built (checked once, here).
+        "rii_missing": term::rii_missing(&rii_bin),
     });
+    if let Some(why) = term::rii_missing(&rii_bin) {
+        eprintln!("rii-ui: {why} (the terminal's commands need it; the page itself works)");
+    }
     let bus = Arc::new(Bus::new(info));
 
     let mut env: Vec<(String, String)> = vec![

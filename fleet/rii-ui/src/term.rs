@@ -551,6 +551,15 @@ impl Step {
     }
 }
 
+/// Said (instead of the system's "No such file or directory") when the rii command-line tool has not been built.
+pub const RII_NOT_BUILT: &str = "the rii command-line tool is not built — run: pixi run cargo build --release --manifest-path fleet/Cargo.toml -p rii";
+
+/// The same words, if the tool is not where mission control looks for it (checked once at startup, for the intro of the
+/// terminal, and before every command).
+pub fn rii_missing(rii: &Path) -> Option<&'static str> {
+    (!rii.exists()).then_some(RII_NOT_BUILT)
+}
+
 fn start_step(step: &Step, root: &Path, env: &[(String, String)]) -> Result<tokio::process::Child, String> {
     tokio::process::Command::new(&step.program)
         .args(&step.args)
@@ -562,7 +571,13 @@ fn start_step(step: &Step, root: &Path, env: &[(String, String)]) -> Result<toki
         // Its own process group: Stop ends the whole tree (a script and what it started), not only the first process.
         .process_group(0)
         .spawn()
-        .map_err(|e| format!("cannot start {}: {e}", step.program.display()))
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound && step.program.file_name().is_some_and(|f| f == "rii") {
+                RII_NOT_BUILT.to_string()
+            } else {
+                format!("cannot start {}: {e}", step.program.display())
+            }
+        })
 }
 
 /// The commands of a fleet action: what is shown, the steps, whether it changes the fleet (one at a time). Built from
@@ -701,6 +716,9 @@ impl Term {
         let line = line.trim();
         let p = parse(line, &self.cfg.root, &self.cfg.nodes)?;
         box_guard(self.cfg.profile, &p.args)?;
+        if let Some(why) = rii_missing(&self.cfg.rii) {
+            return Err(why.into());
+        }
         let shown = format!("rii {}", p.args.join(" "));
         self.spawn(shown, self.cfg.rii.clone(), p.args, p.exclusive, self.cfg.env.clone(), None)
     }
@@ -714,6 +732,12 @@ impl Term {
         }
         if a.confirm && !confirmed {
             return Err(format!("'{}' needs a second click (confirm) before it runs", a.label));
+        }
+        if matches!(a.what, Kind::Setup) {
+            // its second step is rii: do not send the drones home first and find out then
+            if let Some(why) = rii_missing(&self.cfg.rii) {
+                return Err(why.into());
+            }
         }
         if matches!(a.what, Kind::Fleet(_) | Kind::Setup) {
             let (shown, steps, exclusive) = fleet_steps(a.what, &self.cfg.box_script, &self.cfg.rii);
@@ -1107,6 +1131,28 @@ mod tests {
 
     fn transcript(bus: &Bus) -> String {
         bus.read(|s| s.term.iter().map(|c| c["x"].as_str().unwrap().to_string()).collect())
+    }
+
+    #[tokio::test]
+    async fn a_missing_rii_binary_is_one_line_that_names_the_fix() {
+        let (dir, term, _) = stub("norii", 0, 0, 0);
+        std::fs::remove_file(dir.join("rii")).unwrap();
+        let e = term.start("status").unwrap_err();
+        assert_eq!(e, RII_NOT_BUILT);
+        assert!(e.contains("pixi run cargo build --release --manifest-path fleet/Cargo.toml -p rii") && !e.contains("os error"), "{e}");
+        assert!(term.start("ls").unwrap_err().contains("unknown subcommand"), "a bad line says what is wrong with it first");
+        // the set-up runs rii in its second step: it must not send the drones home and fail afterwards
+        assert_eq!(term.start_live(SETUP_ID, false).unwrap_err(), RII_NOT_BUILT);
+        assert!(calls(&dir).is_empty(), "nothing ran: {:?}", calls(&dir));
+        // the steps that need no rii still run
+        let (_, t) = term.start_live("fleet-status", false).unwrap();
+        t.await.unwrap();
+        assert_eq!(calls(&dir), ["status"]);
+        // if it vanishes after the check, the start says the same
+        let step = Step { title: String::new(), program: dir.join("rii"), args: vec![], if_failed: String::new() };
+        assert_eq!(start_step(&step, &dir, &[]).unwrap_err(), RII_NOT_BUILT);
+        assert!(rii_missing(&dir.join("rii")).is_some() && rii_missing(&dir.join("ssh")).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

@@ -260,6 +260,8 @@
       t.appendChild(span('Type a rii command below, or press a button above (shift-click only fills the input).\n', 'hint'));
       t.appendChild(span('Only rii runs here, no shell: status · rollouts · rollout · preflight · health · logs · system · rollback · dock · stop · run · help.\n', 'hint'));
       t.appendChild(span('Rollouts started here show up in the rollout panel and in the log.\n\n', 'hint'));
+      // checked once when the server started: the commands above cannot run without the rii command-line tool
+      if (S.info.rii_missing) t.appendChild(span(`${S.info.rii_missing}\n\n`, 'err'));
     }
     termScroll(true);
     View.freshDirty = true;
