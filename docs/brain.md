@@ -137,7 +137,11 @@ a drone is free to bid (see «Losing a peer»). Loss and delay can be injected o
 **Event kinds** a brain emits: `state.changed` · `auction.bid` · `auction.won` · `auction.yield` ·
 `auction.pad_overbooked` · `sector.released` · `energy.leave` · `energy.landed` · `energy.charging` ·
 `energy.charged` · `energy.empty` · `detect.alarm` · `link.peer_up` · `link.peer_lost` · `human.took_over` ·
-`human.released` · `human.peer_took_over` · `human.peer_released`.
+`human.released` · `human.peer_took_over` · `human.peer_released` · `standby.on` · `standby.off`.
+
+`standby.on` / `standby.off` (level `info`): the drone was called home (`standby` file below) or released from it. On, it
+leaves its sector, flies home the way it does when its energy is spent, lands and stays on its pad charging; a sortie it
+was flying is marked recalled (its `airborne_min` is not reported, as the other drones may all be down). Off, it flies again.
 
 **`rii/site`** = `site.json` as it is plus `"rasters": {"rows", "cols", "cell_m", "sectors", "land", "heights_m"}`
 (row-major, row 0 = south). The arrays have their own key because `site.json` already uses `sectors` for the
@@ -152,16 +156,20 @@ list of sectors.
 | `health.json` / `health.jsonl` | the last sortie's numbers (atomic write) / every sortie's, `rii-proto::Health` with `stub: false` |
 | `docked` | `1` on a pad, `0` in the air (the rii agent restarts the process only when docked) |
 | `vehicle.json` | the body's state at SIGTERM, read back at the next start unless `--fresh` |
+| `standby` | an empty file (`scripts/fleet-box.sh` makes and removes it) that calls the drone home: while it exists the drone is stood down (`standby.on`), when it is removed the drone flies again (`standby.off`). Polled once a second and read before the first step, so a stand-down survives a restart of the brain |
+| `human` | an empty file (`scripts/fleet-box.sh` makes and removes it) that hands the drone to a person: while it exists the drone is in `Phase::Manual` (as after `brain --role control --human true`), when it is removed it is handed back. Polled once a second and read before the first step; the file and the Zenoh control message act on the same switch |
 
 ## Zenoh
 
 - Peer mode always; `zenoh 1.10` with only the TCP and UDP transports.
 - `--mesh-base B`: listen on `B+1+hub` or `B+10+id` on 127.0.0.1 and connect to every other port (a full
-  mesh; peers not up yet are retried in the background).
+  mesh; peers not up yet are retried in the background). The last slot must still be a port number: a `B` that leaves
+  `B+10+drones` (or `B+10+id`) past 65535 is refused at start. A drone is `--id 1` or more.
 - Multi-host: `--listen tcp/0.0.0.0:7751 --connect tcp/10.0.0.5:7741,tcp/10.0.0.5:7752,…` or
   `--zenoh-config file.json5` (listen/connect are added to it).
-- Explicit endpoints switch off multicast scouting; with no endpoints at all (as under the rii agent today)
-  Zenoh's default multicast scouting finds the peers on the LAN.
+- Explicit endpoints switch off multicast scouting. With no endpoints and no `--zenoh-open` a brain listens on
+  127.0.0.1 only and never scouts; `--zenoh-open` (or `RII_ZENOH_OPEN=1`) gives Zenoh's own defaults back (every
+  interface, multicast scouting finds the peers on the LAN). The plane has no authentication.
 
 ## Under the rii agent (rollouts)
 
@@ -171,8 +179,9 @@ the work dir (wind, gust, light, seed, minutes). It writes the same `health.json
 same `HEALTH_NUMBERS`) and the same `docked` file, takes the current model from `RII_ROOT` at every takeoff,
 and stops on SIGTERM. So `payloads/brain-v*/pixi.toml` can switch `entrypoint = ["brain-stub"]` to `["brain"]`.
 
-**Not switched — the swap is not clean.** A sandbox copy of demo-three's brain layers with the real brain
-(own ports 79xx, own state, own payload copies, `time_scale = 50`, 136 s in all):
+**Not switched.** `payloads/brain-v*` still run `brain-stub` (demo-three keeps it). The swap was tried once in a sandbox
+copy of demo-three's brain layers with the real brain (own ports 79xx, own state, own payload copies,
+`time_scale = 50`, 136 s in all), before the rolling window below existed:
 
 | Rollout | Wanted | Got |
 |---|---|---|
@@ -181,20 +190,18 @@ and stops on SIGTERM. So `payloads/brain-v*/pixi.toml` can switch `entrypoint = 
 | `brain-v2` | GREEN | GREEN (landing charge 0.191–0.328, return error −0.020…0.009, conflicts 0, airborne min 2–3) |
 | `brain-v3` | RED-PREFLIGHT | RED-PREFLIGHT (the twin's preflight; no brain involved) |
 
-What blocks it: brain-stub reports the **twin's 30-minute run**, in which no age can exceed 30 minutes; the
-real brain measures ages over its **whole life** (from its own belief). v1 in the preflight weather sits right
-at the bound, and the twin itself crosses it on longer runs (v1, wind −4,−3, gust 1.5, evening, `boat-good`):
+What blocked it then: brain-stub reports the twin's 30-minute run, in which no age can exceed 30 minutes, while the real
+brain measured ages over its whole life (from its own belief), so v1 in the preflight weather, which sits right at the
+bound, read 1870.4. The twin itself crossed the bound on longer runs (v1, wind −4,−3, gust 1.5, evening, `boat-good`,
+seeds 1–3: 1733.0, 1485.3, 1484.8 at 30 min; 1938.0 and 2232.7 on seeds 2 and 3 at 90 min; v2 at 90 min stayed at
+1360.7–1502.0).
 
-| Twin run | seed 1 | seed 2 | seed 3 |
-|---|---|---|---|
-| 30 min | 1733.0 | 1485.3 | 1484.8 |
-| 60 min | 1773.0 | 1654.9 | 1448.7 |
-| 90 min | 1773.0 | **1938.0** | **2232.7** |
-| v2, 90 min | 1387.4 | 1502.0 | 1360.7 |
-
-So the red is v1's real staleness, not a fault of the process; the demo's first step only turns green
-because the stub's horizon is 30 minutes. Ways out, each a decision to take: measure
-`sector_age_p95` over a fixed 30-minute window, run the model rollout on a v2 fleet, or move the bound.
+**That cause is removed.** The brain and the twin now both measure `sector_age_p95` with `Site::worst_sector_p95_age`
+over a rolling window of `HEALTH_WINDOW_S` (patrol-core, 1800 s): a cell not seen within the window counts as exactly
+1800 s old, however long the brain has been up. So the same number means the same thing in a brain and in the twin, and
+it no longer grows with uptime. The other side of it: it cannot exceed 1800 either, so the bound `sector_age_p95 ≤ 1800`
+can no longer fail, on a run of any length (README, "Honest limits"). The table above is the old measurement; it was not
+repeated with the window, and the entrypoint swap has not been redone since.
 
 ## Matching the twin
 
@@ -235,7 +242,7 @@ twin test holds the deterministic bound. Not fixed: a bidder would need a term f
 
 `pixi run test` (all crates). Brain-specific:
 
-- unit (25): wire (clock shift, order across restarts, drops), hub (pad numbering, charge timer,
+- unit (38 in the library, 3 in the binary: the silent-drone watcher, brain.toml, the drone and mesh numbers): wire (clock shift, order across restarts, drops), hub (pad numbering, charge timer,
   overbooking, silent drone forgotten), mesh, vehicle (pad fill order, gusts across restarts, takeover state
   across a restart), detector, px4 geo (baylib reference numbers, bc.json against the site), px4 against a scripted PX4 (see below).
 - `twin_match` (3): the decisions above.
@@ -413,3 +420,15 @@ change. An alarm makes the drone circle over it for 60 s while it is on duty, as
 - No hub process runs in demo-three; the drones then charge on their own timer.
 - A brain restarted in the air (rii restarts only on a pad) reports a partial sortie.
 - The kinematic takeover is a Zenoh message (`<p>/control/<device>`), a stand-in for a pilot's mode switch.
+- Landing off a pad is not recognised (px4 backend): `pad_under` finds a pad only within the pad's radius, so a drone
+  that lands elsewhere (a person's landing, a failsafe) leaves `landed` empty, telemetry keeps saying «airborne», and the
+  Land phase does not end. It ends only by a hand-over or on a pad. Documented, not changed.
+- The kinematic body (and so the twin) does not charge a take-off's climb: a take-off costs its time only, while a goto and
+  the way-home forecast charge `climb_cost_s_per_m` per metre climbed. At 0.6 s/m and 60 m that is about 36 s of battery
+  per sortie that the model does not use (patrol-core, `Body::step`). Left as it is: the energy rule is frozen.
+- `lost` in the px4 backend's state is always `false`: it is the kinematic body's flag for an empty battery, and PX4
+  never sets it. A dead link shows as `link.px4 = "lost"`, `ready: false`: the brain stops deciding and gossiping, peers
+  drop the drone after `peer_timeout`, and its own telemetry keeps the last `airborne` and `sector_owned` it had.
+- The emulated detector's `model_latency_ms` is the time the emulation itself took to run, not a model's; and it makes one
+  random stream per take-off (`Emulated::new`), so each sortie of a drone replays the same stream of misses and false
+  alarms. An ONNX detector replaces both.
