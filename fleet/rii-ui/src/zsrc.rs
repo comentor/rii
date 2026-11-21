@@ -69,6 +69,19 @@ impl Live {
     }
 }
 
+/// One sample of `rii/telemetry/*` as the page keeps it: a JSON object with its `device` (the last word of the key
+/// when the payload names none) and `src`. Whatever is not an object (an array, a number, a string) is not telemetry
+/// of the contract: `None`, and the loop goes on: one bad sample must never end it.
+fn telemetry_sample(key: &str, text: &str) -> Option<Value> {
+    let mut v: Value = serde_json::from_str(text).ok()?;
+    let o = v.as_object_mut()?;
+    if !o.get("device").is_some_and(Value::is_string) {
+        o.insert("device".into(), json!(key.rsplit('/').next().unwrap_or("")));
+    }
+    o.insert("src".into(), json!("zenoh"));
+    Some(v)
+}
+
 fn zerr(what: &str) -> impl Fn(zenoh::Error) -> anyhow::Error + '_ {
     move |e| anyhow!("{what}: {e}")
 }
@@ -108,12 +121,7 @@ pub async fn listen(bus: Arc<Bus>, site: Arc<Site>, s: zenoh::Session, target: O
             r = tel.recv_async() => {
                 let Ok(sample) = r else { break };
                 let Ok(text) = sample.payload().try_to_string() else { continue };
-                let Ok(mut v) = serde_json::from_str::<Value>(&text) else { continue };
-                if v["device"].is_null() {
-                    let key = sample.key_expr().as_str().to_string();
-                    v["device"] = json!(key.rsplit('/').next().unwrap_or(""));
-                }
-                v["src"] = json!("zenoh");
+                let Some(v) = telemetry_sample(sample.key_expr().as_str(), &text) else { continue };
                 live.telemetry(&v, now());
                 bus.telemetry(v);
             }
@@ -155,6 +163,19 @@ pub async fn listen(bus: Arc<Bus>, site: Arc<Site>, s: zenoh::Session, target: O
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn a_sample_that_is_not_an_object_is_dropped_and_never_panics() {
+        for bad in ["[1,2,3]", "42", "\"d1\"", "true", "null", "{", ""] {
+            assert!(telemetry_sample("rii/telemetry/d1", bad).is_none(), "{bad}");
+        }
+        let v = telemetry_sample("rii/telemetry/d1", r#"{"kind":"drone","t":1.0}"#).unwrap();
+        assert_eq!((v["device"].as_str(), v["src"].as_str()), (Some("d1"), Some("zenoh")), "the key names the device");
+        let v = telemetry_sample("rii/telemetry/d1", r#"{"device":"d7","t":1.0}"#).unwrap();
+        assert_eq!(v["device"], "d7", "the payload's own name wins");
+        let v = telemetry_sample("rii/telemetry/d2", r#"{"device":5}"#).unwrap();
+        assert_eq!(v["device"], "d2", "a device that is not a string is replaced by the key's");
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn telemetry_and_events_of_the_contract_arrive_over_zenoh() {
