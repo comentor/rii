@@ -909,6 +909,11 @@ async fn install_release(app: &App, bytes: &[u8], id: String, start: bool, on_pa
     let dir = app.cfg.root.join("releases").join(&id);
     if !dir.exists() {
         unpack(bytes, &dir).map_err(|e| fail(StatusCode::BAD_REQUEST, e))?;
+    }
+    // A hub keeps every archive it is given, also when the release was unpacked before (the cache
+    // evicts older entries, a crash may have come between the unpack and the cache): what a hub says
+    // it holds is what a drone can fetch.
+    if !bytes.is_empty() {
         app.cache_put("releases", &id, bytes).map_err(oops)?;
     }
     read_manifest(&dir).map_err(|e| fail(StatusCode::BAD_REQUEST, e))?;
@@ -1632,6 +1637,20 @@ esac
         assert!(err.to_string().contains("shell-hook failed"), "{err}");
         assert!(!dir.join(".pixi").exists(), "the installed environment is not left behind");
         assert!(!dir.join(ENV_RECORD).exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn a_hub_caches_a_release_again_when_it_is_given_one_it_has_already_unpacked() {
+        let (d, app) = test_app("hubcache", Kind::Hub, vec![]);
+        let (bytes, id) = sleeper(&d, "h", false);
+        let _ = install_release(&app, &bytes, id.clone(), false, false).await.map_err(|e| e.1).unwrap();
+        let cached = app.cache_dir("releases").join(&id);
+        assert_eq!(std::fs::read(&cached).unwrap(), bytes);
+        // The cache evicted it while the unpacked folder stayed (or a crash came between the two).
+        std::fs::remove_file(&cached).unwrap();
+        let _ = install_release(&app, &bytes, id.clone(), false, false).await.map_err(|e| e.1).unwrap();
+        assert_eq!(std::fs::read(&cached).unwrap(), bytes, "what a hub says it holds is what a drone can fetch");
         let _ = std::fs::remove_dir_all(&d);
     }
 
