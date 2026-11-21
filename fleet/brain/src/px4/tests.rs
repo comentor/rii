@@ -385,6 +385,77 @@ fn the_udp_link_talks_to_a_fake_px4_on_localhost() {
     assert!(matches!(m, MavMessage::COMMAND_LONG(c) if c.command == MavCmd::MAV_CMD_DO_SET_MODE && c.param2 == 6.0));
 }
 
+fn heartbeat_frame(system_id: u32, component_id: u8, autopilot: MavAutopilot, custom_mode: u32) -> Vec<u8> {
+    let mut buf = vec![];
+    let hb = MavMessage::HEARTBEAT(HEARTBEAT_DATA { custom_mode, mavtype: MavType::MAV_TYPE_QUADROTOR, autopilot, ..Default::default() });
+    mavlink::write_v2_msg(&mut buf, MavHeader { system_id, component_id, sequence: 0 }, &hb).unwrap();
+    buf
+}
+
+/// The onboard link answers to the first autopilot it hears and to nobody else: a companion computer's heartbeat does not
+/// pin it, and once PX4 is pinned a second sender on the port is neither read nor sent to.
+#[test]
+fn a_udp_link_is_pinned_to_the_first_autopilot_and_hears_nobody_else() {
+    let port = UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let (rx, mut tx) = udp_link(&format!("udpin:127.0.0.1:{port}"), 1).unwrap();
+    let cmd = || MavMessage::COMMAND_LONG(COMMAND_LONG_DATA { command: MavCmd::MAV_CMD_DO_SET_MODE, param1: 1.0, param2: 6.0, target_system: 1, target_component: 1, ..Default::default() });
+    let quiet = |s: &UdpSocket| {
+        s.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+        s.recv(&mut [0u8; 300]).is_err()
+    };
+
+    // Not an autopilot (a companion computer, component 191): nothing is pinned, nothing is read, nothing is sent back.
+    let companion = UdpSocket::bind("127.0.0.1:0").unwrap();
+    for _ in 0..5 {
+        companion.send_to(&heartbeat_frame(9, 191, MavAutopilot::MAV_AUTOPILOT_INVALID, 0), ("127.0.0.1", port)).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    tx(&cmd());
+    assert!(quiet(&companion), "a companion computer is not the autopilot: no answer");
+    assert!(rx.lock().unwrap().is_empty());
+
+    // PX4 speaks: the link is pinned to it.
+    let px4 = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let px4_hb = heartbeat_frame(1, 1, MavAutopilot::MAV_AUTOPILOT_PX4, POSCTL);
+    let mut heard = false;
+    for _ in 0..100 {
+        px4.send_to(&px4_hb, ("127.0.0.1", port)).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        heard = rx.lock().unwrap().iter().any(|(h, _)| h.system_id == 1);
+        if heard {
+            break;
+        }
+    }
+    assert!(heard, "the autopilot is heard");
+    rx.lock().unwrap().clear();
+
+    // A second sender on the port, posing as the autopilot of another system: not read, not answered.
+    let intruder = UdpSocket::bind("127.0.0.1:0").unwrap();
+    for _ in 0..5 {
+        intruder.send_to(&heartbeat_frame(7, 1, MavAutopilot::MAV_AUTOPILOT_PX4, OFFBOARD), ("127.0.0.1", port)).unwrap();
+        px4.send_to(&px4_hb, ("127.0.0.1", port)).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    let got = std::mem::take(&mut *rx.lock().unwrap());
+    assert!(got.iter().any(|(h, _)| h.system_id == 1), "PX4 is still heard");
+    assert!(got.iter().all(|(h, _)| h.system_id == 1), "the intruder is not: {got:?}");
+    tx(&cmd());
+    px4.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let mut b = [0u8; 300];
+    let n = px4.recv(&mut b).unwrap();
+    assert!(matches!(mavlink::MavlinkReader::new(&b[..n]).read_any_message::<MavMessage>().unwrap().1, MavMessage::COMMAND_LONG(_)));
+    assert!(quiet(&intruder), "the command goes to PX4 only");
+}
+
+/// A link on a port nobody opened yet binds and waits; a port that is taken is an error, not a panic.
+#[test]
+fn a_udp_link_on_a_taken_port_is_an_error() {
+    let taken = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+    assert!(udp_link(&format!("udpin:127.0.0.1:{port}"), 1).is_err());
+}
+
 #[test]
 fn the_operator_takes_a_flying_drone_and_gives_it_back() {
     let (mut f, mut v) = Fake::new();

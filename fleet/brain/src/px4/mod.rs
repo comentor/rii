@@ -1,12 +1,13 @@
 //! The `px4` backend: PX4 (SITL, or a flight controller) flown in offboard mode over MAVLink.
 //!
-//! **Not flown.** Compiled and unit-tested against synthetic MAVLink frames and a fake PX4 on a
-//! UDP socket only (docs/brain.md, «PX4 on the box»).
+//! Flown on PX4 SITL in Gazebo (docs/brain.md, «The px4 backend»); not on a flight controller. The unit tests use
+//! synthetic MAVLink frames and a fake PX4 on a UDP socket.
 //!
 //! The link: PX4's *onboard* MAVLink instance, one per PX4 instance N
 //! (`mavlink start -x -u 14580+N -r 4000000 -f -m onboard -o 14540+N`): PX4 sends to UDP
-//! 14540+N, the brain listens there (`udpin:0.0.0.0:14540+N`) and answers to where the packets
-//! came from. Why this link: it is the one PX4 opens for an offboard computer (MAVSDK and MAVROS
+//! 14540+N, the brain listens there (`udpin:127.0.0.1:14540+N`; every interface only with `--px4-open`), pins itself
+//! to the first autopilot it hears and answers to that address only ([`udp_link`]). Why this link: it is the one PX4
+//! opens for an offboard computer (MAVSDK and MAVROS
 //! use it), at a high rate and with the onboard message set; the GCS link (18570+N) stays free
 //! for the person with QGroundControl, so a takeover never competes with the brain for a link;
 //! and it needs nothing else on the box (no XRCE-DDS agent, no ROS 2), where memory is tight.
@@ -34,6 +35,7 @@ use geo::Bay;
 use mavlink::dialects::common::*;
 use mavlink::{MavConnection, MavHeader};
 use patrol_core::{energy_used, Body, Command, Params, Site};
+use std::net::UdpSocket;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -101,13 +103,16 @@ pub struct Heard {
     pub counts: [u32; 5],
 }
 
+/// A HEARTBEAT of an autopilot (component 1): what tells the first PX4 on the link from a companion or a GCS.
+pub fn is_autopilot_heartbeat(h: &MavHeader, m: &MavMessage) -> bool {
+    matches!(m, MavMessage::HEARTBEAT(hb) if hb.autopilot != MavAutopilot::MAV_AUTOPILOT_INVALID && h.component_id == 1)
+}
+
 impl Heard {
     /// Takes in one message; only the autopilot (component 1) of the first PX4 heard counts.
     pub fn feed(&mut self, h: &MavHeader, m: &MavMessage, wall: f64) {
-        if let MavMessage::HEARTBEAT(hb) = m {
-            if self.sysid.is_none() && hb.autopilot != MavAutopilot::MAV_AUTOPILOT_INVALID && h.component_id == 1 {
-                self.sysid = Some(h.system_id as u8);
-            }
+        if self.sysid.is_none() && is_autopilot_heartbeat(h, m) {
+            self.sysid = Some(h.system_id as u8);
         }
         if self.sysid != Some(h.system_id as u8) || h.component_id != 1 {
             return;
@@ -649,13 +654,96 @@ impl Vehicle for Px4 {
 }
 
 /// The UDP link to one PX4 instance: a thread reads frames into the returned queue; the sender
-/// answers to the address the packets come from (MAVLink `udpin`). `url`: `udpin:0.0.0.0:14540`.
+/// answers to the autopilot the packets came from.
+///
+/// `url`: `udpin:127.0.0.1:14540` (the brain's default; `udpin:0.0.0.0:14540` is the opt-in `--px4-open`). A `udpin:` link
+/// is *pinned*: the first datagram that carries a HEARTBEAT of an autopilot decides who PX4 is, the socket is connected to
+/// that address, and from then on the kernel hands us datagrams from that address only and every reply goes there. (The
+/// bare `udpin` of the MAVLink crate answers to whoever sent the latest datagram — a second sender on the port could
+/// steer the drone's setpoints.) Any other url (`udpout:`, `tcpout:`, `serial:`) is connected as the operator wrote it.
 pub fn udp_link(url: &str, own_sysid: u8) -> Result<(Rx, Tx)> {
-    let conn = Arc::new(mavlink::connect::<MavMessage>(url).with_context(|| format!("MAVLink {url}"))?);
     let rx: Rx = Arc::new(Mutex::new(vec![]));
-    let (q, c) = (rx.clone(), conn.clone());
-    std::thread::Builder::new().name("mavlink-rx".into()).spawn(move || loop {
-        match c.recv() {
+    let slot: Arc<Mutex<Option<Arc<MavLink>>>> = Arc::new(Mutex::new(None));
+    match url.strip_prefix("udpin:") {
+        Some(addr) => {
+            let socket = UdpSocket::bind(addr).with_context(|| format!("MAVLink {url}"))?;
+            let (q, s, name) = (rx.clone(), slot.clone(), url.to_string());
+            std::thread::Builder::new().name("mavlink-rx".into()).spawn(move || {
+                let Some(conn) = pin_to_autopilot(socket, &name) else { return };
+                let conn = Arc::new(conn);
+                *s.lock().unwrap() = Some(conn.clone());
+                read_into(&conn, &q);
+            })?;
+        }
+        None => {
+            let conn = Arc::new(mavlink::connect::<MavMessage>(url).with_context(|| format!("MAVLink {url}"))?);
+            *slot.lock().unwrap() = Some(conn.clone());
+            let q = rx.clone();
+            std::thread::Builder::new().name("mavlink-rx".into()).spawn(move || read_into(&conn, &q))?;
+        }
+    }
+    let mut seq: u8 = 0;
+    let mut reported: Option<Instant> = None;
+    let tx: Tx = Box::new(move |m: &MavMessage| {
+        // Until the autopilot has been heard on a pinned link there is nobody to send to.
+        let Some(conn) = slot.lock().unwrap().clone() else { return };
+        seq = seq.wrapping_add(1);
+        let h = MavHeader { system_id: own_sysid as u32, component_id: MavComponent::MAV_COMP_ID_ONBOARD_COMPUTER as u8, sequence: seq };
+        if let Err(e) = conn.send(&h, m) {
+            // A refused send (the autopilot's port is closed, no route) must not pass unseen — nor flood the log.
+            if reported.is_none_or(|t| t.elapsed() >= SEND_ERROR_EVERY) {
+                eprintln!("MAVLink: sending to the autopilot failed: {e}");
+                reported = Some(Instant::now());
+            }
+        }
+    });
+    Ok((rx, tx))
+}
+
+type MavLink = mavlink::Connection<MavMessage>;
+
+/// How often a failing send is reported.
+const SEND_ERROR_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Waits on `socket` for the first datagram with an autopilot's HEARTBEAT in it (datagrams from anything else are
+/// thrown away), connects the socket to its source and returns the MAVLink connection over it. None: the socket broke.
+fn pin_to_autopilot(socket: UdpSocket, name: &str) -> Option<MavLink> {
+    use mavlink::Connectable;
+    let mut buf = vec![0u8; 65_536];
+    let peer = loop {
+        // Peek first: the datagram stays queued and is read again, as a message, by the connection.
+        match socket.peek_from(&mut buf) {
+            Ok((n, from)) => {
+                let mut r = mavlink::MavlinkReader::new(&buf[..n]);
+                let mut found = false;
+                while let Ok((h, m)) = r.read_any_message::<MavMessage>() {
+                    found |= is_autopilot_heartbeat(&h, &m);
+                }
+                if found {
+                    break from;
+                }
+                let _ = socket.recv_from(&mut buf);
+            }
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(5)),
+        }
+    };
+    let conn = socket.connect(peer).and_then(|_| mavlink::UdpConfig::from_socket(socket, mavlink::UdpMode::Udpout)).and_then(|c| c.connect::<MavMessage>());
+    match conn {
+        Ok(c) => {
+            eprintln!("MAVLink {name}: the autopilot is {peer}; nobody else is listened to");
+            Some(c)
+        }
+        Err(e) => {
+            eprintln!("MAVLink {name}: cannot pin to {peer}: {e}");
+            None
+        }
+    }
+}
+
+/// Reads frames from `conn` into `q`, for ever.
+fn read_into(conn: &MavLink, q: &Rx) {
+    loop {
+        match conn.recv() {
             Ok((h, m)) => {
                 let mut q = q.lock().unwrap();
                 // A brain that stalls must not grow the queue without bound.
@@ -666,14 +754,7 @@ pub fn udp_link(url: &str, own_sysid: u8) -> Result<(Rx, Tx)> {
             }
             Err(_) => std::thread::sleep(std::time::Duration::from_millis(5)),
         }
-    })?;
-    let mut seq: u8 = 0;
-    let tx: Tx = Box::new(move |m: &MavMessage| {
-        seq = seq.wrapping_add(1);
-        let h = MavHeader { system_id: own_sysid as u32, component_id: MavComponent::MAV_COMP_ID_ONBOARD_COMPUTER as u8, sequence: seq };
-        let _ = conn.send(&h, m);
-    });
-    Ok((rx, tx))
+    }
 }
 
 /// The wall clock as seconds since the program started (monotonic).

@@ -147,9 +147,14 @@ struct Cli {
     initial_age: f64,
 
     // ── the px4 backend ──
-    /// MAVLink address of the PX4 instance (default: udpin:0.0.0.0:<14540 + id − 1>, its onboard link).
+    /// MAVLink address of the PX4 instance (default: udpin:127.0.0.1:<14540 + id − 1>, its onboard link; with --px4-open
+    /// udpin:0.0.0.0:…). A `udpin:` link answers only to the first autopilot it hears.
     #[arg(long)]
     px4: Option<String>,
+    /// Listen for PX4 on every interface of this machine instead of loopback (a PX4 or flight controller on another
+    /// machine). The MAVLink link has no authentication: use it on a network you trust.
+    #[arg(long, env = "RII_PX4_OPEN")]
+    px4_open: bool,
     /// The simulated bay (lat/lon of the site's origin, pad tops).
     #[arg(long, default_value = "sim/world/bc/bc.json")]
     bay: PathBuf,
@@ -447,7 +452,10 @@ fn run_drone(cli: &Cli, toml: BrainToml, clock: Clock, site: Arc<patrol_core::Si
             if (clock.scale - 1.0).abs() > 1e-9 {
                 bail!("the px4 backend flies in real time: use --time-scale 1");
             }
-            let url = cli.px4.clone().unwrap_or_else(|| format!("udpin:0.0.0.0:{}", 14540 + id as u32 - 1));
+            // PX4 on this machine sends from 127.0.0.1; the MAVLink link has no authentication, so it listens on loopback
+            // unless --px4-open says PX4 is somewhere else.
+            let host = if cli.px4_open { "0.0.0.0" } else { "127.0.0.1" };
+            let url = cli.px4.clone().unwrap_or_else(|| format!("udpin:{host}:{}", 14540 + id as u32 - 1));
             let mut bay = Bay::load(&cli.bay, cli.px4_spawn_pad.as_deref())?;
             // The site's frame (the patrol square) and the world's frame (the whole world) differ in bc: the hub
             // named in both files fixes the offset.

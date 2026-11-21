@@ -246,10 +246,21 @@ scripted PX4 (MAVLink 2 frames through the real `mavlink` crate, once over a rea
 
 **Link: PX4's onboard (offboard-API) MAVLink link.** PX4 SITL instance I opens it by itself
 (`px4-rc.mavlink`): `mavlink start -x -u $((14580+I)) -r 4000000 -f -m onboard -o $((14540+I))`, sending to
-127.0.0.1. The brain listens on `udpin:0.0.0.0:$((14540+I))` (`--px4` overrides), talks to system
+127.0.0.1. The brain listens on `udpin:127.0.0.1:$((14540+I))` (`--px4` overrides), talks to system
 `MAV_SYS_ID = I+1` (drone N = instance N-1), and sends as component 191 (onboard computer). The GCS link
 (18570+I, and QGC at 14560+I) stays free for the person. Observed: this link works as is, no PX4 setting was
 changed. The rust `mavlink` crate (common dialect) encodes and decodes.
+
+The MAVLink link has no authentication, so the brain does two things about who may speak on it. **Loopback by
+default:** it listens on 127.0.0.1, which is where a PX4 on the same machine sends from; a PX4 or flight controller on
+another machine needs `--px4-open` (or `RII_PX4_OPEN=1`), which listens on every interface (`udpin:0.0.0.0:…`) — use it
+on a network you trust only. **Pinned to the first autopilot:** a `udpin:` link waits for the first datagram that carries
+an autopilot's HEARTBEAT (component 1, not a companion computer or a GCS), connects its socket to that address, and from
+then on reads that address only and sends there only; setpoints can not be steered by a second sender on the port.
+Before PX4 has been heard the brain sends nothing (`link.px4` is `waiting`). The pin lasts for the life of the process: if
+PX4 comes back from another source address or port (a PX4 SITL started with `-u` keeps its port, so a restart is fine),
+restart the brain. Another kind of address given to `--px4` (`udpout:`, `tcpout:`, `serial:`) is connected as written. A
+send that fails is reported on stderr (the first one, then at most one per 10 s).
 
 **What the brain sends:** HEARTBEAT 1 Hz (`MAV_TYPE_ONBOARD_CONTROLLER`); `SET_MESSAGE_INTERVAL` for
 LOCAL_POSITION_NED 20 Hz, GLOBAL_POSITION_INT 5 Hz, BATTERY_STATUS 1 Hz, EXTENDED_SYS_STATE 4 Hz,
