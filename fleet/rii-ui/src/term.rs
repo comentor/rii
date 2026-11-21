@@ -1104,24 +1104,41 @@ mod tests {
         assert!(NO_BOX.contains("RII_BOX"));
     }
 
+    /// Write an executable stand-in script and wait until it can be started. A file written a moment ago can still be open
+    /// for writing in a child that another test's thread forked at that very moment (it holds a copy of the descriptor until
+    /// it execs): starting the script then fails with "Text file busy". So the script is run once with `--ready` (it is made
+    /// to answer that and exit) until that works: nothing holds it open after that, and nothing new can, the writer is closed.
+    fn script(path: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let body = body.replacen("#!/bin/sh\n", "#!/bin/sh\n[ \"$1\" = --ready ] && exit 0\n", 1);
+        std::fs::write(path, body).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for _ in 0..2000 {
+            match std::process::Command::new(path).arg("--ready").output() {
+                Err(e) if e.raw_os_error() == Some(26) => std::thread::sleep(std::time::Duration::from_millis(5)),
+                r => {
+                    r.unwrap();
+                    return;
+                }
+            }
+        }
+        panic!("{} stays busy", path.display());
+    }
+
     /// A stand-in for scripts/fleet-box.sh and for rii: each appends its first word to `calls` and exits with the code
     /// given for it. Nothing here touches the box.
     fn stub(tag: &str, home: i32, run: i32, resume: i32) -> (PathBuf, Arc<Term>, Arc<Bus>) {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("rii-ui-flight-{}-{tag}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let script = dir.join("fleet-box.sh");
+        let box_script = dir.join("fleet-box.sh");
         let body = format!("#!/bin/sh\necho \"$*\" >> '{d}/calls'\necho \"box says $*\"\ncase \"$1\" in home) exit {home};; resume) exit {resume};; esac\nexit 0\n", d = dir.display());
-        std::fs::write(&script, body).unwrap();
+        script(&box_script, &body);
         let rii = dir.join("rii");
-        std::fs::write(&rii, format!("#!/bin/sh\necho \"rii $*\" >> '{d}/calls'\necho \"rii got $*\"\nexit {run}\n", d = dir.display())).unwrap();
+        script(&rii, &format!("#!/bin/sh\necho \"rii $*\" >> '{d}/calls'\necho \"rii got $*\"\nexit {run}\n", d = dir.display()));
         let ssh = dir.join("ssh");
-        std::fs::write(&ssh, "#!/bin/sh\nexit 0\n").unwrap(); // the box answers
-        for f in [&script, &rii, &ssh] {
-            std::fs::set_permissions(f, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        script(&ssh, "#!/bin/sh\nexit 0\n"); // the box answers
         let bus = Arc::new(Bus::new(json!({})));
-        let cfg = TermCfg { rii, root: root(), profile: Profile::Box, env: vec![], nodes: nodes(), box_script: script, ssh, host: "test-box".into() };
+        let cfg = TermCfg { rii, root: root(), profile: Profile::Box, env: vec![], nodes: nodes(), box_script, ssh, host: "test-box".into() };
         (dir, Arc::new(Term::new(cfg, bus.clone())), bus)
     }
 
@@ -1232,7 +1249,7 @@ mod tests {
     async fn a_box_that_does_not_answer_over_ssh_ends_the_action_at_once() {
         // ssh that hangs (the VPN login check): every box action ends within the 8 s limit, with the reason, and runs nothing
         let (dir, term, bus) = stub("nossh", 0, 0, 0);
-        std::fs::write(dir.join("ssh"), "#!/bin/sh\nexec sleep 60\n").unwrap();
+        script(&dir.join("ssh"), "#!/bin/sh\nexec sleep 60\n");
         for id in ["fleet-home", "model-good", SETUP_ID] {
             let t0 = std::time::Instant::now();
             let (job, task) = term.start_live(id, false).unwrap();
@@ -1258,11 +1275,11 @@ mod tests {
         use std::time::{Duration, Instant};
         // A script that starts a long child of its own and waits for it: Stop must reach the child too.
         let (dir, term, bus) = stub("stop", 0, 0, 0);
-        std::fs::write(dir.join("fleet-box.sh"), format!("#!/bin/sh
+        script(&dir.join("fleet-box.sh"), &format!("#!/bin/sh
 sleep 300 &
 echo $! > '{d}/gc'
 wait
-", d = dir.display())).unwrap();
+", d = dir.display()));
         let (id, task) = term.start_live("fleet-home", false).unwrap();
         let t0 = Instant::now();
         let gc = loop {
@@ -1285,9 +1302,9 @@ wait
 
         // A box action is asking the box (no process of the job to signal yet, pid 0): the stop is not lost.
         let (dir, term, bus) = stub("stopprobe", 0, 0, 0);
-        std::fs::write(dir.join("ssh"), "#!/bin/sh
+        script(&dir.join("ssh"), "#!/bin/sh
 exec sleep 1
-").unwrap();
+");
         let (id, task) = term.start_live("fleet-home", false).unwrap();
         assert_eq!(term.stop(Some(id)), [id], "a job whose process has not started is stopped too");
         task.await.unwrap();
@@ -1301,7 +1318,7 @@ exec sleep 1
     async fn a_flight_command_is_one_change_at_a_time() {
         let (dir, term, _) = stub("busy", 0, 0, 0);
         // a slow home holds the lock
-        std::fs::write(dir.join("fleet-box.sh"), "#!/bin/sh\nsleep 1\n").unwrap();
+        script(&dir.join("fleet-box.sh"), "#!/bin/sh\nsleep 1\n");
         let (_, first) = term.start_live("fleet-home", false).unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         assert!(term.start_live("fleet-resume", false).unwrap_err().starts_with("busy:"));
@@ -1393,9 +1410,7 @@ exec sleep 1
         let dir = std::env::temp_dir().join(format!("rii-ui-term-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("rii");
-        std::fs::write(&fake, "#!/bin/sh\necho \"args: $*\"\necho oops >&2\nsleep 1\nexit 3\n").unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script(&fake, "#!/bin/sh\necho \"args: $*\"\necho oops >&2\nsleep 1\nexit 3\n");
         let term = Arc::new(Term::new(TermCfg { rii: fake, root: root(), profile: Profile::Local, env: vec![], nodes: nodes(), box_script: PathBuf::from("/nonexistent/fleet-box.sh"), ssh: PathBuf::from("/nonexistent/ssh"), host: String::new() }, bus.clone()));
         let (id, first) = term.start("rii rollout payloads/brain-v2 --waves 1,3").unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
