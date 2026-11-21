@@ -24,7 +24,8 @@
 # no brain, never touched. Drone N = PX4 instance N-1, UDP 14540+N-1, Zenoh tcp/0.0.0.0:775N (hubs 7741 beach, 7742 hill).
 # Agents: hub-beach 7701, hub-hill 7702, d2..d4 7712..7714, all on the box's tailnet address.
 # Optional, "with the simulator" path (a Linux machine running Gazebo + PX4 over ssh).
-# Env: BOX (required: ssh host or alias)  F_DIR (robolab-fleet)  BOX_IP (skip asking the box for its tailnet address)
+# Env: BOX (required: ssh host or alias)  F_DIR (robolab-fleet)  BOX_IP (the box address the agents bind and the laptop dials;
+#      default: the box's `tailscale ip -4`, so the box needs Tailscale (WSL2 + Tailscale) unless BOX_IP is set)
 set -euo pipefail
 F_DIR=${F_DIR:-robolab-fleet}
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -40,7 +41,10 @@ if [ "${1:-}" = "--on-box" ]; then
   source "$HERE/scripts/pids.sh"
   PID_RE_ANY='(^|/)(brain|rii-agent)( |$)'   # every process of the pids file is one of these two
   cmd=$1; shift
-  IP=$(tailscale ip -4 | head -n1)
+  # IP = the address the agents bind and the laptop dials: BOX_IP (the laptop passes its own on), else this machine's Tailscale
+  # one. Only `up` and `ip` need it, so status, down, home ... also work on a box without Tailscale.
+  IP=${BOX_IP:-$(tailscale ip -4 2> /dev/null | head -n1 || true)}
+  need_ip() { [ -n "$IP" ] || { echo "no tailnet address on this machine (tailscale ip -4 printed nothing): run Tailscale here, or set BOX_IP to an address of this machine that the laptop can reach" >&2; exit 1; }; }
   agent_port() { case "$1" in hub-beach) echo 7701 ;; hub-hill) echo 7702 ;; d[234]) echo "771${1#d}" ;; esac; }
   # d2 d3 d4, plus d1 while its brain runs and the brain (not a person) flies it
   swarm() {
@@ -74,6 +78,7 @@ if [ "${1:-}" = "--on-box" ]; then
       free -m | awk 'NR==2 {print "MemAvailable MB:", $7}'
       "$PIXI" run --frozen cargo build --release -j8 --manifest-path fleet/Cargo.toml -p brain -p rii-agent ;;
     up)
+      need_ip
       read -r RII_TOKEN || true
       [ "${#RII_TOKEN}" -ge 8 ] || { echo "RII_TOKEN (8+ characters) must come on stdin" >&2; exit 1; }
       export RII_TOKEN
@@ -204,7 +209,7 @@ if [ "${1:-}" = "--on-box" ]; then
           echo "drone 1's brain stopped" ;;
         *) echo "d1 up|release|take|down" >&2; exit 2 ;;
       esac ;;
-    ip) echo "$IP" ;;
+    ip) need_ip; echo "$IP" ;;
   esac
   exit 0
 fi
@@ -218,9 +223,15 @@ cmd=${1:-}; [ $# -gt 0 ] && shift
 # FLEET_BOX_SSH_OPTS: extra ssh options; mission control (rii-ui) sets "-o BatchMode=yes -o ConnectTimeout=5" so that a box
 # that does not answer fails fast instead of asking for a password. Unset in a terminal: ssh behaves as usual.
 # shellcheck disable=SC2086
-on_box() { ssh ${FLEET_BOX_SSH_OPTS:-} "$BOX" "F_DIR=$F_DIR bash \$HOME/$F_DIR/src/scripts/fleet-box.sh --on-box $*"; }
+on_box() { ssh ${FLEET_BOX_SSH_OPTS:-} "$BOX" "F_DIR=$F_DIR BOX_IP=${BOX_IP:-} bash \$HOME/$F_DIR/src/scripts/fleet-box.sh --on-box $*"; }
+# The address of the box that this laptop dials (and the agents bind): BOX_IP, else the box's Tailscale address.
 # shellcheck disable=SC2086
-box_ip() { if [ -n "${BOX_IP:-}" ]; then echo "$BOX_IP"; else ssh ${FLEET_BOX_SSH_OPTS:-} "$BOX" "tailscale ip -4 | head -n1"; fi; }
+box_ip() {
+  local ip=${BOX_IP:-}
+  [ -n "$ip" ] || ip=$(ssh ${FLEET_BOX_SSH_OPTS:-} "$BOX" "tailscale ip -4 2> /dev/null | head -n1" || true)
+  [ -n "$ip" ] || { echo "fleet-box.sh: $BOX has no tailnet address (tailscale ip -4 printed nothing): the box needs Tailscale (WSL2 + Tailscale), or set BOX_IP to an address of it that this laptop can reach" >&2; return 1; }
+  echo "$ip"
+}
 OUT=$HERE/out/box-fleet
 case "$cmd" in
   stage)

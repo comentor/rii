@@ -16,6 +16,8 @@
 # Zenoh: peers, no broker. Brains listen on tcp/0.0.0.0:775N (hubs 7741 beach, 7742 hill) and connect to each
 # other on 127.0.0.1; the Mac connects to them over the tailnet (`swarm-box.sh ui`).
 # Optional, "with the simulator" path. Env: BOX (required: user@host, no default)  BOX_DIR (robolab-brain)  PIXI (~/.pixi/bin/pixi on the box)
+#      BOX_IP (the box address that `ui` prints for this laptop to dial; default: the box's `tailscale ip -4`,
+#      so the box needs Tailscale unless BOX_IP is set)
 set -euo pipefail
 BOX_DIR=${BOX_DIR:-robolab-brain}
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -116,7 +118,13 @@ sync_up() {
     && rsync -a patrol/site-bc patrol/DEFAULT_SITE "$BOX:$BOX_DIR/patrol/" \
     && rsync -a sim/world/bc/bc.json "$BOX:$BOX_DIR/sim/world/bc/")
 }
-box_ip() { ssh "$BOX" "tailscale ip -4 | head -n1"; }
+# The address of the box that this laptop dials: BOX_IP, else the box's Tailscale address.
+box_ip() {
+  local ip=${BOX_IP:-}
+  [ -n "$ip" ] || ip=$(ssh "$BOX" "tailscale ip -4 2> /dev/null | head -n1" || true)
+  [ -n "$ip" ] || { echo "swarm-box.sh: $BOX has no tailnet address (tailscale ip -4 printed nothing): the box needs Tailscale (WSL2 + Tailscale), or set BOX_IP to an address of it that this laptop can reach" >&2; return 1; }
+  echo "$ip"
+}
 
 case "$cmd" in
   up)
