@@ -48,6 +48,8 @@ impl Emulated {
             lp: model.under(light),
             site,
             seed,
+            // The twin's defaults (`twin::Config`: 8 boats, each staying 900 s), copied here so a brain run with the
+            // emulated detector meets the traffic a twin run does. A change to one wants the same change in the other.
             boats_n: 8,
             dwell_s: 900.0,
             window_s: window_s.max(1.0),
@@ -64,10 +66,8 @@ impl Emulated {
         if self.window == Some(w) {
             return;
         }
+        // Window 0 hashes to `seed ^ BOAT_SALT` (0 times the constant is 0): the seed the twin draws its boats from.
         let mut rng = Rng(self.seed ^ BOAT_SALT ^ (w as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
-        if w == 0 {
-            rng = Rng(self.seed ^ BOAT_SALT);
-        }
         let mut b = draw_boats(&self.site, self.boats_n, self.dwell_s, self.window_s, 1, &mut rng);
         let off = w as f64 * self.window_s;
         for x in b.iter_mut() {

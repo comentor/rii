@@ -311,7 +311,8 @@ impl DroneCore {
         }
 
         // ── the vehicle moves ──
-        let a = if st.ready { self.vehicle.apply(now, dt, &cmd) } else { Default::default() };
+        // `st.ready` holds here: a body that is not ready returned above.
+        let a = self.vehicle.apply(now, dt, &cmd);
         let st2 = self.vehicle.state();
         self.step_m = a.moved_m;
         if a.charged {
