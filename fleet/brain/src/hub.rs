@@ -82,8 +82,9 @@ impl HubCore {
         self.told.retain(|id| landed.contains(id));
         for id in &landed {
             if !self.landed_at.contains_key(id) {
-                // A drone already full when first heard (the start, a restarted hub) needs no charge.
-                let full = self.drones[id].msg.battery >= 0.999;
+                // A drone already charged as far as a pad charges (`charge_to`, 1.0 unless the profile says less) when first heard
+                // (the start, a restarted hub) needs no charge.
+                let full = self.drones[id].msg.battery >= self.p.charge_to - 0.001;
                 self.landed_at.insert(*id, if full { now - self.charge_s } else { now });
                 if full {
                     self.told.insert(*id);
@@ -211,5 +212,18 @@ mod tests {
         // Nobody heard for longer than the liveness window: the pads are free.
         let m = h.tick(6.0, vec![]).unwrap();
         assert!(m.pads.iter().all(|p| p.drone.is_none()));
+    }
+
+    #[test]
+    fn a_drone_charged_to_the_pads_limit_is_full_when_first_heard() {
+        let s = site();
+        // A pad that charges to 50 % (a short-sortie profile): a drone standing there at 50 % needs no charge.
+        let mut h = HubCore::new(&s, 0, 90.0, Params { charge_to: 0.5, ..Params::default() });
+        let m = h.tick(0.0, vec![msg(1, 0, true, 0.0, 0.5)]).unwrap();
+        assert!(m.pads[0].full && !m.pads[0].charging);
+        // At full charge limit 1.0 the same drone, at 50 %, still has to charge.
+        let mut h = HubCore::new(&s, 0, 90.0, Params::default());
+        let m = h.tick(0.0, vec![msg(1, 0, true, 0.0, 0.5)]).unwrap();
+        assert!(m.pads[0].charging && !m.pads[0].full);
     }
 }
