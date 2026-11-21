@@ -352,8 +352,10 @@ guard's hit rate could not be measured.
 
 `payloads/perception-boat/` is a perception release with the real model. It uses the perception-ort132
 environment (python 3.13, numpy, onnxruntime 1.32, lock copied unchanged). Its entrypoint is
-`python -u app/infer.py --health app/boat-good.golden.npz`, and its `app/` files are links to
-`detector/infer.py` and `payloads/models/boat-good.{onnx,golden.npz}`. The pack follows links.
+`python -u app/infer.py --health app/boat-good.golden.npz`. `app/infer.py` is the real file, and `detector/infer.py` is a
+link to it (the detector scripts and the payload share one copy; `detector/sync.sh` pushes it to the box as a file).
+`app/boat-good.onnx` and `app/boat-good.golden.npz` are links to `payloads/models/boat-good.{onnx,golden.npz}`. The pack
+follows links.
 
 The final golden files were checked with `--health --once`, both models on each row:
 
