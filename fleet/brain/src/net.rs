@@ -8,7 +8,9 @@
 use crate::wire::{control_key, event_key, site_key, swarm_key, telemetry_key, Envelope};
 use anyhow::{anyhow, Context, Result};
 use serde_json::Value;
+use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use twin::world::Rng;
@@ -37,7 +39,9 @@ pub struct NetCfg {
 /// The local mesh on one machine: hub `h` (0-based, site order) on `base + 1 + h`, drone `i` on
 /// `base + 10 + i`. Every process connects to all the others.
 pub fn local_mesh(base: u16, hubs: usize, drones: usize, me: Option<u16>) -> (Vec<String>, Vec<String>) {
-    let ports: Vec<u16> = (0..hubs as u16).map(|h| base + 1 + h).chain((1..=drones as u16).map(|i| base + 10 + i)).collect();
+    // A slot past port 65535 is left out (the brain refuses such a --mesh-base before it gets here).
+    let slot = |n: usize| u16::try_from(base as usize + n).ok();
+    let ports: Vec<u16> = (0..hubs).filter_map(|h| slot(1 + h)).chain((1..=drones).filter_map(|i| slot(10 + i))).collect();
     let ep = |p: u16| format!("tcp/127.0.0.1:{p}");
     let listen = me.map(|p| vec![ep(p)]).unwrap_or_default();
     let connect = ports.iter().filter(|p| Some(**p) != me).map(|p| ep(*p)).collect();
@@ -51,7 +55,27 @@ struct Gate {
     rng: Rng,
 }
 
-type Queue = Arc<Mutex<Vec<(Instant, Vec<u8>)>>>;
+/// The largest gossip message taken in, bytes. A real one (a drone's state, a hub's pads) is a few kilobytes at most.
+pub const MAX_GOSSIP_BYTES: usize = 64 * 1024;
+/// The most messages waiting for their delay at once. A brain empties the queue every tick, so this is only reached by a
+/// flood (or a process that has stopped reading); then the oldest are dropped.
+pub const MAX_QUEUED: usize = 4096;
+
+type Queue = Arc<Mutex<VecDeque<(Instant, Vec<u8>)>>>;
+
+/// Puts one incoming payload on the queue, due at `due`. A payload over [`MAX_GOSSIP_BYTES`] is not taken; with
+/// [`MAX_QUEUED`] messages waiting, the oldest is dropped to make room. Returns how many messages were shed (0 or 1).
+fn enqueue(q: &mut VecDeque<(Instant, Vec<u8>)>, due: Instant, payload: &[u8]) -> u32 {
+    if payload.len() > MAX_GOSSIP_BYTES {
+        return 1;
+    }
+    let shed = (q.len() >= MAX_QUEUED) as u32;
+    if shed == 1 {
+        q.pop_front();
+    }
+    q.push_back((due, payload.to_vec()));
+    shed
+}
 
 pub struct Net {
     pub session: Session,
@@ -64,6 +88,8 @@ pub struct Net {
     event: Publisher<'static>,
     _subs: Vec<Subscriber<()>>,
     _site: Option<Queryable<()>>,
+    /// Gossip that was not taken in: over the size limit, or pushed out of a full queue.
+    pub shed: Arc<AtomicU32>,
     /// Gossip that was not JSON of the schema.
     pub garbage: Arc<Mutex<u32>>,
 }
@@ -103,7 +129,9 @@ impl Net {
     /// to turn the injected delay into wall time.
     pub fn open(cfg: &NetCfg, prefix: &str, device: &str, scale: f64) -> Result<Net> {
         let session = session(cfg)?;
-        let queue: Queue = Arc::new(Mutex::new(vec![]));
+        let queue: Queue = Arc::new(Mutex::new(VecDeque::new()));
+        let shed = Arc::new(AtomicU32::new(0));
+        let shed_in = shed.clone();
         let garbage = Arc::new(Mutex::new(0u32));
         let gate = Arc::new(Mutex::new(Gate { loss: cfg.loss, delay: cfg.delay, scale, rng: Rng(cfg.seed ^ 0x4E37_0000 ^ device.bytes().fold(0u64, |a, b| a.wrapping_mul(31).wrapping_add(b as u64))) }));
         let q = queue.clone();
@@ -120,7 +148,10 @@ impl Net {
                 }
                 let d = g.delay.0 + (g.delay.1 - g.delay.0) * g.rng.unit();
                 let due = Instant::now() + Duration::from_secs_f64((d / g.scale).max(0.0));
-                q.lock().unwrap().push((due, s.payload().to_bytes().to_vec()));
+                let n = enqueue(&mut q.lock().unwrap(), due, &s.payload().to_bytes());
+                if n > 0 {
+                    shed_in.fetch_add(n, Ordering::Relaxed);
+                }
             })
             .wait()
             .map_err(zerr("swarm subscriber"))?;
@@ -149,6 +180,7 @@ impl Net {
             _subs: vec![swarm_sub, control_sub],
             _site: None,
             garbage,
+            shed,
         })
     }
 
@@ -244,5 +276,26 @@ mod tests {
         assert_eq!(c, vec!["tcp/127.0.0.1:7741", "tcp/127.0.0.1:7742", "tcp/127.0.0.1:7751", "tcp/127.0.0.1:7753", "tcp/127.0.0.1:7754"]);
         let (l, c) = local_mesh(7740, 2, 4, None);
         assert!(l.is_empty() && c.len() == 6);
+        let (_, c) = local_mesh(65_530, 1, 3, None);
+        assert_eq!(c, vec!["tcp/127.0.0.1:65531"], "slots past the last port are left out, not wrapped");
+    }
+
+    #[test]
+    fn the_gossip_queue_is_bounded_and_an_oversized_payload_is_not_taken() {
+        let now = Instant::now();
+        let mut q = VecDeque::new();
+        assert_eq!(enqueue(&mut q, now, &vec![b'x'; MAX_GOSSIP_BYTES + 1]), 1);
+        assert!(q.is_empty(), "an oversized payload is not queued");
+        assert_eq!(enqueue(&mut q, now, &vec![b'x'; MAX_GOSSIP_BYTES]), 0, "exactly the limit is taken");
+        q.clear();
+        for i in 0..MAX_QUEUED {
+            assert_eq!(enqueue(&mut q, now, &(i as u32).to_le_bytes()), 0);
+        }
+        assert_eq!(q.len(), MAX_QUEUED);
+        // One more pushes the oldest out; the queue stays at its limit and keeps arrival order.
+        assert_eq!(enqueue(&mut q, now, &(MAX_QUEUED as u32).to_le_bytes()), 1);
+        assert_eq!(q.len(), MAX_QUEUED);
+        assert_eq!(q.front().unwrap().1, 1u32.to_le_bytes().to_vec(), "message 0 was the oldest and is gone");
+        assert_eq!(q.back().unwrap().1, (MAX_QUEUED as u32).to_le_bytes().to_vec());
     }
 }

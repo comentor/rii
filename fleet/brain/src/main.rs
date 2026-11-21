@@ -313,20 +313,25 @@ impl Gossip {
     }
 }
 
-/// Says on stderr, at most once in ten seconds, that the gate has dropped gossip no honest process sends: numbers that
-/// cannot be a drone's, or a device speaking for another one. (The other drops — a message twice, the late mail of an
-/// old boot — are normal and stay silent; they are counted in `Inbound::dropped`.)
+/// Says on stderr, at most once in ten seconds, that gossip no honest process sends has been dropped: numbers that cannot
+/// be a drone's, a device speaking for another one, or more than the queue takes (`Net::shed`). (The other drops — a
+/// message twice, the late mail of an old boot — are normal and stay silent; they are counted in `Inbound::dropped`.)
 #[derive(Default)]
 struct RejectedLog {
-    seen: (u32, u32),
+    seen: (u32, u32, u32),
     at: f64,
 }
 
 impl RejectedLog {
-    fn report(&mut self, device: &str, d: &brain::wire::Dropped) {
-        let (now, wall) = ((d.invalid, d.foreign), unix_now());
+    fn report(&mut self, device: &str, d: &brain::wire::Dropped, shed: u32) {
+        let (now, wall) = ((d.invalid, d.foreign, shed), unix_now());
         if now != self.seen && wall - self.at >= 10.0 {
-            eprintln!("{device}: dropped {} gossip message(s) with impossible numbers and {} that spoke for another device", now.0 - self.seen.0, now.1 - self.seen.1);
+            eprintln!(
+                "{device}: dropped {} gossip message(s) with impossible numbers, {} that spoke for another device and {} that did not fit the queue",
+                now.0 - self.seen.0,
+                now.1 - self.seen.1,
+                now.2 - self.seen.2
+            );
             self.seen = now;
             self.at = wall;
         }
@@ -614,7 +619,7 @@ fn run_drone(cli: &Cli, toml: BrainToml, clock: Clock, site: Arc<patrol_core::Si
                 eprintln!("{device}: {} gossip message(s) were not of the schema", g - garbage_seen);
                 garbage_seen = g;
             }
-            rejected.report(&device, &gate.dropped);
+            rejected.report(&device, &gate.dropped, net.shed.load(Ordering::Relaxed));
 
             // Events, sorties, the pad, the state log.
             for e in std::mem::take(&mut core.events) {
@@ -692,7 +697,7 @@ fn run_hub(cli: &Cli, clock: Clock, site: Arc<patrol_core::Site>, hub: u8, netcf
         let (steps, _) = stepper.due();
         if !steps.is_empty() {
             let mut inbox: Vec<Envelope> = net.take_due().into_iter().filter_map(|e| gate.accept(e)).collect();
-            rejected.report(&device, &gate.dropped);
+            rejected.report(&device, &gate.dropped, net.shed.load(Ordering::Relaxed));
             let mut latest = None;
             for t in steps {
                 if let Some(m) = core.tick(t, std::mem::take(&mut inbox)) {
