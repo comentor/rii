@@ -3,7 +3,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$(dirname "${BASH_SOURCE[0]}")/pids.sh"   # pids_stop & co: a stale pids file never gets an unrelated process killed
 BIN="$ROOT/fleet/target/release"
 # RII_PORT_BASE moves the whole local fleet (hubs base+1, base+2; drones base+11..14) to other ports,
-# RII_STATE moves its state; with a port base the registry is generated into the state dir.
+# RII_STATE moves its state (a folder of its own: `up` deletes it and refuses one that holds other files); with a port base
+# the registry is generated into the state dir.
 STATE="${RII_STATE:-$ROOT/out/rii}"
 if [ -n "${RII_PORT_BASE:-}" ] && [ -z "${RII_FLEET:-}" ]; then
   export RII_FLEET="$STATE/fleet.toml"

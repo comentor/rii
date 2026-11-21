@@ -22,8 +22,22 @@ down() {
   fi
 }
 
+# `up` deletes $STATE. RII_STATE can point anywhere, so only a folder that is missing, empty or that this fleet made (it holds
+# a token or a pids file) is wiped; `RII_STATE=$HOME/work pixi run start` is refused instead of emptying $HOME/work.
+state_is_ours() {
+  [ ! -e "$STATE" ] && return 0
+  [ -d "$STATE" ] || return 1
+  [ -z "$(ls -A "$STATE")" ] && return 0
+  [ -f "$STATE/token" ] || [ -f "$STATE/pids" ]
+}
+
 # A clean start: no releases, no rollouts, a new token (kept in out/rii/token, never in git).
 up() {
+  if ! state_is_ours; then
+    echo "refusing to delete $STATE: it is not empty and holds neither a token nor a pids file of a local fleet." >&2
+    echo "RII_STATE must be a folder of its own for the fleet's state (default out/rii); empty or remove it by hand to use it." >&2
+    exit 1
+  fi
   build
   down
   local fdir; fdir="$(dirname "$RII_FLEET")"
