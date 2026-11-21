@@ -16,6 +16,11 @@ that *shows* it (the mission-control UI, Rerun bridge). Transport: Zenoh, JSON p
 - `kind`: `drone` | `hub`. Hubs send `pads` (`[{"pad":1,"occupied_by":"d2","charging":true}]`) and `cache` (release ids) instead of flight fields.
 - `state` (drone): `CHARGING` `TAKEOFF` `TRANSIT` `PATROL` `INSPECT` `HANDOVER` `RETURN` `LAND` `MANUAL` `OFFLINE`.
 - `pos_m` is the site frame: origin SW corner of the patrol square, x east, y north, z metres above the sea.
+- `link`: `peers` is how many other drones it hears (hubs not counted); `px4` is the autopilot link, one of `ok` (heard within the
+  link timeout), `lost` (heard before, silent now), `waiting` (not heard yet, so the first seconds after a start) and `none`
+  (a kinematic body, no autopilot); `gcs` is `none` for now.
+- Fields beyond this contract that the brain sends (readers ignore them): `sector_owned` (the claim is owned, not only
+  bid for), `logic`, `backend`, `profile`, `lost`, `standby` (called home by a stand-down), `sorties`, `phase`, `detector`.
 - Unknown fields must be ignored; missing optional fields mean "unknown".
 - Optional `airframe` (string, e.g. `"x500"`, `"standard_vtol"`; added within v1, nothing sends it yet): what the vehicle
   is. The UI picks the device icon from it, else from `kind` (docs/interfaces.md § Device icons). `model` stays the
@@ -27,8 +32,10 @@ that *shows* it (the mission-control UI, Rerun bridge). Transport: Zenoh, JSON p
   "kind": "auction.won", "text": "won sector 2 (bid 0.41 vs d3 0.47)", "data": {} }
 ```
 - `level`: `debug` | `info` | `warn` | `error`.
-- `kind` prefixes: `state.*` `auction.*` `sector.*` `energy.*` `detect.*` `link.*` `human.*` (brains);
+- `kind` prefixes: `state.*` `auction.*` `sector.*` `energy.*` `detect.*` `link.*` `human.*` `standby.*` (brains);
   `release.*` `env.*` `health.*` `rollback.*` (rii agents); `rollout.*` (device `fleet`, published by the CLI/UI server).
+- `standby.on` / `standby.off` (`info`): a drone called home by a stand-down, and flying again after it. A person's take-over
+  is `human.*`, not this.
 - `detect.alarm*` carries `data.x`, `data.y` (site frame, m) and, when the publisher knows the truth (the twin),
   `data.boat` (bool); the UI draws it as an alarm mark.
 - The rii agents serve these events over HTTP too (`GET /events`, SSE); every interface: docs/interfaces.md.
