@@ -30,7 +30,7 @@ The Gazebo/PX4 side needs more; see below.
 ## Quick start
 
 ```
-cd robolab
+cd rii                   # the clone of this repository
 pixi install --locked
 pixi run test            # Rust tests of the whole workspace; a cold run took about 5 to 7 minutes
 pixi run start           # EVERYTHING on this machine: 2 hubs, 4 drones, the real brains over Zenoh, and mission control
