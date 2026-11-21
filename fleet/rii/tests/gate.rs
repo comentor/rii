@@ -218,6 +218,12 @@ async fn a_drone_with_an_older_cuda_and_l4t_is_held_and_the_others_converge_and_
     for i in [0, 1] {
         assert_eq!(on_disk(&w.drones[i]).as_deref(), Some(id.as_str()), "d{} runs the release", i + 1);
     }
+    // The end-of-rollout scenario reset rewrites the records of the drones that rolled: the requirement stays in them,
+    // so the device's own check still applies to what a deferred or later drone is told.
+    for d in ["d1", "d2"] {
+        let needs = w.fleet.desired_of(d).await.0.unwrap().requires.unwrap_or_else(|| panic!("{d}: the scenario reset dropped the requirements"));
+        assert!(!needs.is_empty(), "{needs:?}");
+    }
     // d3: no desired state anywhere, no fetch, no install, still on the old release; no request from the CLI.
     assert!(w.fleet.desired_of("d3").await.0.is_none(), "a held drone is not written a desired state");
     assert_eq!(on_disk(&w.drones[2]).as_deref(), Some(w.good.as_str()));

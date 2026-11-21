@@ -1220,7 +1220,8 @@ async fn waves_pull<'a>(run: &mut Run<'_>, all_drones: &[&'a Device], cfg: &rii_
         for d in drones {
             let (cur, _) = fleet.desired_of(&d.name).await;
             let cur = cur.ok_or_else(|| anyhow!("{}: its desired state is gone from the hubs", d.name))?;
-            write_one(run, d, cur.release, cur.model, cur.wave as usize, Some(scenario.clone()), cur.gate, None, format!("rollout {}: scenario reset", run.rec.n)).await?;
+            // `requires` goes along: a drone that was deferred or held still gets the on-device compatibility check.
+            write_one(run, d, cur.release, cur.model, cur.wave as usize, Some(scenario.clone()), cur.gate, cur.requires, format!("rollout {}: scenario reset", run.rec.n)).await?;
         }
     }
     if deferred.is_empty() && run.held.is_empty() {
