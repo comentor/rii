@@ -221,10 +221,14 @@ fn now() -> f64 {
 }
 
 /// Writes a file so that a crash leaves either the old content or the new one, never half of it:
-/// temp file in the same folder, fsync, rename, fsync of the folder.
+/// temp file in the same folder, fsync, rename, fsync of the folder. The temp file's name is its own
+/// (`<name>.<pid>-<n>.tmp`), so two writers of one file never write into the same temp file: the later
+/// rename wins, and a reader sees one whole version.
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    let tmp = path.with_extension("tmp");
+    static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = path.with_file_name(format!("{name}.{}-{}.tmp", std::process::id(), SERIAL.fetch_add(1, Ordering::Relaxed)));
     let mut f = std::fs::File::create(&tmp)?;
     f.write_all(bytes)?;
     f.sync_all()?;
@@ -1712,6 +1716,24 @@ esac
         // Another reason is news again.
         app.fetch("releases", "fedcba9876543210").await.unwrap_err();
         assert_eq!(std::fs::read_to_string(app.work().join("run.log")).unwrap().matches("did not serve it").count(), 2);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn two_writers_of_one_file_do_not_share_a_temp_file() {
+        let d = std::env::temp_dir().join(format!("rii-agent-atomic2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("history.json");
+        let pr = &p;
+        std::thread::scope(|s| {
+            let hs: Vec<_> = (0..8).map(|i| s.spawn(move || (0..50).try_for_each(|_| write_atomic(pr, format!("[\"writer {i}\"]").as_bytes())))).collect();
+            for h in hs {
+                h.join().unwrap().expect("no writer fails because another one took its temp file");
+            }
+        });
+        assert!(std::fs::read_to_string(&p).unwrap().starts_with("[\"writer "), "one whole version");
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1, "no temp file is left");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

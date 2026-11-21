@@ -352,13 +352,35 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Unpacks a release archive into `dest` (which must not exist yet).
+/// Unpacks a release archive into `dest`. The work is done in a folder of its own (`<dest>.<pid>-<n>.part`)
+/// and renamed into place at the end, so two unpacks of the same release at once never touch each other's
+/// files: the one that is second finds `dest` there and is done too.
 pub fn unpack(bytes: &[u8], dest: &Path) -> Result<()> {
-    let tmp = dest.with_extension("part");
+    static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let name = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    // A crash can leave a work folder behind; one that has not been touched for an hour is nobody's.
+    if let Some(dir) = dest.parent() {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            let stale = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > std::time::Duration::from_secs(3600));
+            if n.ends_with(".part") && stale {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+    }
+    let tmp = dest.with_file_name(format!("{name}.{}-{}.part", std::process::id(), SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp)?;
-    tar::Archive::new(bytes).unpack(&tmp).context("the release archive is not a readable tar")?;
-    std::fs::rename(&tmp, dest)?;
+    if let Err(e) = tar::Archive::new(bytes).unpack(&tmp) {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err(anyhow::Error::new(e).context("the release archive is not a readable tar"));
+    }
+    if let Err(e) = std::fs::rename(&tmp, dest) {
+        let _ = std::fs::remove_dir_all(&tmp);
+        if !dest.exists() {
+            return Err(e.into());
+        }
+    }
     Ok(())
 }
 
@@ -1002,6 +1024,32 @@ mod tests {
         let out = d.join("out");
         unpack(&b1, &out).unwrap();
         assert_eq!(std::fs::read_to_string(out.join("a.sh")).unwrap(), "echo hi\n");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn two_unpacks_of_one_release_at_once_both_succeed_and_leave_nothing_behind() {
+        let d = std::env::temp_dir().join(format!("rii-proto-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("pixi.toml"), "[tool.rii]\nentrypoint = [\"sh\", \"a.sh\"]\n[tool.rii.files]\ninclude = [\"a.sh\"]\n").unwrap();
+        std::fs::write(d.join("a.sh"), "echo hi\n").unwrap();
+        let (bytes, _) = pack(&d).unwrap();
+        let out = d.join("releases");
+        std::fs::create_dir_all(&out).unwrap();
+        let dest = out.join("abc");
+        std::thread::scope(|s| {
+            let hs: Vec<_> = (0..8).map(|_| s.spawn(|| unpack(&bytes, &dest))).collect();
+            for h in hs {
+                h.join().unwrap().expect("each of them ends well: the later ones find the release there");
+            }
+        });
+        assert_eq!(std::fs::read_to_string(dest.join("a.sh")).unwrap(), "echo hi\n");
+        let left = |p: &Path| -> Vec<String> { std::fs::read_dir(p).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect() };
+        assert_eq!(left(&out), vec!["abc".to_string()], "no work folder is left behind");
+        assert!(unpack(&[b'x'; 1024], &out.join("bad")).is_err(), "a file that is no archive is refused");
+        assert!(!out.join("bad").exists());
+        assert_eq!(left(&out), vec!["abc".to_string()], "a refused archive leaves no work folder either");
         let _ = std::fs::remove_dir_all(&d);
     }
 }
