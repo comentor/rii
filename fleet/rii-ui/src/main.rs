@@ -321,7 +321,9 @@ fn asset(s: &AppState, name: &str, built_in: &'static str, mime: &'static str) -
     let mut headers = HeaderMap::new();
     headers.insert(header::CONTENT_TYPE, mime.parse().unwrap());
     headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
-    headers.insert("content-security-policy", "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'".parse().unwrap());
+    // frame-ancestors / X-Frame-Options: no other page may put this one in a frame (clickjacking of the buttons that run things).
+    headers.insert("content-security-policy", "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'".parse().unwrap());
+    headers.insert("x-frame-options", "DENY".parse().unwrap());
     headers.insert("x-content-type-options", "nosniff".parse().unwrap());
     (headers, body).into_response()
 }
@@ -500,6 +502,7 @@ mod tests {
             let h = |k: &str| r.headers().get(k).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
             assert!(h("content-type").starts_with(mime), "{path}: {}", h("content-type"));
             assert!(h("content-security-policy").contains("script-src 'self'") && h("content-security-policy").starts_with("default-src 'self'"), "{path}");
+            assert!(h("content-security-policy").contains("frame-ancestors 'none'") && h("x-frame-options") == "DENY", "{path}: no other page may frame this one");
         }
     }
 }
