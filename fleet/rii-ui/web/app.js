@@ -235,9 +235,17 @@
     }
   }
 
+  // The tooltip of the site name: which site this is, and the folder it was loaded from (--site / RII_SITE).
+  function siteTip() {
+    if (!S.site) return;
+    const dir = S.info.site_dir ? `${S.info.site_dir}/site.json` : 'its site.json';
+    $('#site-name').title = `The patrol site: ${S.site.name || 'unnamed'} (${dir})`;
+  }
+
   function snapshot(d) {
     S.info = d.info || S.info;
     devMeta();
+    siteTip();
     S.tel = {}; S.anim = {}; S.trails = {}; S.fleet = {}; S.rollouts = {}; S.jobs = {}; S.marks = [];
     // Job ids start again at 1 when the server restarts: what was pending on the old ones must not be taken for the new ones
     // (a model or light chosen by a job that is lost stays unconfirmed; "live status" reads the truth from the box).
@@ -2639,6 +2647,7 @@
         const km = (s.cols * s.cell_m) / 1000;
         $('#map-title').textContent = s.name || 'Map';
         $('#site-name').textContent = s.name || '';
+        siteTip();
         document.title = `rii · ${s.name || 'mission control'}`;
         $('#map-meta').textContent = `${km} × ${((s.rows * s.cell_m) / 1000)} km · ${s.sector_info.length} sectors · ${s.hubs.length} hubs · swath ${Math.round(s.params.swath)} m at ${Math.round(s.params.agl)} m`;
         // The imagery's licence line, wherever the imagery is shown.

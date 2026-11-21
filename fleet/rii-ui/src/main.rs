@@ -209,6 +209,8 @@ async fn run(a: Args) -> Result<()> {
         },
         "fresh_target": fresh_target,
         "rii": shown(&root, &rii_bin),
+        // The folder the site was loaded from (--site / RII_SITE), for the tooltip of the site name.
+        "site_dir": shown(&root, &site_dir),
         // Said in the intro of the terminal when the command-line tool is not built (checked once, here).
         "rii_missing": term::rii_missing(&rii_bin),
     });
