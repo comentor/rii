@@ -16,6 +16,7 @@ BOX=${BOX:?set BOX=user@host of the Linux machine that runs the simulator (no de
 DET_DIR=${ROBOLAB_DETECTOR_DIR:-robolab-detector}   # a name under the remote $HOME, or an absolute path
 WORLD=${WORLD:-bc}
 DET=$(cd "$(dirname "$0")" && pwd)
+mkdir -p "$DET/../out"   # out/ is not in git: tee below writes its log there
 "$DET/sync.sh" push
 ssh "$BOX" "cd $DET_DIR && systemd-run --user --scope -q -p MemoryMax=4G -p MemorySwapMax=0 ~/.pixi/bin/pixi install --frozen"
 ssh "$BOX" "cd $DET_DIR && FROM=${FROM:-scenes} STEPS=${STEPS:-16000} TRAIN=${TRAIN:-100} VAL=${VAL:-40} TEST=${TEST:-40} WORKERS=${WORKERS:-4} ./pipeline.sh $WORLD" \
