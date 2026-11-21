@@ -111,7 +111,7 @@ on_box() { ssh "$BOX" "BOX_DIR=$BOX_DIR bash \$HOME/$BOX_DIR/scripts/swarm-box.s
 sync_up() {
   ssh "$BOX" "mkdir -p $BOX_DIR/patrol $BOX_DIR/sim/world/bc"
   (cd "$HERE" && rsync -a --exclude target --exclude .pixi fleet pixi.toml pixi.lock fleet.toml scripts payloads "$BOX:$BOX_DIR/" \
-    && rsync -a patrol/site-bc "$BOX:$BOX_DIR/patrol/" \
+    && rsync -a patrol/site-bc patrol/DEFAULT_SITE "$BOX:$BOX_DIR/patrol/" \
     && rsync -a sim/world/bc/bc.json "$BOX:$BOX_DIR/sim/world/bc/")
 }
 box_ip() { ssh "$BOX" "tailscale ip -4 | head -n1"; }
