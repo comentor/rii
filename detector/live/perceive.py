@@ -44,7 +44,7 @@ sys.path.insert(0, HOME)
 sys.path.insert(0, LIVE)
 import gzlib as g  # noqa: E402  (sets GZ_PARTITION, appends the apt python path)
 
-sys.path.append(os.path.join(HOME, "live-libs"))     # rerun-sdk 0.42, eclipse-zenoh, pyarrow: AFTER the pixi env's own packages
+sys.path.append(os.path.join(HOME, "live-libs"))     # rerun-sdk 0.42, eclipse-zenoh, pyarrow: AFTER the pixi env's own packages (made by live/libs.sh)
 os.environ.setdefault("DETECTOR_TRT_CACHE", os.path.join(LIVE, ".trt-cache"))
 
 import numpy as np  # noqa: E402
@@ -294,7 +294,8 @@ class Out:
             self.pub_t = self.zs.declare_publisher("rii/telemetry/d1")
             print("zenoh: peer, listening %s, connected to %s" % (self.a.listen, eps or "nobody (subscribers connect to us)"), flush=True)
         except Exception as e:
-            print("zenoh unavailable (%s: %s): events go to the file and Rerun only" % (type(e).__name__, e), flush=True)
+            print("zenoh unavailable (%s: %s; eclipse-zenoh comes from live-libs, live/libs.sh): events go to the file and Rerun only"
+                  % (type(e).__name__, e), flush=True)
             self.zs = None
 
     def event(self, level, kind, text, data):
@@ -371,7 +372,11 @@ def main():
     a = ap.parse_args()
     snap_at = 0.0
 
-    import rerun as rr
+    try:
+        import rerun as rr
+    except ImportError as e:
+        sys.exit("%s: rerun-sdk is not installed for this node. The folder %s/live-libs holds it (rerun-sdk, eclipse-zenoh, pyarrow); "
+                 "detector/live/install.sh makes it, or run live/libs.sh on this machine" % (e, HOME))
     rr.init("robolab_live")
     sinks = [rr.GrpcServerSink(port=a.rerun_port, server_memory_limit="512MiB")]
     if a.save:

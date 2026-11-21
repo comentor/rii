@@ -455,6 +455,13 @@ shows the frames with boxes. Swapping the model changes what is detected.
 - `light.py`: `day` | `evening` | `status`. See the limit below.
 - `story.py`: optional orchestrator that follows the flight log (evening and blind model first, then good model).
 
+**Once per box, before the first `start`.** `detector/live/install.sh` (run on the laptop) pushes `live/` and the two models, and
+makes `~/robolab-detector/live-libs` with `live/libs.sh`: `rerun-sdk` 0.42, `eclipse-zenoh` 1.10 and `pyarrow`, which
+`perceive.py` puts on its path after the pixi env's own packages. The env of `detector/box/pixi.toml` does not carry them (its
+lock stays as it is). `libs.sh` uses the box's `python3` 3.12 with `pip install --target`, so nothing goes into the system
+Python; it needs the internet and about 1 GB, and it does nothing when the folder is complete (delete the folder to get newer
+versions). Without it `perceive.py` stops with a message that names `live/libs.sh`.
+
 **Commands.** On the box (`ssh $BOX`):
 
 ```
