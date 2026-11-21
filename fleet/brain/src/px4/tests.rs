@@ -427,6 +427,39 @@ fn the_operator_takes_a_flying_drone_and_gives_it_back() {
     assert_eq!(setpoints(&out).len(), 1, "{out:?} {:?}", v.state());
 }
 
+/// The operator takes a drone that stands on its pad, disarmed (or a `human` file exists when the brain starts):
+/// it stays the operator's, however long it stands there, until the operator gives it back. Landed and disarmed is
+/// the hand-back of a pilot who switched the mode by hand, not of an operator's take-over.
+#[test]
+fn a_drone_the_operator_took_on_the_ground_is_not_handed_back_by_standing_disarmed() {
+    for before_first_message in [false, true] {
+        let (f, mut v) = Fake::new();
+        if before_first_message {
+            // As with a `human` file at start-up: set before PX4 has said anything.
+            v.set_human(true);
+            step(&f, &mut v, &Command::Idle);
+            f.origin();
+        } else {
+            step(&f, &mut v, &Command::Idle);
+            f.origin();
+            step(&f, &mut v, &Command::Idle);
+            v.set_human(true);
+        }
+        // Landed, disarmed, the brain wants to fly: nothing goes out and the drone stays the operator's.
+        for _ in 0..40 {
+            let (_, out) = step(&f, &mut v, &Command::Takeoff { agl: 60.0 });
+            assert_eq!(v.state().control, Control::Human, "before_first_message {before_first_message}");
+            assert!(setpoints(&out).is_empty(), "a person's drone gets no setpoints");
+            assert!(commands(&out).iter().all(|(k, _)| *k != MavCmd::MAV_CMD_COMPONENT_ARM_DISARM && *k != MavCmd::MAV_CMD_DO_SET_MODE), "{out:?}");
+        }
+        // The operator gives it back: the brain flies again.
+        v.set_human(false);
+        assert_eq!(v.state().control, Control::Brain);
+        let (_, out) = step(&f, &mut v, &Command::Takeoff { agl: 60.0 });
+        assert_eq!(setpoints(&out).len(), 1);
+    }
+}
+
 /// A stand-down during take-off ends in Land a few metres up. If PX4 does not take NAV_LAND (the drone was just armed),
 /// the brain asks again instead of waiting for a touch-down that never comes; once PX4 lands, nothing more is sent.
 #[test]

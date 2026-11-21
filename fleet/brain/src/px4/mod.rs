@@ -493,7 +493,9 @@ impl Vehicle for Px4 {
                 self.human_flew = true;
                 self.human_note = format!("mode {}", mode_name(self.heard.custom_mode));
             }
-            let handed_back = !self.human_forced && (airborne && main == MAIN_AUTO && sub == SUB_LOITER && self.human_flew) || (!airborne && !self.heard.armed);
+            // A drone the operator took stays a person's until the operator gives it back, in the air or on the ground;
+            // the two ways back below are for a pilot who switched PX4's mode by hand.
+            let handed_back = !self.human_forced && ((airborne && main == MAIN_AUTO && sub == SUB_LOITER && self.human_flew) || (!airborne && !self.heard.armed));
             if handed_back {
                 self.human = false;
                 self.human_flew = false;
