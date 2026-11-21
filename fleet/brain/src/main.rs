@@ -372,14 +372,15 @@ fn run() -> Result<()> {
                 .or_else(|| std::env::var("RII_INDEX").ok().and_then(|s| s.parse().ok()).filter(|i| *i > 0))
                 .or_else(|| rii_name.as_deref().and_then(drone_id))
                 .context("which drone? --id N (or RII_INDEX)")?;
-            let port = cli.mesh_base.map(|b| b + 10 + id as u16);
+            let id = drone_number(id)?;
+            let port = cli.mesh_base.map(|b| mesh_port(b, 10 + id as usize)).transpose()?;
             let net = net_cfg(&cli, &site, port, (d0, d1), id as u64)?;
             run_drone(&cli, toml, clock, site, id, net)
         }
         Role::Hub => {
             let name = cli.hub.clone().or_else(|| rii_name.as_deref().and_then(|n| n.strip_prefix("hub-")).map(str::to_string)).context("which hub? --hub NAME (or RII_NAME=hub-NAME)")?;
             let h = site.hubs.iter().find(|h| h.name == name).with_context(|| format!("no hub '{name}' in the site (there are: {})", site.hubs.iter().map(|h| h.name.as_str()).collect::<Vec<_>>().join(", ")))?;
-            let port = cli.mesh_base.map(|b| b + 1 + h.id as u16);
+            let port = cli.mesh_base.map(|b| mesh_port(b, 1 + h.id as usize)).transpose()?;
             let net = net_cfg(&cli, &site, port, (d0, d1), 100 + h.id as u64)?;
             run_hub(&cli, clock, site.clone(), h.id, net)
         }
@@ -388,7 +389,7 @@ fn run() -> Result<()> {
             run_watch(&cli, site, net)
         }
         Role::Control => {
-            let id = cli.id.context("which drone? --id N")?;
+            let id = drone_number(cli.id.context("which drone? --id N")?)?;
             let human = cli.human.context("--human true (a person takes the drone) or --human false (gives it back)")?;
             let net = net_cfg(&cli, &site, None, (0.0, 0.0), 0)?;
             let session = brain::net::session(&net)?;
@@ -413,7 +414,25 @@ fn read_brain_toml(path: &Path) -> Result<BrainToml> {
     }
 }
 
+/// A drone's number: drones are d1, d2, … (PX4's onboard port is 14540 + id − 1, so 0 would be a port that is not one of theirs).
+fn drone_number(id: u8) -> Result<u8> {
+    if id == 0 {
+        bail!("--id must be 1 or more: the drones are d1, d2, …");
+    }
+    Ok(id)
+}
+
+/// The port of slot `slot` of the local mesh above `base` (hubs at +1.., drones at +11..).
+fn mesh_port(base: u16, slot: usize) -> Result<u16> {
+    u16::try_from(base as usize + slot).map_err(|_| anyhow!("--mesh-base {base} is too high: its slot +{slot} is past port 65535"))
+}
+
 fn net_cfg(cli: &Cli, site: &patrol_core::Site, port: Option<u16>, delay: (f64, f64), salt: u64) -> Result<NetCfg> {
+    if let Some(b) = cli.mesh_base {
+        // The mesh takes hubs at BASE+1.., drones at BASE+11..: the last of them must still be a port number.
+        mesh_port(b, site.hubs.len())?;
+        mesh_port(b, 10 + cli.drones)?;
+    }
     let (mut listen, mut connect) = match cli.mesh_base {
         Some(b) => local_mesh(b, site.hubs.len(), cli.drones, port),
         None => (vec![], vec![]),
@@ -923,5 +942,16 @@ mod tests {
         std::fs::create_dir_all(dir.join("dir.toml")).unwrap();
         assert!(read_brain_toml(&dir.join("dir.toml")).is_err(), "something that is not a file");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn drone_zero_and_a_mesh_past_the_last_port_are_refused() {
+        assert!(drone_number(0).is_err());
+        assert_eq!(drone_number(1).unwrap(), 1);
+        assert_eq!(drone_number(255).unwrap(), 255);
+        assert_eq!(mesh_port(7740, 11).unwrap(), 7751);
+        assert_eq!(mesh_port(65_000, 535).unwrap(), 65_535);
+        assert!(mesh_port(65_000, 536).is_err());
+        assert!(mesh_port(65_535, 10 + 255).is_err(), "base + 10 + id must not wrap");
     }
 }
