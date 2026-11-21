@@ -16,7 +16,8 @@ pub trait Detector: Send {
     /// The drone stands at (x, y) after moving `step_m`; `looking`: the camera sees the ground from
     /// patrol height; `busy`: the drone circles over an earlier alarm and raises no new one.
     fn look(&mut self, now: f64, x: f64, y: f64, step_m: f64, looking: bool, busy: bool) -> Look;
-    /// The 95th percentile of the time one look took, ms (None before the first look).
+    /// The 95th percentile of the time one look took, ms (None before the first look). For [`Emulated`] this is the time
+    /// the emulation itself took, not an inference.
     fn latency_ms_p95(&self) -> Option<f64>;
     /// Forget the latencies (a new sortie).
     fn reset_latency(&mut self);

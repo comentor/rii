@@ -337,6 +337,10 @@ impl Px4 {
     }
 
     /// The hub whose pad is under the drone, if it stands on the ground near one.
+    ///
+    /// Known limit: a drone that comes down anywhere else (a failsafe, wind, a hand landing off the pads) is on the
+    /// ground but on no pad, so `landed` stays `None`: its telemetry says airborne and the patrol-core Land phase, which
+    /// ends only on a landed drone, does not end. Nothing reports "landed off a pad" as a state.
     fn pad_under(&self, pos: [f64; 3]) -> Option<u8> {
         if !self.heard.on_ground() {
             return None;
@@ -431,6 +435,10 @@ impl Vehicle for Px4 {
             control_note: if self.human { self.human_note.clone() } else { format!("mode {}", mode_name(self.heard.custom_mode)) },
             link: if ok { "ok" } else if self.heard.at.is_some() { "lost" } else { "waiting" },
             ready: ok && pos.is_some(),
+            // Known limit: `lost` is the kinematic body's "battery ran out in the air" (`energy.empty`); PX4 never sets it. A
+            // link that stays down shows as `link: "lost"` and `ready: false`: the brain stops deciding and gossiping (peers
+            // drop it after `peer_timeout`), but the drone never marks itself lost and its telemetry keeps the last
+            // `airborne` and `sector_owned`.
             lost: false,
         }
     }

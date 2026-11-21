@@ -434,6 +434,8 @@ impl DroneCore {
         n.insert("airborne_min".into(), if s.recalled { None } else { w.airborne_min.map(|a| a as f64) });
         n.insert("auction_conflicts".into(), Some(round1(w.conflict_s)));
         if let Some(d) = self.detector.as_mut() {
+            // Known limit: for the emulated detector this is the run time of the emulation call itself, not an
+            // inference, so a bound on it passes trivially; it means something only for a detector that runs a real model.
             n.insert("model_latency_ms".into(), d.latency_ms_p95().map(round3));
             n.insert("false_alarms".into(), Some(s.false_alarms as f64));
         }

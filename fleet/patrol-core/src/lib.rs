@@ -319,6 +319,9 @@ impl Body {
                 self.landed = None;
                 let top = site.ground(self.x, self.y) + agl;
                 self.z = (self.z + p.climb_ms * dt).min(top);
+                // Known gap, kept on purpose (the energy rule is frozen): a take-off's climb costs its time only, while a
+                // Goto and the way-home forecast (`return_cost`) charge `climb_cost_s_per_m` per metre climbed.
+                // At 0.6 s/m and 60 m that is about 36 s of battery per sortie that this body does not use.
                 self.battery -= drain;
             }
             Command::Goto { x, y, agl } => {

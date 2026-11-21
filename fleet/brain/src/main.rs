@@ -606,6 +606,9 @@ fn run_drone(cli: &Cli, toml: BrainToml, clock: Clock, site: Arc<patrol_core::Si
                     let light = cli.light.clone().or(sc.as_ref().map(|s| s.light.clone())).unwrap_or_default();
                     match models.current() {
                         Ok(Some((mid, model))) => {
+                            // Known limit: a new Emulated for each take-off, from the same seed (the scenario's, or --seed) and
+                            // drone number: every sortie of a process meets the same boats and the same random draws, and a
+                            // sortie does not continue the stream of the one before.
                             let det = twin::Light::parse(&light).map(|l| {
                                 let minutes = sc.as_ref().map_or(30.0, |s| s.minutes);
                                 Box::new(Emulated::new(&model, l, site.clone(), sc.as_ref().map_or(seed, |s| s.seed), id, params.swath, minutes * 60.0)) as Box<dyn brain::detector::Detector>
