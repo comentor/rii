@@ -28,7 +28,9 @@ pub fn read_registry(path: &Path) -> Result<(Vec<Device>, String)> {
 }
 
 pub fn spawn(bus: Arc<Bus>, fleet: Arc<Fleet>, token: String, bounds: BTreeMap<String, Bound>) {
-    let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(2)).build().expect("http client");
+    // The two live streams never end by themselves: TCP keep-alive finds a dead peer, and `follow` gives up on a
+    // stream that has been silent for `STREAM_IDLE` (the agent sends a keep-alive comment every 15 s).
+    let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(2)).tcp_keepalive(Duration::from_secs(15)).build().expect("http client");
     let bounds = Arc::new(bounds);
     for d in fleet.devices.clone() {
         tokio::spawn(poll(bus.clone(), fleet.clone(), d.clone(), bounds.clone()));
@@ -91,12 +93,19 @@ async fn system(bus: Arc<Bus>, fleet: Arc<Fleet>, d: Device) {
     }
 }
 
-/// Follows one SSE stream of an agent and hands every `data:` line over. Returns when it ends.
-async fn follow(http: &reqwest::Client, url: &str, token: &str, mut on: impl FnMut(&str)) -> Result<()> {
+/// How long a followed stream may stay silent (no data, no keep-alive) before it is taken for dead and opened again.
+const STREAM_IDLE: Duration = Duration::from_secs(60);
+
+/// Follows one SSE stream of an agent and hands every `data:` line over. Returns when it ends or goes silent.
+async fn follow(http: &reqwest::Client, url: &str, token: &str, on: impl FnMut(&str)) -> Result<()> {
+    follow_idle(http, url, token, STREAM_IDLE, on).await
+}
+
+async fn follow_idle(http: &reqwest::Client, url: &str, token: &str, idle: Duration, mut on: impl FnMut(&str)) -> Result<()> {
     let r = http.get(url).bearer_auth(token).send().await?.error_for_status()?;
     let mut stream = r.bytes_stream();
     let mut buf: Vec<u8> = Vec::new();
-    while let Some(chunk) = stream.next().await {
+    while let Some(chunk) = tokio::time::timeout(idle, stream.next()).await.map_err(|_| anyhow::anyhow!("the stream was silent for {idle:?}"))? {
         buf.extend_from_slice(&chunk?);
         while let Some(i) = buf.iter().position(|b| *b == b'\n') {
             let line: Vec<u8> = buf.drain(..=i).collect();
@@ -182,6 +191,31 @@ async fn payload_log(bus: Arc<Bus>, http: reqwest::Client, token: String, d: Dev
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_stream_that_goes_silent_is_given_up_so_that_it_is_opened_again() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/events", l.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let mut b = [0u8; 1024];
+            let _ = s.read(&mut b).await;
+            s.write_all(b"HTTP/1.1 200 OK
+content-type: text/event-stream
+
+data: one
+
+").await.unwrap();
+            tokio::time::sleep(Duration::from_secs(30)).await; // and then nothing, not even a keep-alive
+        });
+        let mut got = Vec::new();
+        let started = std::time::Instant::now();
+        let r = follow_idle(&reqwest::Client::builder().no_proxy().build().unwrap(), &url, "t", Duration::from_millis(300), |l| got.push(l.to_string())).await;
+        assert!(r.is_err(), "a silent stream ends with an error: {r:?}");
+        assert_eq!(got, ["one"], "what came before is not lost");
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
 
     #[test]
     fn a_reconnection_shows_no_event_twice() {
