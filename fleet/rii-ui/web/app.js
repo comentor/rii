@@ -239,6 +239,9 @@
     S.info = d.info || S.info;
     devMeta();
     S.tel = {}; S.anim = {}; S.trails = {}; S.fleet = {}; S.rollouts = {}; S.jobs = {}; S.marks = [];
+    // Job ids start again at 1 when the server restarts: what was pending on the old ones must not be taken for the new ones
+    // (a model or light chosen by a job that is lost stays unconfirmed; "live status" reads the truth from the box).
+    S.liveJobs = {}; S.liveOut = {};
     for (const v of d.telemetry || []) onTel(v);
     for (const [k, tr] of Object.entries(d.trails || {})) S.trails[k] = tr.map((p) => [p[0], p[1], p[2]]);
     for (const v of d.fleet || []) { S.fleet[v.device] = v; noteRelease(v); }
