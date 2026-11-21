@@ -436,7 +436,7 @@ async fn real_main() -> Result<()> {
             let host = d.url.split("://").last().unwrap_or(&d.url).split('/').next().unwrap_or("").rsplit_once(':').map(|(h, _)| h.to_string()).unwrap_or_default();
             let mut tasks = Vec::new();
             for (name, p) in ports {
-                let local = p.port + offset;
+                let local = p.port.checked_add(offset).ok_or_else(|| anyhow!("{name}: port {} + offset {offset} is more than 65535; use a smaller --offset", p.port))?;
                 println!("{name}: {}://127.0.0.1:{local} → {node} ({host}:{})", p.protocol.clone().unwrap_or_else(|| "tcp".into()), p.port);
                 tasks.push(tokio::spawn(forward(local, format!("{host}:{}", p.port))));
             }
