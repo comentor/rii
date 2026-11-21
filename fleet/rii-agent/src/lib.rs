@@ -263,7 +263,7 @@ fn pad_says(file: std::io::Result<String>) -> bool {
 /// does not say how many leading characters were right. (The length is not secret enough to hide.)
 fn same_secret(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
-    let mut diff = (a.len() ^ b.len()) as u8;
+    let mut diff = (a.len() != b.len()) as u8;
     for i in 0..a.len().max(b.len()) {
         diff |= a.get(i).copied().unwrap_or(0) ^ b.get(i).copied().unwrap_or(0);
     }
@@ -1546,6 +1546,14 @@ mod tests {
         assert!(!ok("garbage") && !ok("10") && !ok("01"), "so is anything else");
         assert!(pad_says(Err(std::io::ErrorKind::NotFound.into())), "no file: a payload with no pad counts as docked");
         assert!(!pad_says(Err(std::io::ErrorKind::PermissionDenied.into())), "a file that cannot be read is unknown too");
+    }
+
+    #[test]
+    fn a_secret_that_differs_only_in_a_length_multiple_of_256_is_not_the_token() {
+        let long = format!("abc{}", "\0".repeat(256));
+        assert!(!same_secret("abc", &long), "the length difference must not be truncated to a byte");
+        assert!(!same_secret(&long, "abc"));
+        assert!(same_secret(&long, &long));
     }
 
     /// An app in a folder of its own; `pixi` is the `fake-pixi` script of that folder (see `fake_pixi`).
