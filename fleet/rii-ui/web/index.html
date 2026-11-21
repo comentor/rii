@@ -33,7 +33,7 @@
       <button type="button" data-act="restart" title="From the start">⟲</button>
     </div>
   </div>
-  <div class="conn" id="conn" hidden>reconnecting…</div>
+  <div class="conn" id="conn" role="status" aria-live="polite" hidden>reconnecting…</div>
 </header>
 
 <main id="grid">
@@ -42,8 +42,8 @@
       <h2 id="map-title">Map</h2>
       <span class="meta" id="map-meta"></span>
       <span class="grow"></span>
-      <button type="button" class="chip" id="map-legend" title="Show the legend and the sector table">legend</button>
-      <button type="button" class="chip on" id="map-heat" title="Tint every cell by how long ago a camera saw it">freshness</button>
+      <button type="button" class="chip" id="map-legend" aria-pressed="false" title="Show the legend and the sector table">legend</button>
+      <button type="button" class="chip on" id="map-heat" aria-pressed="true" title="Tint every cell by how long ago a camera saw it">freshness</button>
     </div>
     <div class="map-body">
       <div class="map-wrap"><canvas id="map"></canvas></div>
@@ -58,8 +58,8 @@
       <span class="meta" id="dev-meta">click a card to see its log · sys: what it is and runs</span>
       <span class="grow"></span>
       <div class="seg" id="dev-view" role="group" aria-label="Devices view">
-        <button type="button" data-view="cards" class="on">cards</button>
-        <button type="button" data-view="inventory" title="One row per device: what each runs, side by side; a cell that differs from the others is marked">inventory</button>
+        <button type="button" data-view="cards" class="on" aria-pressed="true">cards</button>
+        <button type="button" data-view="inventory" aria-pressed="false" title="One row per device: what each runs, side by side; a cell that differs from the others is marked">inventory</button>
       </div>
     </div>
     <div class="cards" id="cards"></div>
@@ -104,7 +104,7 @@
   <section class="panel log-panel" aria-label="Log">
     <div class="ph">
       <h2>Log</h2>
-      <button type="button" class="chip dev-chip" id="log-dev" title="Click a device card to filter; click here for the whole fleet">whole fleet</button>
+      <button type="button" class="chip dev-chip" id="log-dev" aria-pressed="false" title="Click a device card to filter; click here for the whole fleet">whole fleet</button>
       <span class="grow"></span>
       <div class="seg" id="log-level" role="group" aria-label="Lowest level shown">
         <button type="button" data-level="debug">debug</button>
@@ -113,7 +113,7 @@
         <button type="button" data-level="error">error</button>
       </div>
       <label class="tog" title="The payloads' own output (stdout / stderr)"><input type="checkbox" id="log-out"> output</label>
-      <button type="button" class="chip" id="log-follow" title="Follow new lines">● follow</button>
+      <button type="button" class="chip" id="log-follow" aria-pressed="true" title="Follow new lines">● follow</button>
     </div>
     <div class="log" id="log" role="log"></div>
     <button type="button" class="log-more" id="log-more" hidden></button>
@@ -138,12 +138,12 @@
 </main>
 <aside class="drawer" id="drawer" hidden aria-label="System inspector">
   <div class="dr-h" id="dr-h"></div>
-  <div class="dr-tabs seg" id="dr-tabs" role="tablist">
-    <button type="button" data-tab="system" class="on">System</button>
-    <button type="button" data-tab="packages">Packages</button>
-    <button type="button" data-tab="raw">JSON</button>
+  <div class="dr-tabs seg" id="dr-tabs" role="tablist" aria-label="System inspector views">
+    <button type="button" role="tab" data-tab="system" class="on" aria-selected="true">System</button>
+    <button type="button" role="tab" data-tab="packages" aria-selected="false">Packages</button>
+    <button type="button" role="tab" data-tab="raw" aria-selected="false">JSON</button>
   </div>
-  <div class="dr-body" id="dr-body"></div>
+  <div class="dr-body" id="dr-body" role="tabpanel"></div>
 </aside>
 <div class="scrim" id="scrim" hidden></div>
 <script src="/icons.js"></script>

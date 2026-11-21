@@ -9,6 +9,8 @@
   const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  // The state of a toggle button or a tab: the look (.on) and what a screen reader is told with it.
+  const setOn = (el, on, attr = 'aria-pressed') => { el.classList.toggle('on', on); el.setAttribute(attr, String(on)); };
   const pad2 = (n) => String(n).padStart(2, '0');
 
   const DRONE_RGB = { d1: [66, 135, 245], d2: [245, 166, 35], d3: [155, 89, 182], d4: [26, 188, 156] };
@@ -406,10 +408,10 @@
     const rc = $('#replay-ctl');
     rc.hidden = src.flight !== 'replay';
     if (!rc.hidden) {
-      for (const b of $$('button[data-speed]', rc)) b.classList.toggle('on', Number(b.dataset.speed) === fl.speed);
+      for (const b of $$('button[data-speed]', rc)) setOn(b, Number(b.dataset.speed) === fl.speed);
       const p = rc.querySelector('[data-act=pause]');
       p.textContent = fl.paused ? '▶' : '❚❚';
-      p.classList.toggle('on', !!fl.paused);
+      setOn(p, !!fl.paused);
     }
   }
 
@@ -811,6 +813,7 @@
         c.className = 'card';
         c.dataset.dev = d.name;
         c.tabIndex = 0;
+        c.setAttribute('role', 'button');
         c.addEventListener('click', (e) => {
           if (e.target.closest('[data-sys]')) return openSys(d.name);
           select(S.sel === d.name ? null : d.name);
@@ -834,6 +837,7 @@
       }
       const f = S.fleet[d.name];
       c.classList.toggle('sel', S.sel === d.name);
+      c.setAttribute('aria-expanded', String(S.sel === d.name));
       c.classList.toggle('open', S.sel === d.name);
       c.classList.toggle('off', !!f && f.presence === 'Offline');
       c.classList.toggle('nodata', silentFor(S.tel[d.name]) > 0);
@@ -846,7 +850,7 @@
     S.sel = name;
     const chip = $('#log-dev');
     chip.textContent = name ? `${name} ✕` : 'whole fleet';
-    chip.classList.toggle('on', !!name);
+    setOn(chip, !!name);
     S.out = !!name;
     $('#log-out').checked = S.out;
     rebuildLog = true;
@@ -1202,7 +1206,7 @@
   function setFollow(on) {
     S.follow = on;
     const b = $('#log-follow');
-    b.classList.toggle('on', on);
+    setOn(b, on);
     b.textContent = on ? '● follow' : '❚❚ paused';
     if (on) {
       S.unseen = 0;
@@ -2181,7 +2185,7 @@
   function renderDrawer(full) {
     if (!D.dev) return;
     renderDrawerHead();
-    for (const b of $$('#dr-tabs button')) b.classList.toggle('on', b.dataset.tab === D.tab);
+    for (const b of $$('#dr-tabs button')) setOn(b, b.dataset.tab === D.tab, 'aria-selected');
     const body = $('#dr-body');
     if (D.tab === 'packages') {
       if (full || !body.querySelector('#pk-filter')) renderPackages(body);
@@ -2468,7 +2472,7 @@
 
   function setView(v, quiet) {
     S.view = v;
-    for (const b of $$('#dev-view button')) b.classList.toggle('on', b.dataset.view === v);
+    for (const b of $$('#dev-view button')) setOn(b, b.dataset.view === v);
     $('#cards').hidden = v !== 'cards';
     $('#inv').hidden = v !== 'inventory';
     invLast = '';
@@ -2517,20 +2521,20 @@
     for (const b of $$('#log-level button')) {
       b.addEventListener('click', () => {
         S.level = b.dataset.level;
-        for (const x of $$('#log-level button')) x.classList.toggle('on', x === b);
+        for (const x of $$('#log-level button')) setOn(x, x === b);
         rebuildLog = true;
         flush();
       });
-      b.classList.toggle('on', b.dataset.level === S.level);
+      setOn(b, b.dataset.level === S.level);
     }
     $('#map-legend').addEventListener('click', (e) => {
       const lg = $('#legend');
       lg.hidden = !lg.hidden;
-      e.target.classList.toggle('on', !lg.hidden);
+      setOn(e.target, !lg.hidden);
     });
     $('#map-heat').addEventListener('click', (e) => {
       S.heat = !S.heat;
-      e.target.classList.toggle('on', S.heat);
+      setOn(e.target, S.heat);
     });
     $('#log-out').addEventListener('change', (e) => { S.out = e.target.checked; rebuildLog = true; flush(); });
     $('#log-dev').addEventListener('click', () => select(null));
