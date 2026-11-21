@@ -49,9 +49,14 @@ impl Watch {
             })
             .unwrap_or_default();
         files.sort_by_key(|f| f.0);
-        // A wiped folder (a fresh local fleet) starts the history again.
+        // A record that vanished (a wiped folder, a fresh local fleet, or one file deleted): the page forgets the rollouts
+        // and the ones still there go out again. Only the vanished entries leave `known`, so the steps of the others,
+        // which were logged already, are not logged a second time.
         if self.known.keys().any(|n| !files.iter().any(|f| f.0 == *n)) {
-            self.known.clear();
+            self.known.retain(|n, _| files.iter().any(|f| f.0 == *n));
+            for k in self.known.values_mut() {
+                k.0 = SystemTime::UNIX_EPOCH; // "changed": read again and sent again
+            }
             bus.rollouts_reset();
         }
         for (n, path, mtime) in files {
@@ -119,6 +124,33 @@ mod tests {
         assert_eq!(step_level("device.held"), "warn");
         assert_eq!(step_level("rollout.held"), "error");
         assert_eq!(step_level("rollout.requires"), "info");
+    }
+
+    #[test]
+    fn one_record_vanishing_does_not_log_the_history_of_the_others_again() {
+        let dir = std::env::temp_dir().join(format!("rii-ui-rollouts-gone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bus = Bus::new(json!({}));
+        let mut w = Watch::default();
+        write(&dir, 1, "green", &[("", "rollout.start", "rollout 1"), ("", "rollout.green", "green")]);
+        write(&dir, 2, "running", &[("", "rollout.start", "rollout 2"), ("", "wave.start", "wave 1 of 2: d1")]);
+        w.scan(&dir, &bus);
+        write(&dir, 2, "running", &[("", "rollout.start", "rollout 2"), ("", "wave.start", "wave 1 of 2: d1"), ("d1", "device.updated", "d1 updated")]);
+        w.scan(&dir, &bus);
+        assert_eq!(kinds(&bus), ["d1:rollout.device.updated"], "only the new step is a log line");
+
+        std::fs::remove_file(dir.join("1.json")).unwrap();
+        w.scan(&dir, &bus);
+        w.scan(&dir, &bus);
+        assert_eq!(kinds(&bus), ["d1:rollout.device.updated"], "nothing is logged a second time");
+        assert_eq!(bus.read(|s| s.rollouts.keys().copied().collect::<Vec<_>>()), [2], "the page has the one that is left");
+
+        // and it still follows that one: the next step is a new log line, once
+        write(&dir, 2, "running", &[("", "rollout.start", "rollout 2"), ("", "wave.start", "wave 1 of 2: d1"), ("d1", "device.updated", "d1 updated"), ("d1", "health.green", "health green")]);
+        w.scan(&dir, &bus);
+        assert_eq!(kinds(&bus), ["d1:rollout.device.updated", "d1:rollout.health.green"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
