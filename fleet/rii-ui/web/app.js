@@ -608,6 +608,19 @@
     return s === 'replay' ? 'Flight · twin replay' : s === 'zenoh' ? 'Flight · zenoh' : 'Flight · no source';
   }
 
+  // A device that stopped publishing keeps its last frame on the server. Seconds since that frame arrived (by this machine's
+  // clock, `rx`), once past the limit; 0 while it is fresh. Only the Zenoh source can go quiet: a replay is paused or over by its own controls.
+  const NO_DATA_S = 10;
+  function silentFor(t) {
+    if (!t || (S.info.sources || {}).flight !== 'zenoh' || !(t.rx > 0)) return 0;
+    const s = Date.now() / 1000 - t.rx;
+    return s > NO_DATA_S ? s : 0;
+  }
+  const noDataBadge = (t) => {
+    const q = silentFor(t);
+    return q ? `<span class="badge nodata" title="No frame from this device for ${esc(Math.round(q))} s: what the card shows is its last one">no data for ${esc(dur(Math.round(q)))}</span>` : '';
+  };
+
   function droneCard(d) {
     const name = d.name;
     const t = S.tel[name];
@@ -619,6 +632,7 @@
     const human = t && (t.human === true || t.state === 'MANUAL');
     let h = `<div class="card-h">${devIcon(name, 'di-card')}<span class="name">${esc(name)}</span>`;
     h += t && t.state ? `<span class="badge bs-${esc(t.state)}" title="${esc(STATE_NOTE[t.state] || '')}">${esc(t.state)}</span>` : '<span class="badge ghost">no flight data</span>';
+    h += noDataBadge(t);
     if (canary) h += `<span class="badge canary ${live ? 'live' : ''}" title="the canary of rollout ${lr.n}">CANARY${live ? '' : ' #' + lr.n}</span>`;
     if (human) h += '<span class="badge human" title="a person flies this drone">HUMAN IN CONTROL</span>';
     if (t && t.battery != null) {
@@ -716,7 +730,7 @@
     const st = f && f.state;
     const site = S.site && S.site.hubs.find((h) => h.device === name);
     let h = `<div class="card-h">${devIcon(name, 'di-card')}<span class="name"${vehicle(name) ? ` title="${esc(`${name} is PX4 vehicle ${vehicle(name)} in QGroundControl`)}"` : ''}>${esc(name)}${vehicle(name) ? `<i class="veh">PX4 #${vehicle(name)}</i>` : ''}</span><span class="badge ghost">HUB</span>`;
-    h += sysButton(name) + '</div>';
+    h += noDataBadge(t) + sysButton(name) + '</div>';
     if (S.sel !== name) {
       const nn = site ? site.pads : 2;
       const pp = t && t.pads ? t.pads : [];
@@ -814,6 +828,7 @@
       c.classList.toggle('sel', S.sel === d.name);
       c.classList.toggle('open', S.sel === d.name);
       c.classList.toggle('off', !!f && f.presence === 'Offline');
+      c.classList.toggle('nodata', silentFor(S.tel[d.name]) > 0);
       const pf = d.kind === 'drone' ? pullFacts(d.name) : null;
       c.classList.toggle('drift', !!pf && pf.drift);
     }
