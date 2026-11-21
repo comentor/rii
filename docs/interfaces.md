@@ -173,7 +173,11 @@ is `docs/telemetry.md`. Who uses it here:
   `env.installed`, `env.ready`, `env.skipped`, `env.refused`, `env.removed` (the environment of a release whose activation failed or that was skipped over is deleted; its files stay), `health.report`, `rollback.release`,
   `rollback.model`, `rollback.env_removed`, and, from the reconcile loop, `release.desired` (a hub stored a record), `release.reconcile` (a drone acted on one), `release.fetch`, `release.fetch_failed`, `rollback.self` (the drone went back on its own), `release.desired_carried` (read repair). It does **not** publish on Zenoh (planned for the box).
 - `rii-ui --zenoh` (feature `zenoh`) subscribes to `rii/telemetry/*` and `rii/event/*`; an event of kind
-  `detect.alarm*` with `data.x`, `data.y` (and `data.boat`) becomes an alarm mark on the map.
+  `detect.alarm*` with `data.x`, `data.y` (and `data.boat`) becomes an alarm mark on the map: `boat: true` is a boat,
+  `false` a false alarm, and without it an alarm of unknown cause (drawn and labelled as such). The freshness grid ages on the
+  drones' `sim_t` when they send it (wall time only when none ever did); a drone counts as live in the header while its last
+  frame arrived in the last 10 s by this machine's clock (the publisher's own `t` may be on another machine). One sample that is
+  not a JSON object is dropped and never ends the loop.
 - `rii-ui --replay DIR` turns a twin trace (`trace.jsonl`) into the same telemetry and events; what it
   derives (state names, heading, distances, link, pads) is listed in each message's `derived`.
 - Optional telemetry field `airframe` (string, additive to v1): when a publisher sends it, the UI
@@ -183,8 +187,10 @@ is `docs/telemetry.md`. Who uses it here:
 
 `pixi run ui` (scripts/ui.sh) builds, starts the local fleet if it is not running, and serves
 `http://127.0.0.1:7800`. It listens on a loopback address only, answers only to its own `Host`
-(a DNS-rebinding guard), and takes a POST only as `application/json` from its own origin. The page is
-inside the binary (`--web-dir DIR` serves it from a folder instead); its CSP allows only `'self'`.
+(a DNS-rebinding guard: the loopback names and the address it is really bound to, on the port it really got, so `--listen` may name
+any loopback address or port), and takes a POST only as `application/json` from its own origin. The page is
+inside the binary (`--web-dir DIR` serves it from a folder instead); its CSP allows only `'self'`, and no other page may frame it
+(`frame-ancestors 'none'`, `X-Frame-Options: DENY`).
 Options (the head of scripts/ui.sh): `--fresh` (a clean local fleet: no releases, no rollouts, a new
 token), `--replay DIR` (another twin run; default `out/ui/twin`, made once), `--no-replay`, `--zenoh`
 (the live flight plane; builds the `zenoh` feature), `--no-open`, `down` (stop the local fleet).
@@ -205,17 +211,17 @@ rollout began, or its release id seen to change after the rollout ended).
 | `GET /api/stream` | SSE; every `data:` is `{"t": type, "d": data}` — a `snapshot` first, then changes (types below) |
 | `GET /api/state` | the snapshot as one JSON |
 | `GET /api/pull` | what the hubs hold about the drones, as the stream's `pull` message (below) |
-| `GET /api/site` | the site for the map: grid size, heights, sectors, hubs, parameters |
+| `GET /api/site` | the site for the map: grid size, heights, sectors, hubs, parameters. The orthophoto (`/api/site/ortho.jpg`) is the file `site.json` → `ortho.file` names, which must lie inside the site folder (a bare file name or a path under it; an absolute path, `..` or a link that leads out is ignored) |
 | `GET /api/system/{device}` | the device's full `GET /system` report (with packages); `404` not in `fleet.toml`, `502` the agent failed, `503` the fleet plane is off (no token). The token stays in the server. |
-| `POST /api/term` `{"line": "rollout payloads/brain-v2 --waves 1,3"}` | runs **rii only**, never a shell: the line is checked against an allow-list of subcommands, flags and value shapes (`fleet/rii-ui/src/term.rs`); `400` with the reason otherwise. Allowed: `status`, `rollouts`, `rollout`, `preflight`, `health`, `system`, `logs`, `rollback`, `dock`, `stop`, `run`, `help`. One changing command at a time; up to 4 read-only ones beside it. |
-| `POST /api/term/stop` `{"job": id?}` | SIGTERM to a running command |
-| `POST /api/live` `{"id": "...", "confirm"?: true}` | one action from a fixed list (`LIVE` in `fleet/rii-ui/src/term.rs`); the program and its arguments are built on the server from constants, nothing from the request reaches a shell. The actions: open QGroundControl or a Rerun viewer on this machine; run the detector node's script over `ssh` on the machine named by `RII_BOX` (`user@host`, no default: `400` "no box is set" until it is set); run `scripts/fleet-box.sh home\|resume\|status\|release 1\|take 1` (box profile only; the last two need `confirm`). `400` for an unknown id. |
+| `POST /api/term` `{"line": "rollout payloads/brain-v2 --waves 1,3"}` | runs **rii only**, never a shell: the line is checked against an allow-list of subcommands, flags and value shapes (`fleet/rii-ui/src/term.rs`); `400` with the reason otherwise. Allowed: `status`, `rollouts`, `rollout`, `preflight`, `health`, `system`, `logs`, `rollback`, `dock`, `stop`, `run`, `help`. One changing command at a time; up to 4 read-only ones beside it. On the box profile every project word and model path (not only a word with a slash: `.` and `payloads` too) must be inside `payloads/brain-px4*`. Without the rii binary the answer is `400` "the rii command-line tool is not built — run: pixi run cargo build --release --manifest-path fleet/Cargo.toml -p rii" (the terminal's intro says it too, from `info.rii_missing`, checked when the server starts). The server keeps the newest 200 jobs. |
+| `POST /api/term/stop` `{"job": id?}` | SIGTERM to the process group of a running command (what it started ends with it); no `job` = every running one. A job that has no process at that moment (it is asking the box over ssh, or is between two steps of a set-up) is marked and ends, as `stopped`, before its next step starts. What a command already started **on another machine** over ssh is not reached from here: the ssh session ends, the remote side goes on unless it handles the hang-up. On SIGINT or SIGTERM the server stops its jobs before it exits. |
+| `POST /api/live` `{"id": "...", "confirm"?: true}` | one action from a fixed list (`LIVE` in `fleet/rii-ui/src/term.rs`); the program and its arguments are built on the server from constants, nothing from the request reaches a shell. The actions: open QGroundControl (macOS only: it runs `open -a QGroundControl`, and the button says "this Mac"; on another system the action fails with the system's message) or a Rerun viewer on this machine; run the detector node's script over `ssh` on the machine named by `RII_BOX` (`user@host`, no default: `400` "no box is set" until it is set); run `scripts/fleet-box.sh home\|resume\|status\|release 1\|take 1` (box profile only; the last two need `confirm`). `400` for an unknown id. |
 | `POST /api/replay` `{"speed"?, "paused"?, "restart"?}` | replay control; `404` without a replay |
 
 Every `POST` must carry an `Origin` header equal to the page's own origin (`http://127.0.0.1:7800`): a browser sends it by itself, and a request without it, or from another site, gets `403`. From a script add it: `curl -H 'Origin: http://127.0.0.1:7800' -H 'content-type: application/json' -d '{"line":"status"}' http://127.0.0.1:7800/api/term`. The `Host` header must be the loopback address too. There is no login: whoever reaches the port from this machine can do what the page does.
 
-SSE types: `snapshot` (everything below at once, plus `info`: devices, presets, sources), `tel` (one
-telemetry message), `log` (one log row: `t, device, level, kind, text, src, sim_t?, data?`), `fleet`
+SSE types: `snapshot` (everything below at once, plus `info`: devices, presets, sources, `site_dir`, `rii_missing`), `tel` (one
+telemetry message, with `rx` added: when it arrived, by this machine's clock; the server keeps the newest frame of at most 64 devices, a name of at most 64 bytes, and ignores a device past that), `log` (one log row: `t, device, level, kind, text, src, sim_t?, data?`), `fleet`
 (one device's agent view: presence, state, health, checks), `rollout` (one rollout record),
 `rollouts_reset`, `term` (a chunk of terminal output), `job` (a terminal command's state), `hdr` (the
 header numbers), `ages` (the freshness raster), `mark` (an alarm on the map), `flight_reset` (a replay
@@ -227,7 +233,8 @@ restarted), `sys` (`{device, at, system: SystemReport without packages | null, e
 
 Header (airborne, fresh %, alarms, wind, sim time, sources, the TWIN · SIMULATED tag), map, device
 cards, rollout stepper with verdict and history, fleet log (level filter, per device, follow / pause),
-the rii terminal with preset buttons. The pull path shows in four places: a **drone card** (and the top of its
+the rii terminal with preset buttons (they scroll in a strip of about two rows, so the output keeps at least eight lines). With `--zenoh`, a device
+card whose last frame is older than 10 s is greyed and says "no data for N s". The pull path shows in four places: a **drone card** (and the top of its
 inspector) has the reconcile state (converged · pending · settling · fetch failed · refused · self-rollback · no
 report; a report older than the desired generation reads as pending), the generation, presence from the report's age,
 and desired against actual (green tick when equal, amber `want ≠ runs` and an amber card edge when not); a **hub card**
