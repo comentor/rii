@@ -242,6 +242,16 @@ fn may_switch(st: &DeviceState) -> bool {
 /// How the 409 starts that says a drone took off while a release was being made ready.
 const AIRBORNE: &str = "not on the pad any more";
 
+/// What `work/docked` says. Only a file that says `1` is docked: one that is empty, half written or
+/// garbled is unknown, and unknown is not landed. No file at all means the payload reports no pad (a
+/// perception payload), which counts as docked; a file that cannot be read is unknown.
+fn pad_says(file: std::io::Result<String>) -> bool {
+    match file {
+        Ok(s) => s.trim() == "1",
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
 /// Compares two secrets without stopping at the first difference, so the time a rejection takes
 /// does not say how many leading characters were right. (The length is not secret enough to hide.)
 fn same_secret(a: &str, b: &str) -> bool {
@@ -485,11 +495,8 @@ impl App {
             false
         } else if running {
             // The payload says whether it is on the pad. One that reports no pad at all (perception)
-            // leaves no file: it counts as docked. A file that cannot be read is unknown: not docked.
-            match std::fs::read_to_string(self.work().join("docked")) {
-                Ok(s) => s.trim() != "0",
-                Err(e) => e.kind() == std::io::ErrorKind::NotFound,
-            }
+            // leaves no file: it counts as docked.
+            pad_says(std::fs::read_to_string(self.work().join("docked")))
         } else {
             // Nothing runs: docked only when nothing was meant to run. A crashed payload, or one that
             // never came up, is unknown, and unknown is not landed.
@@ -1461,6 +1468,17 @@ mod tests {
         assert!(is_same_process(&real));
         assert!(!is_same_process(&PayloadPid { started: "Thu Jan  1 00:00:00 1970".into(), ..real.clone() }), "same pid, other start time");
         assert!(!is_same_process(&PayloadPid { pid: 0, ..real }), "pid 0 is never a payload");
+    }
+
+    #[test]
+    fn only_a_file_that_says_one_is_the_pad() {
+        let ok = |s: &str| pad_says(Ok(s.to_string()));
+        assert!(ok("1") && ok("1\n"), "the payload says it is docked");
+        assert!(!ok("0") && !ok("0\n"), "the payload says it flies");
+        assert!(!ok(""), "an empty file (a write that was cut) is unknown, and unknown is not landed");
+        assert!(!ok("garbage") && !ok("10") && !ok("01"), "so is anything else");
+        assert!(pad_says(Err(std::io::ErrorKind::NotFound.into())), "no file: a payload with no pad counts as docked");
+        assert!(!pad_says(Err(std::io::ErrorKind::PermissionDenied.into())), "a file that cannot be read is unknown too");
     }
 
     /// An app in a folder of its own; `pixi` is the `fake-pixi` script of that folder (see `fake_pixi`).

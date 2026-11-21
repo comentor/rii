@@ -41,8 +41,11 @@ fn main() {
     let twin = std::env::var("RII_TWIN").unwrap_or_else(|_| "twin".into());
     let site = std::env::var("RII_SITE").unwrap_or_else(|_| include_str!("../../../../patrol/DEFAULT_SITE").into());
     println!("brain-stub (a stand-in, not a brain): drone {index}, logic {}", brain.logic);
+    // The pad is written whole or not at all: the agent reads it at any moment, and a file that is empty for
+    // an instant must not look like a drone that is landed (or one that is flying).
     let pad = |on: bool| {
-        let _ = std::fs::write(work.join("docked"), if on { "1" } else { "0" });
+        let tmp = work.join("docked.tmp");
+        let _ = std::fs::write(&tmp, if on { "1" } else { "0" }).and_then(|_| std::fs::rename(&tmp, work.join("docked")));
     };
     for sortie in 1u64.. {
         pad(true);
