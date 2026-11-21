@@ -14,14 +14,22 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// A drone counts as live for this long after its newest sample arrived.
+const LIVE_S: f64 = 10.0;
+
 /// What the header needs, kept from the telemetry.
 pub struct Live {
     site: Arc<Site>,
     fresh: Fresh,
-    last: BTreeMap<String, Value>,
+    /// Per device: when its newest sample ARRIVED (this machine's clock, never the publisher's `t`) and the sample.
+    last: BTreeMap<String, (f64, Value)>,
+    /// The newest sim clock a live drone reported. The freshness grid ages on it, because the target (`fresh_t`) is in
+    /// sim seconds and a sim may run faster than the wall; wall time only until a drone has told one.
+    sim: Option<f64>,
     target: f64,
     p: Params,
-    alarms: (u32, u32),
+    /// Alarms of a boat, of no boat, and of a publisher that does not say which.
+    alarms: (u32, u32, u32),
 }
 
 impl Live {
@@ -32,11 +40,32 @@ impl Live {
             p.agl = agl;
             p.swath = swath;
         }
-        Live { fresh: Fresh::new(site.n()), site, last: BTreeMap::new(), target: target.unwrap_or(p.fresh_t), p, alarms: (0, 0) }
+        Live { fresh: Fresh::new(site.n()), site, last: BTreeMap::new(), sim: None, target: target.unwrap_or(p.fresh_t), p, alarms: (0, 0, 0) }
     }
 
-    pub fn telemetry(&mut self, v: &Value, t: f64) {
-        self.fresh.advance(t);
+    /// The drones that sent a sample within `LIVE_S` of `now` (this machine's clock).
+    fn live(&self, now: f64) -> impl Iterator<Item = &Value> {
+        self.last.values().filter(move |(rx, v)| v["kind"] == "drone" && now - rx < LIVE_S).map(|(_, v)| v)
+    }
+
+    /// The clock the freshness grid ages on: the newest sim time of the live drones. When none is live it stays where it
+    /// was (the sim is not advancing); only a run that never told a sim time falls back to the wall clock.
+    fn clock(&mut self, now: f64) -> f64 {
+        if let Some(s) = self.live(now).filter_map(|v| v["sim_t"].as_f64()).reduce(f64::max) {
+            self.sim = Some(s);
+        }
+        self.sim.unwrap_or(now)
+    }
+
+    /// `recv`: when the sample arrived, by this machine's clock.
+    pub fn telemetry(&mut self, v: &Value, recv: f64) {
+        if let Some(d) = v["device"].as_str() {
+            if self.last.contains_key(d) || self.last.len() < crate::bus::DEVICES_KEPT {
+                self.last.insert(d.to_string(), (recv, v.clone()));
+            }
+        }
+        let clk = self.clock(recv);
+        self.fresh.advance(clk);
         if v["kind"] == "drone" && v["airborne"] == true {
             if let (Some(x), Some(y), Some(z)) = (v["pos_m"][0].as_f64(), v["pos_m"][1].as_f64(), v["pos_m"][2].as_f64()) {
                 if z - self.site.ground(x, y) >= 0.5 * self.p.agl {
@@ -44,26 +73,27 @@ impl Live {
                 }
             }
         }
-        if let Some(d) = v["device"].as_str() {
-            self.last.insert(d.to_string(), v.clone());
-        }
     }
 
+    /// An alarm is a found boat or a false alarm only when the publisher says which (`data.boat`, the twin knows it);
+    /// one that does not say counts in the total and in neither of the two.
     pub fn alarm(&mut self, boat: Option<bool>) {
         match boat {
             Some(true) => self.alarms.0 += 1,
-            _ => self.alarms.1 += 1,
+            Some(false) => self.alarms.1 += 1,
+            None => self.alarms.2 += 1,
         }
     }
 
     pub fn hdr(&mut self, t: f64) -> Value {
-        self.fresh.advance(t);
-        let drones: Vec<&Value> = self.last.values().filter(|v| v["kind"] == "drone" && t - v["t"].as_f64().unwrap_or(0.0) < 10.0).collect();
-        let sim_t = drones.iter().filter_map(|v| v["sim_t"].as_f64()).fold(None, |a: Option<f64>, b| Some(a.map_or(b, |a| a.max(b))));
+        let clk = self.clock(t);
+        self.fresh.advance(clk);
+        let drones: Vec<&Value> = self.live(t).collect();
+        let sim_t = drones.iter().filter_map(|v| v["sim_t"].as_f64()).reduce(f64::max);
         json!({
             "sim_t": sim_t, "clock": t, "airborne": drones.iter().filter(|v| v["airborne"] == true).count(), "drones": drones.len(),
             "fresh": self.fresh.stats(&self.site, self.target, self.target),
-            "alarms": self.alarms.0 + self.alarms.1, "boats_found": self.alarms.0, "false_alarms": self.alarms.1,
+            "alarms": self.alarms.0 + self.alarms.1 + self.alarms.2, "boats_found": self.alarms.0, "false_alarms": self.alarms.1,
             "flight": {"source": "zenoh", "state": if drones.is_empty() { "waiting" } else { "live" }},
         })
     }
@@ -136,7 +166,8 @@ pub async fn listen(bus: Arc<Bus>, site: Arc<Site>, s: zenoh::Session, target: O
                                 live.alarm(boat);      // a boat painted in the photo is neither a found boat nor a false alarm (docs/detector.md, Live)
                             }
                             if let (Some(x), Some(y)) = (e.data["x"].as_f64(), e.data["y"].as_f64()) {
-                                bus.mark(json!({"device": e.device, "x": x, "y": y, "boat": boat.unwrap_or(false), "t": e.t}));
+                                // `boat` null: the publisher does not know the truth; the page draws a plain alarm.
+                                bus.mark(json!({"device": e.device, "x": x, "y": y, "boat": boat, "t": e.t}));
                             }
                         }
                         let mut l = event_entry(&e);
@@ -163,6 +194,59 @@ pub async fn listen(bus: Arc<Bus>, site: Arc<Site>, s: zenoh::Session, target: O
 mod tests {
     use super::*;
     use std::path::Path;
+
+    fn live() -> Live {
+        let site = twin::load_site(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(twin::DEFAULT_SITE)).unwrap();
+        Live::new(site, None, None)
+    }
+
+    /// `t`: the publisher's own wall clock (here far behind ours); `sim_t`: its sim clock, when it has one.
+    fn drone(dev: &str, sim_t: Option<f64>) -> Value {
+        json!({"device": dev, "kind": "drone", "t": 5.0, "sim_t": sim_t, "airborne": true, "pos_m": [600.0, 700.0, 120.0]})
+    }
+
+    fn oldest_cell(l: &Live) -> f32 {
+        l.fresh.age.iter().cloned().fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn the_freshness_grid_ages_on_the_sim_clock_and_on_the_wall_only_without_one() {
+        // a sim that runs 500 times faster than the wall: one wall second, 500 sim seconds
+        let mut l = live();
+        l.telemetry(&drone("d1", Some(0.0)), 1000.0);
+        l.telemetry(&drone("d1", Some(500.0)), 1001.0);
+        assert!((oldest_cell(&l) - 500.0).abs() < 1.0, "{}", oldest_cell(&l));
+        l.hdr(1005.0);
+        assert!((oldest_cell(&l) - 500.0).abs() < 1.0, "a header tick does not age it by wall seconds: {}", oldest_cell(&l));
+        // silent drones: the sim is not advancing, the grid stays where it was
+        l.hdr(2000.0);
+        assert!((oldest_cell(&l) - 500.0).abs() < 1.0, "{}", oldest_cell(&l));
+        // a publisher that tells no sim time: the wall clock
+        let mut w = live();
+        w.telemetry(&drone("d1", None), 1000.0);
+        w.telemetry(&drone("d1", None), 1003.0);
+        assert!((oldest_cell(&w) - 3.0).abs() < 0.5, "{}", oldest_cell(&w));
+    }
+
+    #[test]
+    fn a_drone_is_live_by_the_arrival_of_its_sample_not_by_the_publishers_clock() {
+        let mut l = live();
+        l.telemetry(&drone("d1", Some(5.0)), 1000.0); // its own `t` is 5.0: a clock far behind ours
+        let h = l.hdr(1002.0);
+        assert_eq!((h["drones"].as_u64(), h["airborne"].as_u64(), h["flight"]["state"].as_str()), (Some(1), Some(1), Some("live")), "{h}");
+        let h = l.hdr(1011.0);
+        assert_eq!((h["drones"].as_u64(), h["flight"]["state"].as_str()), (Some(0), Some("waiting")), "silent for more than 10 s: {h}");
+    }
+
+    #[test]
+    fn an_alarm_is_a_boat_or_a_false_alarm_only_when_the_publisher_says_so() {
+        let mut l = live();
+        l.alarm(Some(true));
+        l.alarm(Some(false));
+        l.alarm(None);
+        let h = l.hdr(1.0);
+        assert_eq!((h["alarms"].as_u64(), h["boats_found"].as_u64(), h["false_alarms"].as_u64()), (Some(3), Some(1), Some(1)), "{h}");
+    }
 
     #[test]
     fn a_sample_that_is_not_an_object_is_dropped_and_never_panics() {
