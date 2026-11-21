@@ -28,6 +28,31 @@ fn env(name: &str) -> String {
     std::env::var(name).unwrap_or_default()
 }
 
+fn die(why: String) -> ! {
+    eprintln!("brain-stub: {why}");
+    std::process::exit(1)
+}
+
+/// A number the environment gives, `default` when it gives none; one that is not a number is an error.
+fn number(name: &str, raw: &str, default: usize) -> Result<usize, String> {
+    match raw.trim() {
+        "" => Ok(default),
+        s => s.parse().map_err(|_| format!("{name} is '{s}', not a number")),
+    }
+}
+
+/// How many drones the twin flies in the fleet, and which one of them this is (`RII_FLEET_SIZE`, default 4;
+/// `RII_INDEX`, default 1). A number outside the fleet is refused: it used to be clamped to 1..4, so a
+/// drone 0 or 7 quietly flew as someone else. (Not `RII_FLEET`: that is the CLI's fleet file, and a payload
+/// without a lock sees the agent's whole environment.)
+fn fleet_and_index(fleet: &str, index: &str) -> Result<(usize, usize), String> {
+    let (fleet, index) = (number("RII_FLEET_SIZE", fleet, 4)?, number("RII_INDEX", index, 1)?);
+    if !(1..=fleet).contains(&index) {
+        return Err(format!("RII_INDEX {index} is not a drone of a fleet of {fleet} (RII_FLEET_SIZE, default 4)"));
+    }
+    Ok((fleet, index))
+}
+
 fn main() {
     let brain: BrainToml = match std::fs::read_to_string("brain.toml").map_err(|e| e.to_string()).and_then(|t| toml::from_str(&t).map_err(|e| e.to_string())) {
         Ok(b) => b,
@@ -37,7 +62,7 @@ fn main() {
         }
     };
     let (work, root) = (PathBuf::from(env("RII_WORK")), PathBuf::from(env("RII_ROOT")));
-    let index: usize = env("RII_INDEX").parse().unwrap_or(1).clamp(1, 4);
+    let (fleet_size, index) = fleet_and_index(&env("RII_FLEET_SIZE"), &env("RII_INDEX")).unwrap_or_else(|e| die(e));
     let twin = std::env::var("RII_TWIN").unwrap_or_else(|_| "twin".into());
     let site = std::env::var("RII_SITE").unwrap_or_else(|_| include_str!("../../../../patrol/DEFAULT_SITE").into());
     println!("brain-stub (a stand-in, not a brain): drone {index}, logic {}", brain.logic);
@@ -53,7 +78,7 @@ fn main() {
         pad(false);
         let sc: Scenario = std::fs::read_to_string(work.join("scenario.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Scenario { minutes: 30.0, seed: 1, ..Default::default() });
         let peers = if sc.peers.is_empty() { brain.logic.clone() } else { sc.peers.clone() };
-        let fleet: Vec<String> = (1..=4).map(|i| if i == index { brain.logic.clone() } else { peers.clone() }).collect();
+        let fleet: Vec<String> = (1..=fleet_size).map(|i| if i == index { brain.logic.clone() } else { peers.clone() }).collect();
         // The model that is current at take-off flies this sortie; a new one waits for the next.
         let model: Option<String> = std::fs::read_to_string(root.join("model-history.json")).ok().and_then(|t| serde_json::from_str::<Vec<String>>(&t).ok()).and_then(|h| h.last().cloned());
         // No light = no boats: a code rollout flies the same world as its pre-flight did, so the code
@@ -102,5 +127,22 @@ fn main() {
             h.model,
             if light.is_empty() { "not flown (no boats in a code rollout)".to_string() } else { format!("flown in the {light}") }
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_drone_is_one_of_the_fleet_or_the_stub_refuses_to_fly() {
+        assert_eq!(fleet_and_index("", ""), Ok((4, 1)), "by hand: drone 1 of 4");
+        assert_eq!(fleet_and_index("", "4"), Ok((4, 4)));
+        assert_eq!(fleet_and_index("6", " 6 "), Ok((6, 6)), "the fleet size comes from the environment when it is given");
+        assert!(fleet_and_index("", "0").unwrap_err().contains("not a drone of a fleet of 4"), "0 is not clamped to 1");
+        assert!(fleet_and_index("", "5").is_err(), "5 is not clamped to 4");
+        assert!(fleet_and_index("3", "4").is_err());
+        assert!(fleet_and_index("0", "1").is_err());
+        assert!(fleet_and_index("", "two").unwrap_err().contains("not a number"));
     }
 }
