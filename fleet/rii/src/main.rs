@@ -28,7 +28,7 @@ enum Cmd {
     Run {
         /// The project folder with pixi.toml
         project: PathBuf,
-        /// A device name; repeat for several, or `all`
+        /// A device name; repeat for several, or `all` (every drone)
         #[arg(long, required = true)]
         node: Vec<String>,
     },
@@ -365,7 +365,8 @@ async fn real_main() -> Result<()> {
         }
         Cmd::Run { project, node } => {
             let (bytes, id) = pack(&project)?;
-            let names: Vec<String> = if node.iter().any(|n| n == "all") { fleet.devices.iter().map(|d| d.name.clone()).collect() } else { node };
+            // `all` is every DRONE: a hub keeps releases for the drones to fetch, it does not fly one.
+            let names: Vec<String> = if node.iter().any(|n| n == "all") { fleet.drones().iter().map(|d| d.name.clone()).collect() } else { node };
             println!("release {id} ({} bytes)", bytes.len());
             for n in names {
                 let d = fleet.device(&n)?;
