@@ -15,6 +15,8 @@
 # (QGroundControl + joystick): it is only started when you list it in --drones.
 # Zenoh: peers, no broker. Brains listen on tcp/0.0.0.0:775N (hubs 7741 beach, 7742 hill) and connect to each
 # other on 127.0.0.1; the laptop connects to them over the tailnet (`swarm-box.sh ui`).
+# The 0.0.0.0 bind is on purpose (the laptop dials the box's tailnet address, the box's own peers 127.0.0.1) and the Zenoh plane has no
+# authentication: run this only on a private network.
 # Optional, "with the simulator" path. Env: BOX (required: user@host, no default)  BOX_DIR (robolab-brain)  PIXI (~/.pixi/bin/pixi on the box)
 #      BOX_IP (the box address that `ui` prints for this laptop to dial; default: the box's `tailscale ip -4`,
 #      so the box needs Tailscale unless BOX_IP is set)

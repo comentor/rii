@@ -22,6 +22,8 @@
 #
 # NOT started here: Gazebo and PX4 (sim/box/scripts/up.sh owns them). Drone 1 (PX4 instance 0) is a person's: no agent,
 # no brain, never touched. Drone N = PX4 instance N-1, UDP 14540+N-1, Zenoh tcp/0.0.0.0:775N (hubs 7741 beach, 7742 hill).
+# That bind is on purpose (the laptop dials the box's tailnet address, the box's own peers 127.0.0.1); the Zenoh plane has no
+# authentication, so run this only on a private network.
 # Agents: hub-beach 7701, hub-hill 7702, d2..d4 7712..7714, all on the box's tailnet address.
 # Optional, "with the simulator" path (a Linux machine running Gazebo + PX4 over ssh).
 # Env: BOX (required: ssh host or alias)  F_DIR (robolab-fleet)  BOX_IP (the box address the agents bind and the laptop dials;
