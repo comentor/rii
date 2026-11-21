@@ -155,7 +155,7 @@ if [ "${1:-}" = "--on-box" ]; then
       fi
       for d in d2 d3 d4; do
         w=$ST/$d/work
-        rel=$(tail -n1 "$ST/$d/history.json" 2>/dev/null | tr -d ' \n' | sed 's/.*"\([0-9a-f]\{16\}\)".*/\1/')
+        rel=$(tail -n1 "$ST/$d/history.json" 2>/dev/null | tr -d ' \n' | sed 's/.*"\([0-9a-f]\{16\}\)".*/\1/' || true)   # no history yet (tail fails): not a reason to stop the status
         echo "$d release=${rel:-none} docked=$(cat "$w/docked" 2>/dev/null || echo -)$([ -f "$w/standby" ] && echo ' STANDBY') $(tail -n1 "$w/state.jsonl" 2>/dev/null | cut -c1-150)"
       done
       if d1_alive; then echo "d1 brain runs: $([ -f "$ST/d1/work/human" ] && echo 'PERSON flies' || echo 'BRAIN flies')$([ -f "$ST/d1/work/standby" ] && echo ' STANDBY') $(tail -n1 "$ST/d1/work/state.jsonl" 2>/dev/null | cut -c1-120)"; fi
