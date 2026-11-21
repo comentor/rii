@@ -238,7 +238,8 @@ gz_x500_mono_cam_down bc` for drone 1 alone), then `sim/record.sh bc` for a reco
 
 ```bash
 cd <repo>
-# 1) the data (network; a temporary environment, not the repo's pixi); the cache is in out/bc-raw/, a repeat run reads from the cache
+# 1) the data (network; needs uv, https://docs.astral.sh/uv/: it makes a temporary environment, not the repo's pixi; uv is not
+#    in the pixi env, install it first); the cache is in out/bc-raw/, a repeat run reads from the cache
 uv run --no-project --with rasterio --with pyproj --with scipy --with pygeomag python -I patrol/site-bc/prep.py
 # 2) the site
 pixi run --frozen python patrol/site-bc/pick.py

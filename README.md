@@ -23,6 +23,7 @@ Everything flies in simulation, and some parts are stubs on purpose. [What is li
 - [pixi](https://pixi.sh) 0.84.2 or newer (`requires-pixi` in `pixi.toml`).
 - A network on the first run: pixi downloads the packages, and cargo downloads and compiles the Rust workspace from source.
 - On Linux, a C compiler and linker (on Debian/Ubuntu: `build-essential`): the Rust crates `ring` and `psm` compile C code. We do not add a compiler to the pixi environment.
+- [uv](https://docs.astral.sh/uv/), only for two optional scripts: `patrol/site-bc/prep.py` (rebuilds the Nanaimo site data) and `sim/record.sh` (its MAVLink ground-station check). They run in a throw-away uv environment; uv is not in the pixi environment, so the quick start does not need it. `sim/record.sh` stops with a message when it is missing.
 - No GPU for anything in the quick start. Platforms: `osx-arm64`, `linux-64`, `linux-aarch64` (see [Platforms](#platforms)); the quick start was run on a Mac laptop.
 
 The Gazebo/PX4 side needs more; see below.

@@ -41,6 +41,9 @@ SIMENV=". $SIM_DIR/scripts/simenv.sh"
 
 avail() { ssh "$BOX" "free -m | awk '/^Mem:/{print \$7}'"; }
 note() { echo "[record $(date +%H:%M:%S)] $*"; }
+# gcs_check.py runs in a throwaway env of uv (pymavlink is not in the repo's pixi env). Without uv the run used to fail a minute later
+# with "GCS link check did not pass", the real cause only in gcs.log: stop before anything is started instead.
+need_uv() { command -v uv > /dev/null || { note "STOP: uv is not installed on this machine (it runs sim/gcs_check.py; https://docs.astral.sh/uv/, see README Requirements)"; exit 2; }; }
 # what of ours runs on the box: "none" | "<world> <px4 instances>"
 sim_state() {
   ssh "$BOX" "$SIMENV; [ -n \"\$(sim_pgrep -f '^gz sim')\" ] || { echo none; exit; }
@@ -98,6 +101,7 @@ trap 'exit 130' INT TERM
 
 if [ "$MODE" = fresh ]; then
   [ -n "$GCS_IP" ] || { note "STOP: set GCS_IP to this machine's IP as the simulator machine reaches it (no default)"; exit 2; }
+  need_uv
   note "starting the sim in $WORLD (GCS link -> $GCS_IP:14550)"
   ssh "$BOX" "cd $SIM_DIR && GCS_IP=$GCS_IP scripts/up.sh gz_x500_mono_cam_down $WORLD" 2>&1 | tee "$RUN/up.log"
   grep -q "MAVLink GCS link" "$RUN/up.log" || { note "up.sh did not open the GCS link"; exit 6; }
@@ -109,6 +113,7 @@ if [ "$MODE" = reuse ] && d1_has_gcs; then
 else
   # the GCS: receives PX4's HEARTBEATs, then sends its own at 1 Hz for the whole flight (NAV_DLL_ACT = 2 -> RTL
   # if they stop for COM_DL_LOSS_T)
+  need_uv
   uv run --no-project --with pymavlink python -I "$SIM/gcs_check.py" --keep 1800 --out "$RUN/gcs.json" \
     > "$RUN/gcs.log" 2>&1 &
   GCS_PID=$!

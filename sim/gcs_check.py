@@ -12,7 +12,8 @@ Proves both directions of the link that box:scripts/up.sh opens with GCS_IP set
 With --keep S it keeps sending GCS heartbeats for S more seconds (so the GCS-loss failsafe does not trigger
 during a flight) and counts what it receives.
 
-Not in the repo's pixi env on purpose (pymavlink is only needed on the Mac); run with a throwaway env:
+Not in the repo's pixi env on purpose (pymavlink is only needed on the Mac); run it with uv (https://docs.astral.sh/uv/, which
+is not in the pixi env either; sim/record.sh stops early without it) in a throwaway env:
     uv run --no-project --with pymavlink python -I sim/gcs_check.py [--keep 400] [--out out/bay/gcs.json]
 Exit 0 if 1 + 3 + 4 hold, else 1.
 """
