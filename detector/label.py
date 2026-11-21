@@ -7,12 +7,14 @@ for that boat (scaled as in world.sdf). Each vertex is projected with the pinhol
 (Gazebo convention: camera +X = optical axis, +Y left, +Z up; fx = (W/2) / tan(hfov/2), principal point at
 the image centre); the box is the min/max of the projected vertices, clipped to the image.
 
-    python label.py <scenes_root> [--overlays out/overlays --n-overlays 20]
+    python label.py <scenes_root> [--overlays out/overlays --n-overlays 20] [--allow-missing]
 
 Box status per boat and frame:
     box     >= 50 % of the unclipped box inside the image and the clipped box >= 3 px x 6 px -> a target
     ignore  partly in the image but below that (a detection there is neither a hit nor a false alarm)
 Writes <scene>/labels.json and <scenes_root>/dataset.json (every frame: split, light, file, boxes, ignore).
+A scene of index.json that was not captured is listed, and the exit status is 1 after everything else is written: training on
+the rest would be a silently smaller dataset. --allow-missing accepts that (a deliberate partial run).
 """
 import argparse
 import json
@@ -122,16 +124,19 @@ def main():
     ap.add_argument("root")
     ap.add_argument("--overlays", default=None)
     ap.add_argument("--n-overlays", type=int, default=20)
+    ap.add_argument("--allow-missing", action="store_true", help="exit 0 although some scenes of index.json were not captured")
     a = ap.parse_args()
     with open(os.path.join(a.root, "index.json")) as f:
         index = json.load(f)
     dataset = []
     stats = {}
     labs = []
+    missing = []
     for s in index["scenes"]:
         sd = os.path.join(a.root, s["split"], str(s["seed"]))
         if not os.path.exists(os.path.join(sd, "capture.json")):
             print(f"skip {s['split']}/{s['seed']}: not captured", file=sys.stderr)
+            missing.append(f"{s['split']}/{s['seed']}")
             continue
         lab = label_scene(sd)
         labs.append((sd, lab))
@@ -163,6 +168,10 @@ def main():
             draw_overlay(os.path.join(sd, fr["file"]), fr, os.path.join(a.overlays, name),
                          f"{lab['split']}/{lab['seed']} {lab['light']} agl {fr['agl_m']:.0f} m  boxes {len(fr['boxes'])}  ignore {len(fr['ignore'])}")
         print(f"{len(picks)} overlays -> {a.overlays}")
+    if missing:
+        print(f"{len(missing)} of {len(index['scenes'])} scenes were not captured (first: {', '.join(missing[:5])}); the dataset above is smaller than index.json describes", file=sys.stderr)
+        if not a.allow_missing:
+            sys.exit(1)
 
 
 if __name__ == "__main__":

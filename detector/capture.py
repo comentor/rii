@@ -211,10 +211,15 @@ def capture_all(root, splits, workers=1, mem_max="2G"):
             cmd = ["systemd-run", "--user", "--scope", "-q", "-p", f"MemoryMax={mem_max}", "-p", "MemorySwapMax=0",
                    sys.executable, os.path.abspath(__file__), sd]
             for attempt in range(2):
-                r = subprocess.run(cmd, env=env, timeout=900)
-                if r.returncode == 0 and os.path.exists(os.path.join(sd, "capture.json")):
+                try:
+                    code = subprocess.run(cmd, env=env, timeout=900).returncode
+                except subprocess.TimeoutExpired:
+                    code = "timeout after 900 s"                    # run() killed the child; a second attempt, then the scene counts as failed
+                except OSError as e:
+                    code = f"not started ({e})"
+                if code == 0 and os.path.exists(os.path.join(sd, "capture.json")):
                     break
-                print(f"[w{w}] {s['split']}/{s['seed']}: child exit {r.returncode}, attempt {attempt + 1}", flush=True)
+                print(f"[w{w}] {s['split']}/{s['seed']}: child exit {code}, attempt {attempt + 1}", flush=True)
             else:
                 with lock:
                     st["failed"].append(f"{s['split']}/{s['seed']}")
