@@ -196,11 +196,15 @@ impl Fleet {
     }
 
     /// Writes a desired record for `d` to every hub that answers: generation = 1 + the highest any
-    /// hub shows. Fails when no hub took it, or when a hub holds a newer record than the one just
-    /// written (somebody else is writing: two rollouts at once). The second value: hubs that did not take it.
+    /// hub shows, or the drone itself reports (its report names the highest generation it has seen: hubs
+    /// that were replaced or wiped have forgotten the records, the drone has not, and it ignores any
+    /// generation that is not above what it handled). Fails when no hub took it, or when a hub holds a
+    /// newer record than the one just written (somebody else is writing: two rollouts at once). The
+    /// second value: hubs that did not take it.
     pub async fn write_desired(&self, mut d: Desired) -> Result<(Desired, Vec<String>)> {
         let (cur, _) = self.desired_of(&d.device).await;
-        d.generation = cur.map(|c| c.generation).unwrap_or(0) + 1;
+        let reported = self.report_of(&d.device).await.map(|r| r.seen_generation.max(r.generation)).unwrap_or(0);
+        d.generation = cur.map(|c| c.generation).unwrap_or(0).max(reported) + 1;
         d.set_at = now();
         let mut failed = Vec::new();
         let mut taken = 0;

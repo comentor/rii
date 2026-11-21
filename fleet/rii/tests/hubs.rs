@@ -519,3 +519,23 @@ async fn a_model_name_with_characters_of_a_query_string_arrives_as_it_is() {
     let s = w.fleet.post_q(&w.drones[1].dev, "/models/rollback", &[("to", id1.as_str())]).await.unwrap();
     assert_eq!(s.model.as_deref(), Some(id1.as_str()));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_desired_state_is_above_what_the_drone_has_handled_even_when_the_hubs_forgot_everything() {
+    let w = world().await;
+    let (bytes, id) = pack(&project(w.tmp.path(), "next", "0.30")).unwrap();
+    for h in &w.hubs {
+        w.fleet.send_release(&h.dev, &bytes, &id, false).await.unwrap();
+    }
+    let (first, _) = w.fleet.write_desired(rii_proto::Desired { device: "d1".into(), release: Some(id.clone()), note: "by hand".into(), ..Default::default() }).await.unwrap();
+    until("d1 to handle it", || async { w.fleet.report_of("d1").await.is_some_and(|r| r.generation == first.generation && r.state == "converged") }).await;
+    // The hubs are replaced: their records are gone, the drone remembers what it handled.
+    for h in &w.hubs {
+        let _ = std::fs::remove_dir_all(h.root.join("desired"));
+        let _ = std::fs::remove_dir_all(h.root.join("reports"));
+    }
+    until("d1 to report again", || async { w.fleet.report_of("d1").await.is_some() }).await;
+    let (back, _) = w.fleet.write_desired(rii_proto::Desired { device: "d1".into(), release: Some(w.good.clone()), note: "by hand".into(), ..Default::default() }).await.unwrap();
+    assert!(back.generation > first.generation, "generation {} would be ignored by a drone that handled {}", back.generation, first.generation);
+    until("d1 to act on it", || async { w.fleet.report_of("d1").await.is_some_and(|r| r.generation == back.generation && r.release.as_deref() == Some(w.good.as_str())) }).await;
+}
