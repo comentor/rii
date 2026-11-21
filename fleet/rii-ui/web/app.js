@@ -789,14 +789,19 @@
     for (const c of box.children) {
       const d = order.find((x) => x.name === c.dataset.dev);
       if (!d) continue;
-      c.innerHTML = d.kind === 'drone' ? droneCard(d) : hubCard(d);
+      // Only a card whose markup changed is rebuilt: a rebuild every 200 ms dropped clicks, tooltips and focus.
+      const html = d.kind === 'drone' ? droneCard(d) : hubCard(d);
+      if (c._html !== html) {
+        c._html = html;
+        c.innerHTML = html;
+        for (const i of c.querySelectorAll('[data-w]')) i.style.width = `${Number(i.dataset.w) * 100}%`;
+      }
       const f = S.fleet[d.name];
       c.classList.toggle('sel', S.sel === d.name);
       c.classList.toggle('open', S.sel === d.name);
       c.classList.toggle('off', !!f && f.presence === 'Offline');
       const pf = d.kind === 'drone' ? pullFacts(d.name) : null;
       c.classList.toggle('drift', !!pf && pf.drift);
-      for (const i of c.querySelectorAll('[data-w]')) i.style.width = `${Number(i.dataset.w) * 100}%`;
     }
   }
 
