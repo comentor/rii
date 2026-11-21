@@ -27,6 +27,25 @@ struct FleetFile {
     device: Vec<Device>,
 }
 
+/// The devices of a registry as the CLI uses them: a trailing `/` of an address is dropped (it would make
+/// every call go to `//state`, which is a 404), and a name that two devices share is refused (the second
+/// would silently take the first one's desired state and reports).
+fn clean_devices(mut devices: Vec<Device>) -> Result<Vec<Device>> {
+    for d in &mut devices {
+        d.url = d.url.trim().trim_end_matches('/').to_string();
+        if d.url.is_empty() {
+            bail!("device '{}' has no url", d.name);
+        }
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for d in &devices {
+        if !seen.insert(d.name.as_str()) {
+            bail!("device name '{}' is used twice: every device needs a name of its own", d.name);
+        }
+    }
+    Ok(devices)
+}
+
 pub struct Fleet {
     /// Where fleet.toml lives; rollouts/ and the last-seen file are kept beside it.
     pub dir: PathBuf,
@@ -49,10 +68,11 @@ impl Fleet {
     pub fn load(path: &Path) -> Result<Fleet> {
         let text = std::fs::read_to_string(path).with_context(|| format!("cannot read the fleet registry {}", path.display()))?;
         let f: FleetFile = toml::from_str(&text).with_context(|| format!("{} is not a valid fleet registry", path.display()))?;
+        let devices = clean_devices(f.device).with_context(|| format!("{}", path.display()))?;
         let var = f.token_env.unwrap_or_else(|| "RII_TOKEN".into());
         let token = std::env::var(&var).map_err(|_| anyhow!("the token is not set: export {var}=…"))?;
         let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")).to_path_buf();
-        let mut fleet = Fleet::new(dir, f.device, token);
+        let mut fleet = Fleet::new(dir, devices, token);
         fleet.presence_window = f.presence_window_seconds.unwrap_or(30);
         Ok(fleet)
     }
@@ -1433,5 +1453,18 @@ mod tests {
         }
         assert!(plan_waves(None, Some(&[0]), 4).is_err(), "a manifest with a zero is refused the same way");
         assert!(plan_waves(Some(&[]), None, 4).unwrap_err().to_string().contains("no waves"));
+    }
+
+    fn dev(name: &str, url: &str) -> Device {
+        Device { name: name.into(), url: url.into(), kind: Kind::Drone, index: 1 }
+    }
+
+    #[test]
+    fn a_registry_address_loses_its_trailing_slash_and_a_name_cannot_be_used_twice() {
+        let v = clean_devices(vec![dev("d1", "http://10.0.0.1:7000/"), dev("d2", " http://10.0.0.2:7000// "), dev("d3", "http://10.0.0.3:7000")]).unwrap();
+        assert_eq!(v.iter().map(|d| d.url.as_str()).collect::<Vec<_>>(), ["http://10.0.0.1:7000", "http://10.0.0.2:7000", "http://10.0.0.3:7000"]);
+        let e = clean_devices(vec![dev("d1", "http://a:1"), dev("d2", "http://b:1"), dev("d1", "http://c:1")]).unwrap_err().to_string();
+        assert!(e.contains("'d1' is used twice"), "{e}");
+        assert!(clean_devices(vec![dev("d1", "  /")]).unwrap_err().to_string().contains("has no url"));
     }
 }
