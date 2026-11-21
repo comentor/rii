@@ -9,7 +9,7 @@
   RSS       = per process at the end of the window.
   RAM       = MemAvailable / used of the whole WSL VM (includes other users and Docker) at start and end.
   VRAM/GPU  = nvidia-smi (the whole GPU: Windows desktop and other users included), max of samples every 5 s.
-Only processes that are OURS are counted: GZ_PARTITION=sim in /proc/<pid>/environ or cwd under ~/robolab-sim
+Only processes that are OURS are counted: GZ_PARTITION=sim in /proc/<pid>/environ or cwd under the simulation checkout
 (same rule as scripts/simenv.sh). Runs with the APT python3 (gz.transport13 / gz.msgs10 bindings).
 """
 import argparse
@@ -25,7 +25,9 @@ os.environ['GZ_IP'] = '127.0.0.1'
 from gz.msgs10.world_stats_pb2 import WorldStatistics  # noqa: E402
 from gz.transport13 import Node  # noqa: E402
 
-SIM_DIR = os.path.join(os.path.expanduser('~'), os.environ.get('ROBOLAB_SIM_DIR', 'robolab-sim'))
+# ROBOLAB_SIM_DIR if set (a name under $HOME, or an absolute path), else the checkout this file lives in (scripts/..)
+SIM_DIR = (os.path.join(os.path.expanduser('~'), os.environ['ROBOLAB_SIM_DIR']) if os.environ.get('ROBOLAB_SIM_DIR')
+           else os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 TCK = os.sysconf('SC_CLK_TCK')
 KINDS = [('gz', re.compile(r'^gz sim')), ('px4', re.compile(r'/bin/px4( -i (\d+))? ')),
          ('agent', re.compile(r'MicroXRCEAgent')), ('bridge', re.compile(r'parameter_bridge')),

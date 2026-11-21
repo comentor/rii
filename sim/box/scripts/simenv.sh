@@ -6,12 +6,17 @@
 #     ros_gz parameter_bridge, our python nodes) runs with GZ_PARTITION=sim: no topic or service crosses over, and
 #     px4-rc.gzsim's "look for an already running world" (`gz topic -l | grep -m 1 /world/.*/clock`) only sees ours;
 #  2. a process is OURS only if /proc/<pid>/environ carries GZ_PARTITION=sim (it was started by one of these scripts)
-#     or its working directory is under the simulation checkout (ROBOLAB_SIM_DIR, default ~/robolab-sim). down.sh, measure.sh and the "already running" checks look at
+#     or its working directory is under the simulation checkout (ROBOLAB_SIM_DIR, else the checkout these scripts live in). down.sh, measure.sh and the "already running" checks look at
 #     nothing else, so they can never kill or count anyone else's processes.
 # SIM_PARTITION is the only knob; an inherited GZ_PARTITION (e.g. detector from another shell) is overwritten on purpose.
-# The checkout directory on the machine: a name under $HOME, or an absolute path (ROBOLAB_SIM_DIR).
-_sd=${ROBOLAB_SIM_DIR:-robolab-sim}
-case "$_sd" in /*) SIM_DIR=$_sd ;; *) SIM_DIR=$HOME/$_sd ;; esac
+# The checkout directory on the machine: ROBOLAB_SIM_DIR (a name under $HOME, or an absolute path) if set, else the
+# checkout this file lives in (scripts/..), so a checkout outside ~/robolab-sim works without the variable reaching
+# every ssh command.
+if [ -n "${ROBOLAB_SIM_DIR:-}" ]; then
+  case "$ROBOLAB_SIM_DIR" in /*) SIM_DIR=$ROBOLAB_SIM_DIR ;; *) SIM_DIR=$HOME/$ROBOLAB_SIM_DIR ;; esac
+else
+  SIM_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+fi
 SIM_PARTITION=${SIM_PARTITION:-sim}
 export GZ_PARTITION=$SIM_PARTITION
 export GZ_IP=127.0.0.1

@@ -17,7 +17,6 @@
 # other on 127.0.0.1; the Mac connects to them over the tailnet (`swarm-box.sh ui`).
 # Optional, "with the simulator" path. Env: BOX (required: user@host, no default)  BOX_DIR (robolab-brain)  PIXI (~/.pixi/bin/pixi on the box)
 set -euo pipefail
-BOX=${BOX:?set BOX=user@host (or an ssh alias) of the Linux machine that runs the simulator (no default)}
 BOX_DIR=${BOX_DIR:-robolab-brain}
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
@@ -94,6 +93,8 @@ if [ "${1:-}" = "--on-box" ]; then
 fi
 
 # ── on the Mac ────────────────────────────────────────────────────────────────────────────────────
+# BOX is checked here, not at the top: the --on-box half runs on the box itself, over ssh, where BOX is not set
+BOX=${BOX:?set BOX=user@host (or an ssh alias) of the Linux machine that runs the simulator (no default)}
 DRONES=2,3,4 HUBS=1 SYNC=1
 cmd=${1:-}; [ $# -gt 0 ] && shift
 while [ $# -gt 0 ]; do

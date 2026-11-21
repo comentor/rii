@@ -26,7 +26,6 @@
 # Optional, "with the simulator" path (a Linux machine running Gazebo + PX4 over ssh).
 # Env: BOX (required: ssh host or alias)  F_DIR (robolab-fleet)  BOX_IP (skip asking the box for its tailnet address)
 set -euo pipefail
-BOX=${BOX:?set BOX=user@host (or an ssh alias) of the Linux machine that runs the simulator (no default)}   # an ssh alias or user@host (same as RII_BOX of rii-ui); there is no default
 F_DIR=${F_DIR:-robolab-fleet}
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
@@ -210,6 +209,8 @@ if [ "${1:-}" = "--on-box" ]; then
 fi
 
 # ── on the Mac ────────────────────────────────────────────────────────────────────────────────────
+# BOX is checked here, not at the top: the --on-box half runs on the box itself, over ssh, where BOX is not set
+BOX=${BOX:?set BOX=user@host (or an ssh alias) of the Linux machine that runs the simulator (no default)}
 cmd=${1:-}; [ $# -gt 0 ] && shift
 # FLEET_BOX_SSH_OPTS: extra ssh options; mission control (rii-ui) sets "-o BatchMode=yes -o ConnectTimeout=5" so that a box
 # that does not answer fails fast instead of asking for a password. Unset in a terminal: ssh behaves as usual.
