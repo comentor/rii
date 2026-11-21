@@ -242,7 +242,8 @@ twin test holds the deterministic bound. Not fixed: a bidder would need a term f
 
 `pixi run test` (all crates). Brain-specific:
 
-- unit (38 in the library, 3 in the binary: the silent-drone watcher, brain.toml, the drone and mesh numbers): wire (clock shift, order across restarts, drops), hub (pad numbering, charge timer,
+- unit (38 in the library, 3 in the binary: the silent-drone watcher, brain.toml, the drone and mesh numbers): wire
+  (clock shift, order across restarts, drops, the gate), hub (pad numbering, charge timer,
   overbooking, silent drone forgotten), mesh, vehicle (pad fill order, gusts across restarts, takeover state
   across a restart), detector, px4 geo (baylib reference numbers, bc.json against the site), px4 against a scripted PX4 (see below).
 - `twin_match` (3): the decisions above.
