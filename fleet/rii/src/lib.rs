@@ -514,13 +514,23 @@ pub fn preflight_scenes(pf: &Preflight, wind: [f64; 2], gust: f64, seeds: &[u32]
     Some(v)
 }
 
-/// The worst value of every bounded number: the highest under a `max`, the lowest under a `min`.
+/// The worst value of every bounded number: the highest under a `max`, the lowest under a `min`. A
+/// number bounded on both sides gives the value that is the closest to its bound (the one that broke
+/// it, when one did).
 fn worst_of<'a>(maps: impl Iterator<Item = &'a BTreeMap<String, Option<f64>>> + Clone, bounds: &BTreeMap<String, Bound>) -> BTreeMap<String, Option<f64>> {
     bounds
         .iter()
         .map(|(k, b)| {
-            let vals = maps.clone().filter_map(|m| m.get(k).copied().flatten());
-            let w = if b.max.is_some() { vals.fold(None, |a: Option<f64>, x| Some(a.map_or(x, |a| a.max(x)))) } else { vals.fold(None, |a: Option<f64>, x| Some(a.map_or(x, |a| a.min(x)))) };
+            let vals: Vec<f64> = maps.clone().filter_map(|m| m.get(k).copied().flatten()).collect();
+            let (hi, lo) = (vals.iter().copied().reduce(f64::max), vals.iter().copied().reduce(f64::min));
+            let w = match (b.min, b.max) {
+                (Some(min), Some(max)) => match (lo, hi) {
+                    (Some(lo), Some(hi)) => Some(if max - hi <= lo - min { hi } else { lo }),
+                    _ => None,
+                },
+                (None, Some(_)) => hi,
+                _ => lo,
+            };
             (k.clone(), w)
         })
         .collect()
@@ -1387,6 +1397,29 @@ pub async fn forward(local: u16, remote: String) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn nums(pairs: &[(&str, Option<f64>)]) -> BTreeMap<String, Option<f64>> {
+        pairs.iter().map(|(k, v)| (k.to_string(), *v)).collect()
+    }
+
+    #[test]
+    fn the_worst_value_of_a_number_bounded_on_both_sides_is_the_one_that_broke_a_bound() {
+        let both: BTreeMap<String, Bound> = [("x".to_string(), Bound { min: Some(0.18), max: Some(0.9) })].into();
+        let only_max: BTreeMap<String, Bound> = [("x".to_string(), Bound { min: None, max: Some(0.9) })].into();
+        let only_min: BTreeMap<String, Bound> = [("x".to_string(), Bound { min: Some(0.18), max: None })].into();
+        let drones = [nums(&[("x", Some(0.5))]), nums(&[("x", Some(0.1))]), nums(&[("x", None)]), nums(&[("x", Some(0.6))])];
+        // 0.1 is below the min: it is the number that makes the check red, and the one the record must show.
+        assert_eq!(worst_of(drones.iter(), &both)["x"], Some(0.1));
+        let high = [nums(&[("x", Some(0.5))]), nums(&[("x", Some(0.95))])];
+        assert_eq!(worst_of(high.iter(), &both)["x"], Some(0.95), "above the max");
+        assert_eq!(worst_of(drones.iter(), &only_max)["x"], Some(0.6), "under a max the highest is the worst");
+        assert_eq!(worst_of(drones.iter(), &only_min)["x"], Some(0.1), "under a min the lowest is");
+        // Nothing broken: the one nearest to its bound.
+        let fine = [nums(&[("x", Some(0.2))]), nums(&[("x", Some(0.5))])];
+        assert_eq!(worst_of(fine.iter(), &both)["x"], Some(0.2));
+        let none = [nums(&[("x", None)])];
+        assert_eq!(worst_of(none.iter(), &both)["x"], None, "no number, no worst");
+    }
 
     #[test]
     fn a_wave_of_zero_drones_is_refused_not_dropped() {
