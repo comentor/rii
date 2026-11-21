@@ -75,7 +75,7 @@ done
 for i in 1 2 3 4; do
   l="${LOGICS[$((i - 1))]:-${LOGICS[0]}}"
   "$BIN/brain" --role drone --id "$i" --logic "$l" --work "$SW/d$i" --fresh --wind "$WIND" --gust "$GUST" \
-    "${DETECT[@]}" "${COMMON[@]}" < /dev/null > "$SW/d$i.log" 2>&1 &
+    ${DETECT[@]+"${DETECT[@]}"} "${COMMON[@]}" < /dev/null > "$SW/d$i.log" 2>&1 &
   echo $! >> "$SW/pids"
 done
 echo "swarm up: 2 hubs + 4 drones (logic $LOGIC), x$SPEED, Zenoh peers on tcp/127.0.0.1:$((BASE + 1))-$((BASE + 2)),$((BASE + 11))-$((BASE + 14)); logs in out/swarm/"
