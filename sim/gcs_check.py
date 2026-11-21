@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""gcs_check.py - the Mac as a minimal MAVLink GCS for the PX4 SITL on the box (over the tailnet).
+"""gcs_check.py - the laptop as a minimal MAVLink GCS for the PX4 SITL on the box (over the tailnet).
 
-Proves both directions of the link that box:scripts/up.sh opens with GCS_IP set
-(PX4 -> <this Mac>:14550, replies go back to the box on the port PX4 sent from):
+Proves both directions of the link that sim/box/scripts/up.sh (box: ~/robolab-sim/scripts/up.sh) opens with GCS_IP set
+(PX4 -> <this laptop>:14550, replies go back to the box on the port PX4 sent from):
   1. receive: HEARTBEAT from system 1 / component 1 (the autopilot);
   2. the "before" state: for --quiet seconds we do NOT send a GCS heartbeat, and record what PX4 reports
      (SYS_STATUS pre-arm bit, STATUSTEXT) - with NAV_DLL_ACT != 0 it must not be ready for takeoff yet;
@@ -12,7 +12,7 @@ Proves both directions of the link that box:scripts/up.sh opens with GCS_IP set
 With --keep S it keeps sending GCS heartbeats for S more seconds (so the GCS-loss failsafe does not trigger
 during a flight) and counts what it receives.
 
-Not in the repo's pixi env on purpose (pymavlink is only needed on the Mac); run it with uv (https://docs.astral.sh/uv/, which
+Not in the repo's pixi env on purpose (pymavlink is only needed on the laptop); run it with uv (https://docs.astral.sh/uv/, which
 is not in the pixi env either; sim/record.sh stops early without it) in a throwaway env:
     uv run --no-project --with pymavlink python -I sim/gcs_check.py [--keep 400] [--out out/bay/gcs.json]
 Exit 0 if 1 + 3 + 4 hold, else 1.

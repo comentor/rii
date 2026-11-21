@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The rii fleet ON THE BOX: two hub agents and the agents of drones 2, 3, 4, whose payload is the real brain
-# (payloads/brain-px4*, fleet/brain, px4 backend) flying the real PX4 SITL instance. Run it on the Mac.
+# (payloads/brain-px4*, fleet/brain, px4 backend) flying the real PX4 SITL instance. Run it on the laptop.
 # docs/rii.md ("On the box"), docs/brain.md ("On the box").
 #
 #   fleet-box.sh stage            sync the repo to box:~/robolab-fleet/src, build brain + rii-agent THERE (linux-64),
@@ -16,7 +16,7 @@
 #   fleet-box.sh take 1            the person has drone 1 at once (the brain stops commanding; PX4 goes to Position mode)
 #   fleet-box.sh down [--now]     `home`, then stop the agents once every drone sits on its pad (a brain is never killed
 #                                 in the air); --now stops at once (a drone in the air then falls back on PX4's offboard-loss failsafe)
-#   fleet-box.sh env              write out/box-fleet/fleet.toml and print what the Mac CLI and the UI need
+#   fleet-box.sh env              write out/box-fleet/fleet.toml and print what the laptop CLI and the UI need
 #   fleet-box.sh ui [run]         build mission control of the box (rii-ui with zenoh) and print its command; `ui run` starts it
 #                                 (RII_TOKEN in this shell; page on http://127.0.0.1:${RII_UI_PORT:-7810}, the box's own buttons)
 #
@@ -214,7 +214,7 @@ if [ "${1:-}" = "--on-box" ]; then
   exit 0
 fi
 
-# ── on the Mac ────────────────────────────────────────────────────────────────────────────────────
+# ── on the laptop ────────────────────────────────────────────────────────────────────────────────────
 # BOX is checked here, not at the top: the --on-box half runs on the box itself, over ssh, where BOX is not set
 usage() { awk 'NR > 1 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "$0"; }   # the head comment, up to the first line that is not one
 case "${1:-}" in -h|--help|help) usage; exit 0 ;; esac
@@ -251,7 +251,7 @@ case "$cmd" in
       done
     done
     echo "stage: all $(ls -d "$HERE"/payloads/brain-px4*/ | grep -vc -- -common/) brain-px4* payloads are complete"
-    # the Mac side of rii: the CLI and the twin it checks releases with
+    # the laptop side of rii: the CLI and the twin it checks releases with
     if [ ! -x "$HERE/fleet/target/release/rii" ] || [ ! -x "$HERE/fleet/target/release/twin" ]; then
       (cd "$HERE" && pixi run --frozen cargo build --release --manifest-path fleet/Cargo.toml -p rii -p twin)
     fi ;;

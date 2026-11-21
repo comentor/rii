@@ -97,7 +97,7 @@ sim_yaw_check() {
     if (d < 0) d = -d; printf "px4_%s yaw: EKF %s deg, Gazebo %s deg (off %.1f deg)\n", i, e, t, d; exit !(d <= m) }'
 }
 
-# sim_gcs_link <instance>: an extra MAVLink link to the GCS on the Mac. PX4 instance N listens on UDP 14560+N and
+# sim_gcs_link <instance>: an extra MAVLink link to the GCS on the laptop. PX4 instance N listens on UDP 14560+N and
 # sends to $GCS_IP:14550 (QGroundControl's default port; one QGC sees every instance, each with its own sysid N+1).
 sim_gcs_link() {
   sim_px4 "$1" mavlink start -x -u $((14560 + $1)) -o 14550 -t "$GCS_IP" -r 400000 >/dev/null

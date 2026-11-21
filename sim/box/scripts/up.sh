@@ -2,7 +2,7 @@
 # up.sh - start uXRCE-DDS Agent + Gazebo Harmonic server (headless) + PX4 v1.17 SITL instance 0 (= drone 1).
 # Usage: ~/robolab-sim/scripts/up.sh [model=gz_x500] [world=default]
 #   world: ours if ~/robolab-sim/world/<world>.sdf exists ("bc"; built by sim/world/build_world.py on the
-#          Mac and pushed by sim/sync.sh), else PX4's Tools/simulation/gz/worlds/<world>.sdf.
+#          laptop and pushed by sim/sync.sh), else PX4's Tools/simulation/gz/worlds/<world>.sdf.
 #          "bc" = Nanaimo, BC (real lat/lon): scripts/up.sh gz_x500_mono_cam_down bc   (run on the box 2026-11-19)
 # Needs on the box (README, "Prerequisites on the box"): PX4 v1.17 built for SITL in $PX4_DIR (default ~/PX4-Autopilot), the
 #        Micro-XRCE-DDS agent at ~/opt/xrce-agent/bin/MicroXRCEAgent, Gazebo Harmonic, bc, ss, systemd-run --user.

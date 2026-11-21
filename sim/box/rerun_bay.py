@@ -7,7 +7,7 @@ position and track (3D and on the map), battery, height above the sea, height ab
 down camera frames (JPEG). Streams over gRPC on 0.0.0.0:<port> (default 9876) and at the same time writes a copy
 to an .rrd on the box.
 
-On the Mac:  pixi run rerun --connect rerun+http://box:9876/proxy        (viewer)
+On the laptop:  pixi run rerun --connect rerun+http://box:9876/proxy        (viewer)
              pixi run rerun --save out/bay-flight.rrd rerun+http://box:9876/proxy    (record, see sim/record.sh)
 
 Run on the box:  pixi run python rerun_bay.py [--port 9876] [--save logs/bay-flight-box.rrd]

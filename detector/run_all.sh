@@ -1,5 +1,5 @@
 #!/bin/bash
-# run_all.sh - one command, from the Mac: retrain the boat detector for a world and fetch the results.
+# run_all.sh - one command, from the laptop: retrain the boat detector for a world and fetch the results.
 #
 #   WORLD=bc detector/run_all.sh                  the whole recipe (about 35 minutes on the box by the measured steps, docs/detector.md)
 #   WORLD=bc FROM=train detector/run_all.sh       reuse the captured scenes, retrain and re-measure

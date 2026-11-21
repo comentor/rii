@@ -388,7 +388,7 @@ nothing, so an unknown device still passes it.
 
 ## On the box: the fleet of real brains
 
-`scripts/fleet-box.sh` (run on the Mac) puts the pull path on the box: two hub agents and the agents of drones
+`scripts/fleet-box.sh` (run on the laptop) puts the pull path on the box: two hub agents and the agents of drones
 2, 3, 4 (`d2`, `d3`, `d4`), all listening on the box's tailnet address (hubs 7701 beach, 7702 hill; drones
 7712-7714), state under `box:~/robolab-fleet/state/<name>`. The payload of a drone is the **real brain**
 (`fleet/brain`, `--backend px4`) flying PX4 instance N-1 (UDP 14540+N-1, sysid N); nothing in the payload is a
@@ -398,7 +398,7 @@ started here (`sim/box/scripts/up.sh` owns them).
 ```
 fleet-box.sh stage                  # rsync to the box, build brain + rii-agent THERE (linux-64), fetch the brain binary (needed once per checkout)
 RII_TOKEN=... fleet-box.sh up       # token goes over ssh stdin, never into a file; the drones stand down until `resume` (--fly: no hold)
-export RII_FLEET=out/box-fleet/fleet.toml RII_TOKEN=...      # then, on the Mac:
+export RII_FLEET=out/box-fleet/fleet.toml RII_TOKEN=...      # then, on the laptop:
 pixi run rii status
 pixi run rii run payloads/brain-px4 --node d2 --node d3 --node d4   # the first release (the pull path needs one to start from)
 pixi run rii rollout payloads/brain-px4-high --skip-preflight --wind=0,0 --gust 0
@@ -530,7 +530,7 @@ in 5 s and reported a sortie with no way-home number, so the gate said `return_c
 A wave costs: wait for the canary to land (0-3 min, depending on when you start) + 30 s charge + its proving sortie
 (3 min). Start the rollout right after a canary has landed to get the short case.
 
-**Runbook from a fresh checkout (Mac; PX4 and Gazebo already stand on the box).** The brain binary and the world file a
+**Runbook from a fresh checkout (laptop; PX4 and Gazebo already stand on the box).** The brain binary and the world file a
 `brain-px4*` release carries (`app/bin/brain`, `app/bc.json`; all eight payloads share them through `app ->
 ../brain-px4-common`) are **not in git**: they are built on the box and fetched back by one command. Without it `rii run`
 stops with `listed in files.include but missing: app/bin`.
@@ -539,7 +539,7 @@ stops with `listed in files.include but missing: app/bin`.
 scripts/fleet-box.sh stage          # ONCE per checkout, and again after any change under fleet/ (~1 min):
                                     # rsync to the box, build brain + rii-agent there (linux-64), fetch the brain into
                                     # payloads/brain-px4-common/bin, check all brain-px4* payloads are complete, and build
-                                    # the Mac's rii + twin if they are missing
+                                    # the laptop's rii + twin if they are missing
 export RII_TOKEN=...                # the fleet token, in this shell only, never in a file
 scripts/fleet-box.sh up             # hubs + agents + brains; the drones STAND DOWN on their pads (up --fly: they fly at once)
 export RII_FLEET=<the "fleet file:" path that up printed> RII_SITE=$PWD/patrol/site-bc RII_TWIN=$PWD/fleet/target/release/twin

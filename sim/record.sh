@@ -1,5 +1,5 @@
 #!/bin/bash
-# record.sh - OPTIONAL, "with the simulator" path: one recorded flight in our world, driven from the Mac:
+# record.sh - OPTIONAL, "with the simulator" path: one recorded flight in our world, driven from the laptop:
 #   memory gate on the box -> sim/sync.sh -> the sim (see the two modes) -> a GCS for PX4 (HEARTBEAT both ways; PX4
 #   must pass pre-arm with it) -> bay_run.sh (camera bridge + rerun_bay.py + measure.sh + bay_flight.py) ->
 #   `rerun --save` pulls the Rerun stream from the box (out/<world>-flight.rrd, replaced only by a run that ends
@@ -8,13 +8,13 @@
 # Usage (from anywhere):  sim/record.sh [bc]        (default bc)
 #   bc: beach hub -> hill hub -> back to the beach hub (two legs).
 # Two modes, chosen by what runs on the box:
-#   fresh  - no sim of ours is running: up.sh <world> with the down camera and a MAVLink link to this Mac,
+#   fresh  - no sim of ours is running: up.sh <world> with the down camera and a MAVLink link to this laptop,
 #            sim/gcs_check.py as the GCS, down.sh at the end (always, also on Ctrl-C/errors). As before.
 #   reuse  - our sim is already up in that world (e.g. drone 1 left up for flying by hand from QGroundControl):
 #            it is used as it is and LEFT RUNNING. Drone 1 is only taken if it is disarmed AND landed (PX4
 #            vehicle_status + vehicle_land_detected); otherwise nothing is started and the exit code is 10 (busy -
-#            try again later). GCS: if PX4 already has a GCS heartbeat (QGC on this Mac), that one is used; else
-#            gcs_check.py (needs UDP 14550 on this Mac to be free).
+#            try again later). GCS: if PX4 already has a GCS heartbeat (QGC on this laptop), that one is used; else
+#            gcs_check.py (needs UDP 14550 on this laptop to be free).
 # Env: BOX (required: user@host)  GCS_IP (required in fresh mode: this machine's IP as the simulator machine reaches it)
 #      ROBOLAB_SIM_DIR (remote checkout, default robolab-sim)  RERUN_WAIT (s before take-off, 8)
 #      MIN_AVAIL_MB (4096: below that MemAvailable on the box, nothing is started)
@@ -133,7 +133,7 @@ if grep -q "streaming on" "$RUN/bay_run.log"; then
   REC_PID=$!
   note "recording rerun+http://$BOX_HOST:9876/proxy -> $NEW"
 else
-  note "rerun_bay.py did not come up (see $RUN/bay_run.log); flying without the Mac recording"
+  note "rerun_bay.py did not come up (see $RUN/bay_run.log); flying without the laptop recording"
 fi
 wait "$BAY_PID"; rc=$?
 BAY_PID=

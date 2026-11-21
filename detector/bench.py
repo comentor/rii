@@ -11,7 +11,7 @@ here; cached in runs/trt-cache/<first 16 hex of the model's sha256>: onnxruntime
 not cover the weights, so a retrained model must never find the old engine), then
 20 warm-up runs and 200 timed single-frame runs (p50 / p95 / mean ms), and the largest |difference| of the
 scores against CPU fp32 on the same frame. A provider that fails is recorded with its error, not hidden.
-Runs on the Mac too (CPU only): pass --models with .onnx paths.
+Runs on a laptop too (CPU only): pass --models with .onnx paths.
 """
 import argparse
 import hashlib

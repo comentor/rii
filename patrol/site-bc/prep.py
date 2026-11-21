@@ -23,7 +23,7 @@ Outputs, out/bc-work/ (arrays: row 0 = SOUTH, col 0 = WEST; pixel (i, j) covers 
     rgb_src.npy     uint8 (2 SIZE) x (2 SIZE): 1 = city ortho, 2 = Sentinel-2 (colour-matched), 0 = none
 Raw downloads are cached in out/bc-raw/ (re-runs read the cache).
 
-Run on the Mac (network; uv (https://docs.astral.sh/uv/) makes a throw-away env, NOT the repo's pixi; uv is not in the pixi env,
+Run on the laptop (network; uv (https://docs.astral.sh/uv/) makes a throw-away env, NOT the repo's pixi; uv is not in the pixi env,
 so install it first):
     uv run --no-project --with rasterio --with pyproj --with scipy --with pygeomag python -I patrol/site-bc/prep.py
 """

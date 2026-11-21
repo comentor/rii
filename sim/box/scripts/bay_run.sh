@@ -11,7 +11,7 @@
 #                                           WORLD (default bc = Nanaimo), passed to the python nodes as
 #                                           ROBOLAB_WORLD (baylib)
 # On a sim that is already up (drone 1 also flown by hand from QGroundControl) it changes nothing but the flight:
-# bay_flight.py refuses a drone that is armed or in the air. sim/record.sh <world> drives this from the Mac.
+# bay_flight.py refuses a drone that is armed or in the air. sim/record.sh <world> drives this from the laptop.
 # Exit: bay_flight.py's exit code; 4 if rerun_bay.py does not come up within 60 s.
 set -u
 . "$(dirname "$0")/simenv.sh"      # GZ_PARTITION=sim, GZ_IP: the camera bridge, gz CLI and the python nodes see only our world
