@@ -591,21 +591,30 @@ impl App {
             anyhow::bail!("pixi install --locked refused:\n{}", tail(&out.stderr, 12));
         }
         let secs = t0.elapsed().as_secs_f64();
-        let hook = self.pixi().args(["shell-hook", "--json", "--locked"]).args(&sel).output().await?;
-        if !hook.status.success() {
-            anyhow::bail!("pixi shell-hook failed:\n{}", tail(&hook.stderr, 12));
+        // From here on a failure leaves an installed environment that no record describes, and that is
+        // not in any history either (so nothing would ever prune it): it is deleted right away.
+        let made: anyhow::Result<Env> = async {
+            let hook = self.pixi().args(["shell-hook", "--json", "--locked"]).args(&sel).output().await?;
+            if !hook.status.success() {
+                anyhow::bail!("pixi shell-hook failed:\n{}", tail(&hook.stderr, 12));
+            }
+            #[derive(Deserialize)]
+            struct Hook {
+                environment_variables: BTreeMap<String, String>,
+            }
+            let vars = serde_json::from_slice::<Hook>(&hook.stdout).context("pixi shell-hook --json gave no environment_variables")?.environment_variables;
+            let prefix = vars.get("CONDA_PREFIX").cloned().context("the activation has no CONDA_PREFIX")?;
+            let rec = EnvRecord { lock_sha256: sha256_hex(&lock), environment, prefix: prefix.clone(), vars: vars.clone(), install_seconds: secs, at: now() };
+            write_atomic(&dir.join(ENV_RECORD), serde_json::to_string_pretty(&rec)?.as_bytes())?;
+            self.say(format!("[agent] release {id}: environment installed in {secs:.1} s → {prefix}")).await;
+            self.event("info", "env.installed", format!("release {id}: environment installed in {secs:.1} s"), serde_json::json!({"release": id, "prefix": prefix, "seconds": secs}));
+            Ok(Env { note: format!("locked: installed in {secs:.1} s"), prefix: Some(prefix), vars: Some(vars) })
         }
-        #[derive(Deserialize)]
-        struct Hook {
-            environment_variables: BTreeMap<String, String>,
+        .await;
+        if made.is_err() {
+            self.drop_env(id).await;
         }
-        let vars = serde_json::from_slice::<Hook>(&hook.stdout).context("pixi shell-hook --json gave no environment_variables")?.environment_variables;
-        let prefix = vars.get("CONDA_PREFIX").cloned().context("the activation has no CONDA_PREFIX")?;
-        let rec = EnvRecord { lock_sha256: sha256_hex(&lock), environment, prefix: prefix.clone(), vars: vars.clone(), install_seconds: secs, at: now() };
-        write_atomic(&dir.join(ENV_RECORD), serde_json::to_string_pretty(&rec)?.as_bytes())?;
-        self.say(format!("[agent] release {id}: environment installed in {secs:.1} s → {prefix}")).await;
-        self.event("info", "env.installed", format!("release {id}: environment installed in {secs:.1} s"), serde_json::json!({"release": id, "prefix": prefix, "seconds": secs}));
-        Ok(Env { note: format!("locked: installed in {secs:.1} s"), prefix: Some(prefix), vars: Some(vars) })
+        made
     }
 
     /// For a rollback and a reboot: the recorded environment, or (when the record is gone) a new
@@ -784,6 +793,17 @@ impl App {
         Ok(())
     }
 
+    /// Deletes the pixi environment of a release that is not going to run (its files stay). Said out loud.
+    async fn drop_env(&self, id: &str) {
+        let dir = self.cfg.root.join("releases").join(id);
+        if dir.join(".pixi").exists() {
+            let _ = std::fs::remove_dir_all(dir.join(".pixi"));
+            let _ = std::fs::remove_file(dir.join(ENV_RECORD));
+            self.say(format!("[agent] the environment of {id} is removed (its files stay)")).await;
+            self.event("info", "env.removed", format!("the environment of {id} is removed (its files stay)"), serde_json::json!({"release": id}));
+        }
+    }
+
     /// Copies one of the payload's output pipes to the log, line by line. A line that is not UTF-8
     /// is logged with the bad bytes replaced; the pipe is read until the payload closes it, whatever
     /// it holds, because a reader that stops makes the payload's next write fail with EPIPE.
@@ -915,7 +935,15 @@ async fn install_release(app: &App, bytes: &[u8], id: String, start: bool, on_pa
         if new.last() != Some(&id) {
             new.push(id.clone());
         }
-        app.activate(&mut inner, &id, &env, &old, &new).await.map_err(oops)?;
+        if let Err(e) = app.activate(&mut inner, &id, &env, &old, &new).await {
+            // The release did not start: its packages would only sit on the disk (the files stay, as
+            // after a rollback). Not when history.json still names it (the old one could not be
+            // written back): it is what the device will try to start next.
+            if app.history("history.json").ok().and_then(|h| h.last().cloned()).as_deref() != Some(id.as_str()) {
+                app.drop_env(&id).await;
+            }
+            return Err(oops(e));
+        }
         drop(inner);
         app.prune();
         app.event(
@@ -1075,6 +1103,11 @@ async fn do_rollback(app: &App, to: Option<String>, on_pad_only: bool) -> Result
         let _ = std::fs::remove_file(app.cfg.root.join("releases").join(&bad).join(ENV_RECORD));
         app.say(format!("[agent] rollback: the environment of {bad} is removed")).await;
         app.event("info", "rollback.env_removed", format!("the environment of {bad} is removed (its files stay)"), serde_json::json!({"release": bad}));
+    }
+    // So do the ones a `--to` skipped over: they left the history, nothing would ever prune them.
+    let skipped: Vec<&String> = old.iter().filter(|x| !new_h.contains(x) && **x != bad).collect();
+    for id in skipped {
+        app.drop_env(id).await;
     }
     Ok(())
 }
@@ -1583,6 +1616,22 @@ esac
         let mut inner = app.inner.lock().await;
         app.stop(&mut inner).await;
         drop(inner);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn an_environment_whose_activation_failed_is_deleted_at_once() {
+        let (d, app) = test_app("hookfail", Kind::Drone, vec![]);
+        fake_pixi(&d);
+        std::fs::write(d.join("go"), "").unwrap();
+        std::fs::write(d.join("hook-fails"), "").unwrap();
+        let (bytes, id) = sleeper(&d, "c", true);
+        let dir = d.join("releases").join(&id);
+        unpack(&bytes, &dir).unwrap();
+        let err = app.prepare(&id).await.expect_err("shell-hook fails");
+        assert!(err.to_string().contains("shell-hook failed"), "{err}");
+        assert!(!dir.join(".pixi").exists(), "the installed environment is not left behind");
+        assert!(!dir.join(ENV_RECORD).exists());
         let _ = std::fs::remove_dir_all(&d);
     }
 
