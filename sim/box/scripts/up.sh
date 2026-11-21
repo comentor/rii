@@ -4,6 +4,8 @@
 #   world: ours if ~/robolab-sim/world/<world>.sdf exists ("bc"; built by sim/world/build_world.py on the
 #          Mac and pushed by sim/sync.sh), else PX4's Tools/simulation/gz/worlds/<world>.sdf.
 #          "bc" = Nanaimo, BC (real lat/lon): scripts/up.sh gz_x500_mono_cam_down bc   (run on the box 2026-11-19)
+# Needs on the box (README, "Prerequisites on the box"): PX4 v1.17 built for SITL in $PX4_DIR (default ~/PX4-Autopilot), the
+#        Micro-XRCE-DDS agent at ~/opt/xrce-agent/bin/MicroXRCEAgent, Gazebo Harmonic, bc, ss, systemd-run --user.
 # Env:   SIM_MEM_MAX (default 8G) hard RAM cap for gz sim; GZ_SERVER_CONFIG (default: ours, without
 #        PX4's GstCameraSystem); GALLIUM_DRIVER (default d3d12 on WSL2, i.e. where /dev/dxg exists; not set elsewhere).
 #        PX4_GZ_MODEL_POSE "x,y,z,roll,pitch,yaw" spawn pose; default for our worlds: "spawn" in world/<world>.json.
