@@ -23,21 +23,21 @@ Status words used below: **built** (exists and is tested), **planned** (named he
 - Auth: every route needs `Authorization: Bearer <token>`; anything else is `401` with a text body.
   The token comes from `--token` or `RII_TOKEN` (at least 8 characters) and is never passed to a payload; it is compared without an early exit.
 - Errors: a non-2xx status with a plain-text reason (`400` bad request or archive, `404` nothing
-  there yet, `409` the agent's own state is broken (see `error` in `DeviceState`) and it refuses to change anything, `422` the release's environment was refused, `500` the agent failed; a failed start answers `500` and says whether the previous release was started again).
+  there yet, `409` the agent's own state is broken (see `error` in `DeviceState`) and it refuses to change anything, or, on the pull path (`/install`), the drone is not on the pad (`not on the pad any more`: it took off while the environment was being made; it is checked again right before the old payload is stopped, the made environment is kept and the next try is cheap), `422` the release's environment was refused, `500` the agent failed; a failed start answers `500` and says whether the previous release was started again).
 - Shapes: `fleet/rii-proto/src/lib.rs` (`DeviceState`, `Health`, `Scenario`, `FleetEvent`) and
   `fleet/rii-proto/src/system.rs` (`SystemReport`).
 
 | Method · path | Query / body | Answer | What it does |
 |---|---|---|---|
-| `GET /state` | — | `DeviceState` | name, kind, agent version, `release`, `previous_release`, `releases` (on disk), `model`, `previous_model`, `running`, `docked` (a payload that crashed or never came up is NOT docked), `error` (set when `history.json` is corrupt or missing: the release fields are then unknown, not empty), `env` (how the environment was made), `env_prefix`, `libs` (versions the payload reported), `uptime_s` |
-| `POST /runs` | `?hash=<id>&start=true\|false`, body: the release tar | `DeviceState` | unpacks the release (id = first 16 hex of the archive's SHA-256; `hash` must match), prepares its environment (`pixi install --locked` when it has a `pixi.lock`) **while the old payload still runs**, then switches. `start=false` only stores it: a hub keeps the archive in `cache/releases/<id>` for the drones to fetch. A refused install is `422` and leaves the device as it was. |
-| `POST /install` | `?release=<id>` or `?model=<id>` | `DeviceState` | the small command of the hub path: the agent fetches the artifact itself from the hubs it was started with (`--hub name=url`, home hub first), refuses bytes whose hash is not the id, then installs it exactly like `POST /runs` / `POST /models`. Only while docked (`409` otherwise), `409` when no hub is configured, `502` when no hub could serve it. `last_fetch` in the answer says which hub, how many bytes, how long, and which hubs were skipped and why. Events: `release.fetch`, `release.fetch_failed` |
+| `GET /state` | — | `DeviceState` | name, kind, agent version, `release`, `previous_release`, `releases` (on disk), `model`, `previous_model`, `running`, `docked` (`work/docked` says `1`; a payload that crashed or never came up is NOT docked, and neither is a `docked` file that is empty, half written or says anything but `1`; no file at all, with a payload running, means a payload without a pad, which counts as docked), `error` (set when `history.json` is corrupt or missing: the release fields are then unknown, not empty), `env` (how the environment was made), `env_prefix`, `libs` (versions the payload reported), `uptime_s` |
+| `POST /runs` | `?hash=<id>&start=true\|false`, body: the release tar | `DeviceState` | unpacks the release (id = first 16 hex of the archive's SHA-256; `hash` must match), prepares its environment (`pixi install --locked` when it has a `pixi.lock`) **while the old payload still runs**, then switches. `start=false` only stores it: a hub keeps the archive in `cache/releases/<id>` for the drones to fetch. A refused install is `422` and leaves the device as it was. This is the operator's own command: it is not held to the pad (only the pull path is). The body is read into memory (up to 512 MiB). |
+| `POST /install` | `?release=<id>` or `?model=<id>` | `DeviceState` | the small command of the hub path: the agent fetches the artifact itself from the hubs it was started with (`--hub name=url`, home hub first), refuses bytes whose hash is not the id, then installs it exactly like `POST /runs` / `POST /models`. Only while docked (`409` otherwise; checked once more right before the old payload is stopped, and only the pull path is held to the pad, `POST /runs` and `POST /rollback` are the operator's), `409` when no hub is configured, `502` when no hub could serve it. `last_fetch` in the answer says which hub, how many bytes, how long, and which hubs were skipped and why. Events: `release.fetch`, `release.fetch_failed` (once per artifact, hub and reason until a fetch works, not once per tick) |
 | `GET /cache/releases/<id>`, `GET /cache/models/<id>` | — | the stored bytes | a hub serves what it was uploaded, byte for byte (`404` on a drone or an unknown id); the drone does the hash check |
-| `PUT /desired/<device>` · `GET /desired/<device>` · `GET /desired` | body `Desired` | the winning `Desired` | hubs (and any agent): the desired state of a drone. The record is kept only if it wins (generation, then `set_at`, then JSON text); the winner is returned, so a caller learns it lost. Emits `release.desired`. `404` for a device with none |
-| `PUT /reports/<device>` · `GET /reports/<device>` · `GET /reports` | body `Report` | `Report` | what a drone says it runs and why: `generation`, `seen_generation`, `release`, `model`, `state` (`idle · held · pending · fetch-failed · settling · converged · refused · self-rollback`), `reason`, `docked`, `running`, `health`, `fetched` (hub, bytes, ms), `at` (last seen) |
+| `PUT /desired/<device>` · `GET /desired/<device>` · `GET /desired` | body `Desired` | the winning `Desired` | hubs only (a drone answers `404 only a hub keeps desired states and reports`): the desired state of a drone. The record is kept only if it wins (generation, then `set_at`, then JSON text); the winner is returned, so a caller learns it lost. Emits `release.desired`. `404` for a device with none |
+| `PUT /reports/<device>` · `GET /reports/<device>` · `GET /reports` | body `Report` | `Report` | what a drone says it runs and why: `generation`, `seen_generation`, `release`, `model`, `state` (`idle · held · pending · fetch-failed · settling · converged · refused · broken · self-rollback`; `broken`: the agent's own state files cannot be read), `reason`, `docked`, `running`, `health`, `fetched` (hub, bytes, ms), `at` (last seen, **by the drone's own clock**: the CLI judges a report fresh by it, so a drone whose clock is off by more than the presence window is never fresh; see "Known limits" in `docs/rii.md`) |
 | `POST /stop` | — | `DeviceState` | SIGTERM to the payload's process group, SIGKILL after `stop-timeout-seconds` |
-| `POST /rollback` | `?to=<release id>` (optional) | `DeviceState` | go to release `to`, in its own recorded environment. Already there: nothing happens (`200`), so the call is safe to repeat; an id that was never current is `409`. Without `to`: one step back from the current release (relative, not repeatable). The rollout uses `to` |
-| `POST /models` | `?name=<file name>&start=true\|false`, body: the model file | `DeviceState` | stores the model, restarts the payload with `RII_MODEL` pointing at it. `start=false` (a hub): only keeps the file in `cache/models/` |
+| `POST /rollback` | `?to=<release id>` (optional) | `DeviceState` | go to release `to`, in its own recorded environment. Already there: nothing happens (`200`), so the call is safe to repeat; an id that was never current is `409`. Without `to`: one step back from the current release (relative, not repeatable). The rollout uses `to`. A release skipped over by `to` loses its environment too (`env.removed`). It is the operator's command and is not held to the pad |
+| `POST /models` | `?name=<file name>&start=true\|false`, body: the model file | `DeviceState` | stores the model as `models/<id>` (id = first 16 hex of the SHA-256 + `-` + the name), makes it the last entry of `model-history.json` and does **not** restart the payload: the payload reads the current model itself (§4). `start=false` (a hub): only keeps the file in `cache/models/`. Changes of the model history are serialized with the code release's switches |
 | `POST /models/rollback` | `?to=<model id>` (optional) | `DeviceState` | the same for models |
 | `GET /health` | — | `Health` | the payload's latest `health.json`; `404` until it wrote one |
 | `POST /dock` | `?docked=true\|false` | `DeviceState` | writes `work/docked` (an operator's override; the payload normally writes it) |
@@ -75,13 +75,13 @@ compares packages by name, as "version build", and lists only the names that cha
 ## 2. `rii` CLI (`fleet/rii`)
 
 `pixi run rii <command>`; the registry is `fleet.toml` (or `--fleet` / `RII_FLEET`), the token is in the
-variable the registry names (`token_env = "RII_TOKEN"`).
+variable the registry names (`token_env = "RII_TOKEN"`). A trailing `/` of a device's `url` is dropped, and two devices with one name are refused when the registry is read.
 
 | Command | What it does |
 |---|---|
 | `status [--direct]` | with hubs: read through the hubs only, per drone desired vs actual release, generation, state, reason, pad, last seen, where it fetched from, presence from the report's age (Online <= window/3, Stale <= window, else Offline). `--direct` (or no hubs): ask every device, with the libraries the payload reported |
-| `run <project> --node X…\|all` | pack, send and start; no waves, no checks |
-| `rollout <project> [--waves 1,3] [--model FILE] [--wind=E,N] [--gust G] [--light day\|evening] [--skip-preflight] [--direct] [--twin BIN] [--site DIR]` | the wave rollout: pre-flight in the twin, the artifact uploaded once to each hub, canary, health gate, the rest, or a rollback of every updated drone; the record goes to `rollouts/<N>.json` |
+| `run <project> --node X…\|all` | pack, send and start; no waves, no checks. `all` is every **drone**: a hub is given a payload only when it is named |
+| `rollout <project> [--waves 1,3] [--model FILE] [--wind=E,N] [--gust G] [--light day\|evening] [--skip-preflight] [--direct] [--twin BIN] [--site DIR]` | the wave rollout (`--waves` sizes are at least 1, a 0 is refused; the drones they do not cover form a last wave): pre-flight in the twin, the artifact uploaded once to each hub, canary, health gate, the rest, or a rollback of every updated drone; the record goes to `rollouts/<N>.json` |
 | `rollouts [N]` | the history; with a number, every step of one |
 | `preflight <project> [--seeds 1-20] [--drones 4]` | the pre-flight alone, seed by seed, no fleet |
 | `health --node X [<project>]` | the latest health report against the project's bounds |
@@ -112,7 +112,7 @@ A project without the table is an error, and so are unknown keys.
 | `environment` | string, optional | the pixi environment to install and run (default `default`) |
 | `entrypoint` | array of strings, required | the payload's command, run in the release folder |
 | `stop-timeout-seconds` | integer, optional | SIGTERM → SIGKILL grace |
-| `files.include` | array of paths | files and folders that go into the release tar besides `pixi.toml` and `pixi.lock` (no globs). Every file's real path (after symlinks) must be inside the project or inside a `files.shared` folder |
+| `files.include` | array of paths | files and folders that go into the release tar besides `pixi.toml` and `pixi.lock` (no globs; may be left out, then it is empty: a `[tool.rii.files]` table with only `shared` is valid). Every file's real path (after symlinks) must be inside the project or inside a `files.shared` folder |
 | `files.shared` | array of relative paths | folders outside the project that a symlink may point into, each inside the project's parent (the payloads root); `payloads/perception-*` use `shared = ["../perception"]` for `app -> ../perception`. Any other symlink that leaves the project makes `pack` fail |
 | `ports.<name>` | `{ port, protocol? }` | ports the payload serves (`rii forward`, the system report) |
 | `waves` | array of integers, optional | wave sizes, e.g. `[1, 3]`: the canary, then the rest |
@@ -133,17 +133,32 @@ policy or in the project, never in both (`rii` refuses the project). Only the op
 
 ## 4. The payload contract (files and variables)
 
-The agent starts the entrypoint in the release folder with these variables (and, in a pixi
-environment, its activation; only `HOME USER LOGNAME LANG TMPDIR TZ TERM RII_TWIN RII_SITE` pass through):
+The agent starts the entrypoint in the release folder with these variables:
 
-`RII_NAME`, `RII_KIND`, `RII_INDEX`, `RII_RELEASE`, `RII_MODEL` (path, empty without a model), `RII_ROOT`, `RII_WORK`.
+`RII_NAME`, `RII_KIND`, `RII_INDEX`, `RII_RELEASE`, `RII_MODEL` (the current model's **id**, `<16 hex>-<file name>`; empty without a model; it is the value at the start of the payload, not a path), `RII_ROOT`, `RII_WORK`.
+
+**Which environment the payload gets depends on the release.**
+
+| The release has | The payload's environment |
+|---|---|
+| a `pixi.lock` | only the release's own pixi environment (its activation: `PATH`, `CONDA_PREFIX`, `PIXI_*`) + `HOME USER LOGNAME LANG TMPDIR TZ TERM RII_TWIN RII_SITE` and `LC_*` from the agent + the `RII_*` above. Nothing else of the agent's environment passes. |
+| no `pixi.lock` | there is no environment of its own, so the payload runs in the **agent's** environment: every variable the agent has (including `RII_FACTS`, `RII_PIXI`, `RII_RECONCILE_MS` and anything the operator exported), with the agent's own folder put first on `PATH`, + the `RII_*` above. **`RII_TOKEN` is removed in both cases**: no payload ever gets the token. |
+
+A payload that must not depend on the agent's shell ships a `pixi.lock` (an empty one is enough, as
+`payloads/brain-px4` shows). The `RII_*` names are reserved for the agent.
+
+**Models.** Installing a model (`POST /models`, `POST /install?model=`) never restarts the payload. The
+current model is the last entry of `<root>/model-history.json` (a JSON array of ids; `[]` = no model) and
+its bytes are `<root>/models/<id>`; the payload reads both when it needs a model (`brain-stub` at start,
+`fleet/brain/src/detector.rs` through `ModelSource::RiiRoot`), and `RII_MODEL` is only what the history said when the
+payload was started. A model rollback is a change of that history, and the payload takes it up the same way.
 
 Files in `$RII_WORK` (`<root>/work/`):
 
 | File | Written by | Format |
 |---|---|---|
 | `health.json` | payload, after every sortie | `Health`: `release, model, sortie, at, stub, numbers{name: number\|null}, versions{lib: version}, env_prefix, note` |
-| `docked` | payload (or `POST /dock`) | `1` or `0` |
+| `docked` | payload (or `POST /dock`) | `1` or `0`. Only `1` is docked; an empty, half-written or any other content is unknown and counts as not docked, so the payload writes it atomically (write a temporary file, then rename; `brain` and `brain-stub` do). No file: the payload has no pad and counts as docked |
 | `scenario.json` | agent (`PUT /scenario`) | `Scenario`: `wind, gust, seed, minutes, peers, light` |
 | `run.log` | agent | the payload's stdout and stderr, with the agent's own lines |
 | `vehicle.json` | payload — **planned: no payload writes it yet** | any JSON object; read by `GET /system` and passed on as it is. Suggested keys: `simulated` (bool, required in spirit: say whether the vehicle is real), `source` (`px4-sitl`, `px4`, `twin`, …), `airframe` (e.g. `x500`; it picks the UI icon, §8), `autopilot {name, version, git}`, `gps {fix, satellites}`, `ekf {ok, flags}`, `battery {voltage, remaining}`, `link {px4, gcs}` |
@@ -155,8 +170,8 @@ is `docs/telemetry.md`. Who uses it here:
 
 - `rii-agent` serves the **event** shape over HTTP (`GET /events`) with these kinds: `release.started`,
   `release.stored`, `release.exited`, `release.restart_failed`, `release.model`, `env.install`,
-  `env.installed`, `env.ready`, `env.skipped`, `env.refused`, `health.report`, `rollback.release`,
-  `rollback.model`, `rollback.env_removed`, and, from the reconcile loop, `release.desired` (a hub stored a record), `release.reconcile` (a drone acted on one), `release.fetch`, `rollback.self` (the drone went back on its own), `release.desired_carried` (read repair). It does **not** publish on Zenoh (planned for the box).
+  `env.installed`, `env.ready`, `env.skipped`, `env.refused`, `env.removed` (the environment of a release whose activation failed or that was skipped over is deleted; its files stay), `health.report`, `rollback.release`,
+  `rollback.model`, `rollback.env_removed`, and, from the reconcile loop, `release.desired` (a hub stored a record), `release.reconcile` (a drone acted on one), `release.fetch`, `release.fetch_failed`, `rollback.self` (the drone went back on its own), `release.desired_carried` (read repair). It does **not** publish on Zenoh (planned for the box).
 - `rii-ui --zenoh` (feature `zenoh`) subscribes to `rii/telemetry/*` and `rii/event/*`; an event of kind
   `detect.alarm*` with `data.x`, `data.y` (and `data.boat`) becomes an alarm mark on the map.
 - `rii-ui --replay DIR` turns a twin trace (`trace.jsonl`) into the same telemetry and events; what it

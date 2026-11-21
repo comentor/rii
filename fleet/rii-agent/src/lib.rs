@@ -738,6 +738,8 @@ impl App {
                 cmd.env("PATH", path);
             }
             None => {
+                // No pixi.lock, no environment of its own: the payload runs in the AGENT's environment, all
+                // of it but RII_TOKEN (what a lock-less payload sees is documented in docs/interfaces.md §4).
                 cmd = tokio::process::Command::new(&argv[0]);
                 cmd.env("PATH", format!("{}:{}", here.display(), std::env::var("PATH").unwrap_or_default())).env_remove("RII_TOKEN");
             }
