@@ -99,12 +99,21 @@ impl Bay {
     pub fn load(path: &Path, spawn_pad: Option<&str>) -> Result<Bay> {
         let v: Value = serde_json::from_str(&std::fs::read_to_string(path).with_context(|| format!("{}", path.display()))?)?;
         let sph = &v["spherical"];
-        let pads: Vec<(String, f64, f64, f64)> = v["pads"]
+        let pads = v["pads"]
             .as_array()
             .context("pads")?
             .iter()
-            .map(|p| (p["name"].as_str().unwrap_or("").to_string(), p["center_m"][0].as_f64().unwrap_or(0.0), p["center_m"][1].as_f64().unwrap_or(0.0), p["top_z_m"].as_f64().unwrap_or(0.0)))
-            .collect();
+            .enumerate()
+            .map(|(i, p)| -> Result<(String, f64, f64, f64)> {
+                let num = |x: &Value, what: &str| x.as_f64().with_context(|| format!("{}: pad {i} has no number for {what}", path.display()));
+                Ok((
+                    p["name"].as_str().with_context(|| format!("{}: pad {i} has no name", path.display()))?.to_string(),
+                    num(&p["center_m"][0], "center_m[0]")?,
+                    num(&p["center_m"][1], "center_m[1]")?,
+                    num(&p["top_z_m"], "top_z_m")?,
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
         let spawn = spawn_pad.map(str::to_string).or_else(|| v["spawn"]["pad"].as_str().map(str::to_string)).context("spawn pad")?;
         let top = pads.iter().find(|p| p.0 == spawn).with_context(|| format!("no pad '{spawn}' in {}", path.display()))?.3;
         let mut b = Bay::new(sph["lat_deg"].as_f64().context("lat_deg")?, sph["lon_deg"].as_f64().context("lon_deg")?, sph["elevation_m"].as_f64().unwrap_or(0.0), top);
@@ -263,5 +272,33 @@ mod tests {
         let (lat, lon) = b.world_to_geo(981.5, 1606.5, 3.643);
         close(lat.to_degrees(), 49.176444, 2e-6);
         close(lon.to_degrees(), -123.941239, 2e-6);
+    }
+
+    /// A world file with a pad that lacks its centre or top used to load with 0.0 there, and the drone then landed at
+    /// the wrong place without a word. It is an error that names the pad and the field.
+    #[test]
+    fn a_world_file_with_a_pad_missing_a_number_is_refused() {
+        let dir = std::env::temp_dir().join(format!("brain-bay-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let world = |pad: &str| format!(r#"{{"spherical": {{"lat_deg": 49.0, "lon_deg": -123.0}}, "spawn": {{"pad": "a"}}, "pads": [{pad}]}}"#);
+        let load = |name: &str, pad: &str| {
+            let p = dir.join(name);
+            std::fs::write(&p, world(pad)).unwrap();
+            Bay::load(&p, None)
+        };
+        let b = load("ok.json", r#"{"name": "a", "center_m": [1.0, 2.0], "top_z_m": 3.0}"#).unwrap();
+        assert_eq!(b.pads, vec![("a".to_string(), 1.0, 2.0, 3.0)]);
+        for (what, pad) in [
+            ("top_z_m", r#"{"name": "a", "center_m": [1.0, 2.0]}"#),
+            ("center_m[1]", r#"{"name": "a", "center_m": [1.0], "top_z_m": 3.0}"#),
+            ("center_m[0]", r#"{"name": "a", "top_z_m": 3.0}"#),
+            ("center_m[0]", r#"{"name": "a", "center_m": ["x", 2.0], "top_z_m": 3.0}"#),
+        ] {
+            let e = format!("{:#}", load("bad.json", pad).unwrap_err());
+            assert!(e.contains(what) && e.contains("pad 0"), "{what}: {e}");
+        }
+        let e = format!("{:#}", load("noname.json", r#"{"center_m": [1.0, 2.0], "top_z_m": 3.0}"#).unwrap_err());
+        assert!(e.contains("no name"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
