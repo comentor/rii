@@ -154,7 +154,7 @@ if [ "${1:-}" = "--on-box" ]; then
         echo "$d release=${rel:-none} docked=$(cat "$w/docked" 2>/dev/null || echo -)$([ -f "$w/standby" ] && echo ' STANDBY') $(tail -n1 "$w/state.jsonl" 2>/dev/null | cut -c1-150)"
       done
       if d1_alive; then echo "d1 brain runs: $([ -f "$ST/d1/work/human" ] && echo 'PERSON flies' || echo 'BRAIN flies')$([ -f "$ST/d1/work/standby" ] && echo ' STANDBY') $(tail -n1 "$ST/d1/work/state.jsonl" 2>/dev/null | cut -c1-120)"; fi
-      pgrep -af "release/brain --role" | cut -c1-100
+      pgrep -af "release/brain --role" | cut -c1-100 || true   # pgrep exits 1 when no brain runs: that must not skip the line below
       free -m | awk 'NR==2 {print "MemAvailable MB:", $7}' ;;
     d1)
       # Drone 1 (PX4 instance 0, the camera, flown by a person through QGroundControl) as a fourth swarm member.
