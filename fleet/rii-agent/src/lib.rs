@@ -1102,7 +1102,10 @@ async fn post_models(State(app): State<App>, Query(q): Query<ModelQ>, body: Byte
     install_model(&app, &body, &q.name).await
 }
 
+/// Makes the model file the current one. The model history is changed under `inner`, as the release
+/// history is: the payload start reads it there, and two changes must not write over each other.
 async fn install_model(app: &App, body: &[u8], name: &str) -> Result<Json<DeviceState>, Fail> {
+    let inner = app.inner.lock().await;
     let (_, mut h) = app.guard()?;
     let id = format!("{}-{}", hash_id(body), name);
     let dir = app.cfg.root.join("models");
@@ -1114,6 +1117,7 @@ async fn install_model(app: &App, body: &[u8], name: &str) -> Result<Json<Device
     }
     app.save_history("model-history.json", &h).map_err(oops)?;
     let _ = std::fs::remove_file(app.work().join("health.json"));
+    drop(inner);
     app.say(format!("[agent] model {id}: current (the code release is untouched)")).await;
     app.event("info", "release.model", format!("model {id} is current (the code release is untouched)"), serde_json::json!({"model": id}));
     Ok(Json(app.state().await))
@@ -1127,6 +1131,7 @@ async fn post_models_rollback(State(app): State<App>, Query(q): Query<RollbackQ>
 /// Back to "no model": the way back from the first model this device ever had. The model files stay
 /// in `models/` and in the cache; only the history, which names the current model, is emptied.
 pub(crate) async fn do_models_clear(app: &App) -> Result<(), Fail> {
+    let inner = app.inner.lock().await;
     let (_, h) = app.guard()?;
     let Some(bad) = h.last().cloned() else {
         app.say("[agent] model rollback to none: there is no model, nothing to do".to_string()).await;
@@ -1134,6 +1139,7 @@ pub(crate) async fn do_models_clear(app: &App) -> Result<(), Fail> {
     };
     app.save_history("model-history.json", &[]).map_err(oops)?;
     let _ = std::fs::remove_file(app.work().join("health.json"));
+    drop(inner);
     app.say(format!("[agent] model rollback: {bad} → no model")).await;
     app.event("warn", "rollback.model", format!("rolled back: model {bad} → no model"), serde_json::json!({"from": bad, "to": rii_proto::NO_MODEL}));
     Ok(())
@@ -1143,6 +1149,7 @@ async fn do_models_rollback(app: &App, to: Option<String>) -> Result<(), Fail> {
     if to.as_deref() == Some(rii_proto::NO_MODEL) {
         return do_models_clear(app).await;
     }
+    let inner = app.inner.lock().await;
     let (_, mut h) = app.guard()?;
     let Some(bad) = h.last().cloned() else { return Err(fail(StatusCode::CONFLICT, "there is no model to roll back from")) };
     match &to {
@@ -1164,6 +1171,7 @@ async fn do_models_rollback(app: &App, to: Option<String>) -> Result<(), Fail> {
         }
     }
     app.save_history("model-history.json", &h).map_err(oops)?;
+    drop(inner);
     let now_on = h.last().cloned().unwrap_or_default();
     app.say(format!("[agent] model rollback: {bad} → {now_on}")).await;
     app.event("warn", "rollback.model", format!("rolled back: model {bad} → {now_on}"), serde_json::json!({"from": bad, "to": now_on}));
@@ -1575,6 +1583,23 @@ esac
         let mut inner = app.inner.lock().await;
         app.stop(&mut inner).await;
         drop(inner);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn models_installed_at_the_same_time_all_reach_the_history() {
+        let (d, app) = test_app("models", Kind::Drone, vec![]);
+        let jobs: Vec<_> = (0..12)
+            .map(|i| {
+                let app = app.clone();
+                tokio::spawn(async move { install_model(&app, format!("weights {i}").as_bytes(), &format!("m{i}.onnx")).await.map(|_| ()).map_err(|e| e.1) })
+            })
+            .collect();
+        for j in jobs {
+            j.await.unwrap().unwrap();
+        }
+        let h = app.history("model-history.json").unwrap();
+        assert_eq!(h.len(), 12, "no entry written over another: {h:?}");
         let _ = std::fs::remove_dir_all(&d);
     }
 
