@@ -287,11 +287,22 @@
     return { x: a.from.x + (a.to.x - a.from.x) * k, y: a.from.y + (a.to.y - a.from.y) * k, h: a.from.h + dh * k };
   }
 
+  // Telemetry comes off the network: what the page walks as a list or reads as an object must be one, whatever was sent.
+  function cleanTel(v) {
+    if (v.derived != null && !Array.isArray(v.derived)) v.derived = [];
+    if (v.pads != null) v.pads = Array.isArray(v.pads) ? v.pads.filter((p) => p && typeof p === 'object') : [];
+    for (const k of ['link', 'dist_hubs_m']) if (v[k] != null && (typeof v[k] !== 'object' || Array.isArray(v[k]))) v[k] = {};
+    if (!(Array.isArray(v.pos_m) && Number.isFinite(v.pos_m[0]) && Number.isFinite(v.pos_m[1]))) v.pos_m = null;
+    return v;
+  }
+
   function onTel(v) {
+    if (!v || typeof v !== 'object') return;
     const name = v.device;
-    if (!name) return;
+    if (typeof name !== 'string' || !name || name === '__proto__') return;
+    cleanTel(v);
     S.tel[name] = v;
-    if (v.kind === 'drone' && Array.isArray(v.pos_m)) {
+    if (v.kind === 'drone' && v.pos_m) {
       const now = performance.now();
       const a = S.anim[name];
       const to = { x: v.pos_m[0], y: v.pos_m[1], h: v.heading_deg || 0 };
@@ -2439,14 +2450,21 @@
   }
 
   // ───────── the loop of the DOM ─────────
+  // Each step is guarded on its own: one that throws (a frame the page did not expect) must not starve the others.
+  const failedSteps = new Set();
+  function guard(step, fn) {
+    try { fn(); } catch (e) {
+      if (!failedSteps.has(step)) { failedSteps.add(step); console.error(`rii-ui: ${step} failed`, e); }
+    }
+  }
   function flush() {
-    if (dirty.hdr) { dirty.hdr = false; renderHdr(); }
-    if (dirty.cards) { dirty.cards = false; if (S.view === 'inventory') renderInv(); else renderCards(); }
-    if (dirty.ro) { dirty.ro = false; renderRollout(); }
-    if (dirty.legend) { dirty.legend = false; renderLegend(); }
-    if (dirty.presets) { dirty.presets = false; renderPresets(); }
-    if (dirty.job) { dirty.job = false; renderJob(); }
-    flushLog();
+    if (dirty.hdr) { dirty.hdr = false; guard('header', renderHdr); }
+    if (dirty.cards) { dirty.cards = false; guard('cards', () => (S.view === 'inventory' ? renderInv() : renderCards())); }
+    if (dirty.ro) { dirty.ro = false; guard('rollout panel', renderRollout); }
+    if (dirty.legend) { dirty.legend = false; guard('legend', renderLegend); }
+    if (dirty.presets) { dirty.presets = false; guard('presets', renderPresets); }
+    if (dirty.job) { dirty.job = false; guard('job line', renderJob); }
+    guard('log', flushLog);
   }
 
   // The words of the pull path: always one line of terms (each with its sentence as a tooltip); the sentences open on a
