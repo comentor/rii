@@ -1377,7 +1377,9 @@ fn build(cfg: AgentCfg) -> std::io::Result<(Router, App)> {
         events: Arc::new(std::sync::Mutex::new((VecDeque::new(), broadcast::channel(1024).0))),
         starts: Arc::new(std::sync::Mutex::new(Starts::default())),
         sys: Arc::new(system::Cache::default()),
-        http: reqwest::Client::new(),
+        // A hub that swallows connection attempts must not hold a fetch for the OS timeout (minutes):
+        // the next hub is tried after 5 s, well inside a rollout's sortie timeout.
+        http: reqwest::Client::builder().connect_timeout(Duration::from_secs(5)).build().expect("http client"),
         last_fetch: Arc::new(std::sync::Mutex::new(None)),
         store_lock: Arc::new(std::sync::Mutex::new(())),
         reconcile_lock: Arc::new(Mutex::new(())),
