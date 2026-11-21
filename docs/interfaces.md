@@ -1,0 +1,264 @@
+# rii interfaces
+
+Every interface of the mini fleet manager in one place: what talks to what, in which format, and
+what is planned but not built yet. The code is the authority; this page points at it.
+
+```
+ operator side                                   device side (one agent per device)
+ ─────────────                                   ──────────────────────────────────
+ rii (CLI) ──── HTTP + bearer token ───────────▶ rii-agent ── starts ──▶ payload (pixi env)
+ rii-ui (page server) ── same client (rii lib) ─▶     │  ◀── files in $RII_WORK ──┘
+     │  ▲                                             └─ GET /events (SSE): the fleet event contract
+     │  └── Zenoh rii/telemetry/*, rii/event/*  (feature `zenoh`, docs/telemetry.md)
+     └── browser: one page, SSE /api/stream      twin replay (--replay DIR): the flight plane offline
+```
+
+Status words used below: **built** (exists and is tested), **planned** (named here, not built).
+
+## 1. Agent HTTP API (`fleet/rii-agent`)
+
+- Transport: HTTP/1.1 on the address given by `--listen` (default `127.0.0.1:7701`; a real device
+  listens on its private-network address only). JSON bodies, UTF-8.
+- Agent flags for the pull path: `--hub name=url` (first = home) and `--reconcile-ms` (env `RII_RECONCILE_MS`, default 2000, `0` = no reconcile loop). Facts about the device for the compatibility gate: `--fact name=value` (repeatable, env `RII_FACTS=a=b,c=d`, plus the file `<root>/facts.json`, a JSON object of strings, re-read at every report): `--fact l4t=36.4`, `--fact __cuda=11`, `--fact platform=linux-aarch64`; they override what `pixi info --json` detected.
+- Auth: every route needs `Authorization: Bearer <token>`; anything else is `401` with a text body.
+  The token comes from `--token` or `RII_TOKEN` (at least 8 characters) and is never passed to a payload; it is compared without an early exit.
+- Errors: a non-2xx status with a plain-text reason (`400` bad request or archive, `404` nothing
+  there yet, `409` the agent's own state is broken (see `error` in `DeviceState`) and it refuses to change anything, `422` the release's environment was refused, `500` the agent failed; a failed start answers `500` and says whether the previous release was started again).
+- Shapes: `fleet/rii-proto/src/lib.rs` (`DeviceState`, `Health`, `Scenario`, `FleetEvent`) and
+  `fleet/rii-proto/src/system.rs` (`SystemReport`).
+
+| Method · path | Query / body | Answer | What it does |
+|---|---|---|---|
+| `GET /state` | — | `DeviceState` | name, kind, agent version, `release`, `previous_release`, `releases` (on disk), `model`, `previous_model`, `running`, `docked` (a payload that crashed or never came up is NOT docked), `error` (set when `history.json` is corrupt or missing: the release fields are then unknown, not empty), `env` (how the environment was made), `env_prefix`, `libs` (versions the payload reported), `uptime_s` |
+| `POST /runs` | `?hash=<id>&start=true\|false`, body: the release tar | `DeviceState` | unpacks the release (id = first 16 hex of the archive's SHA-256; `hash` must match), prepares its environment (`pixi install --locked` when it has a `pixi.lock`) **while the old payload still runs**, then switches. `start=false` only stores it: a hub keeps the archive in `cache/releases/<id>` for the drones to fetch. A refused install is `422` and leaves the device as it was. |
+| `POST /install` | `?release=<id>` or `?model=<id>` | `DeviceState` | the small command of the hub path: the agent fetches the artifact itself from the hubs it was started with (`--hub name=url`, home hub first), refuses bytes whose hash is not the id, then installs it exactly like `POST /runs` / `POST /models`. Only while docked (`409` otherwise), `409` when no hub is configured, `502` when no hub could serve it. `last_fetch` in the answer says which hub, how many bytes, how long, and which hubs were skipped and why. Events: `release.fetch`, `release.fetch_failed` |
+| `GET /cache/releases/<id>`, `GET /cache/models/<id>` | — | the stored bytes | a hub serves what it was uploaded, byte for byte (`404` on a drone or an unknown id); the drone does the hash check |
+| `PUT /desired/<device>` · `GET /desired/<device>` · `GET /desired` | body `Desired` | the winning `Desired` | hubs (and any agent): the desired state of a drone. The record is kept only if it wins (generation, then `set_at`, then JSON text); the winner is returned, so a caller learns it lost. Emits `release.desired`. `404` for a device with none |
+| `PUT /reports/<device>` · `GET /reports/<device>` · `GET /reports` | body `Report` | `Report` | what a drone says it runs and why: `generation`, `seen_generation`, `release`, `model`, `state` (`idle · held · pending · fetch-failed · settling · converged · refused · self-rollback`), `reason`, `docked`, `running`, `health`, `fetched` (hub, bytes, ms), `at` (last seen) |
+| `POST /stop` | — | `DeviceState` | SIGTERM to the payload's process group, SIGKILL after `stop-timeout-seconds` |
+| `POST /rollback` | `?to=<release id>` (optional) | `DeviceState` | go to release `to`, in its own recorded environment. Already there: nothing happens (`200`), so the call is safe to repeat; an id that was never current is `409`. Without `to`: one step back from the current release (relative, not repeatable). The rollout uses `to` |
+| `POST /models` | `?name=<file name>&start=true\|false`, body: the model file | `DeviceState` | stores the model, restarts the payload with `RII_MODEL` pointing at it. `start=false` (a hub): only keeps the file in `cache/models/` |
+| `POST /models/rollback` | `?to=<model id>` (optional) | `DeviceState` | the same for models |
+| `GET /health` | — | `Health` | the payload's latest `health.json`; `404` until it wrote one |
+| `POST /dock` | `?docked=true\|false` | `DeviceState` | writes `work/docked` (an operator's override; the payload normally writes it) |
+| `PUT /scenario` | JSON `Scenario` | `204` | writes `work/scenario.json`: wind, gust, seed, minutes, peers, light (for the brain stub) |
+| `GET /logs` | `?tail=40&follow=true` | SSE, one log line per `data:` | the payload's and the agent's log (`work/run.log`), then live |
+| `GET /events` | `?tail=100&follow=true` | SSE, one JSON `FleetEvent` per `data:` | the agent's events (§5), the latest ones then live |
+| `GET /system` | `?packages=true\|false` (default true) | `SystemReport` | what the device is and runs (below) |
+
+### `GET /system` — the system report (built)
+
+Every value is read from the device; one that cannot be read is `null`, never a guess. The slow facts
+are cached by the agent: OS, CPU, GPU and pixi for 10 min, network and disk use for 30 s, the
+environment's size while the environment exists, a lock's package list while the lock's sha256 is the
+same. A request costs milliseconds after the first one.
+
+| Block | Fields | Source on macOS · Linux |
+|---|---|---|
+| `agent` | name, kind, index, version, `contract_proto`, pid, uptime_s, root | the agent itself |
+| `host` | hostname, os_name, os_version, os_build, kernel_name/release/version, arch, platform (conda: `osx-arm64`, `linux-64`, `linux-aarch64`), model, boot_at, uptime_s | `uname`, `sw_vers`, `sysctl` · `uname`, `/etc/os-release`, `/proc/uptime`, `/proc/device-tree/model` |
+| `cpu` | model, cores_physical, cores_logical, load `[1, 5, 15 min]` | `sysctl` · `/proc/cpuinfo`; `getloadavg` |
+| `memory` | total_bytes, available_bytes, available_how | `sysctl`, `vm_stat` (free + inactive + speculative) · `/proc/meminfo` MemAvailable |
+| `disk` | path, total_bytes, available_bytes of the agent's root | `statvfs` |
+| `gpus[]`, `gpu_source` | name, vendor, driver, cuda, api, cores, vram_total/used_bytes, unified_memory, temperature_c, utilization_pct, source | `nvidia-smi --query-gpu` when present, else `system_profiler SPDisplaysDataType` on macOS; `gpu_source` says which was tried |
+| `network` | interfaces with an address (name, up, loopback, addresses); `tailnet` = an address in 100.64.0.0/10 or fd7a:115c:a1e0::/48 | `getifaddrs`; the tailnet is recognised by its range, no daemon is asked |
+| `runtime` | pixi_path, pixi_version, release, previous_release, model, environment, env_prefix, env_note, lock_sha256, lock_version, package_count, packages[], previous_lock_sha256, previous_packages[], packages_installed, env_bytes, releases_bytes, models_bytes, releases_kept | the release's `pixi.lock` (v6/v7, the device's platform, the release's environment), `conda-meta/` of the environment, a hard-link-aware walk of the folders |
+| `runtime.packages[]` | name, version, build, channel, kind (`conda`/`pypi`), subdir, size_bytes, license | the lock's entries; `?packages=false` leaves both lists out |
+| `process` | running, pid, command, started_at, uptime_s, rss_bytes, cpu_percent, starts, restarts, last_exit | the agent's child; `ps -o rss=,%cpu=` |
+| `ports` | `[tool.rii.ports]` of the active release | the manifest |
+| `vehicle` | `null`, or `{reported_at, simulated, source, report}` | `$RII_WORK/vehicle.json` as the payload wrote it (§4); the agent adds nothing but the file's time |
+
+`rii system --node d1 [--packages] [--diff] [--json]` prints it; the UI shows it in the System
+inspector and the Inventory (§7). The diff (`rii_proto::system::package_diff`, the same rule in the page)
+compares packages by name, as "version build", and lists only the names that changed.
+
+## 2. `rii` CLI (`fleet/rii`)
+
+`pixi run rii <command>`; the registry is `fleet.toml` (or `--fleet` / `RII_FLEET`), the token is in the
+variable the registry names (`token_env = "RII_TOKEN"`).
+
+| Command | What it does |
+|---|---|
+| `status [--direct]` | with hubs: read through the hubs only, per drone desired vs actual release, generation, state, reason, pad, last seen, where it fetched from, presence from the report's age (Online <= window/3, Stale <= window, else Offline). `--direct` (or no hubs): ask every device, with the libraries the payload reported |
+| `run <project> --node X…\|all` | pack, send and start; no waves, no checks |
+| `rollout <project> [--waves 1,3] [--model FILE] [--wind=E,N] [--gust G] [--light day\|evening] [--skip-preflight] [--direct] [--twin BIN] [--site DIR]` | the wave rollout: pre-flight in the twin, the artifact uploaded once to each hub, canary, health gate, the rest, or a rollback of every updated drone; the record goes to `rollouts/<N>.json` |
+| `rollouts [N]` | the history; with a number, every step of one |
+| `preflight <project> [--seeds 1-20] [--drones 4]` | the pre-flight alone, seed by seed, no fleet |
+| `health --node X [<project>]` | the latest health report against the project's bounds |
+| `system --node X [--packages] [--diff] [--json]` | the system report (§1) |
+| `logs --node X [-f] [--tail N]` | the device's log |
+| `stop --node X` · `rollback --node X [--model] [--to ID]` · `dock on\|off --node X` | as the agent routes |
+| `forward <project> --node X [--offset N]` | open the release's `[tool.rii.ports]` on this machine |
+
+The rollout record (`rii::Record`): `n, kind (code|model), artifact, project, started, finished, waves,
+preflight, preflight_checks[], steps[{at, device, what, kind}], verdict (running | green |
+red-preflight | held | rolled-back | partial | failed), `devices[]` (per drone after the waves: desired vs actual, generation, state, reason, last_seen, fetched_from, held), reason, canary, canary_checks[]`. It is rewritten after every
+step, so a watcher (the UI) sees it live. Step kinds: `preflight.start|green|red|skipped`,
+`hub.cached`, `hub.failed`, `release.fetch`, `wave.start`, `device.updated`, `device.refused`, `health.green`,
+`health.red`, `health.libs`, `health.note`, `rollback.done`, `rollback.verified`,
+`rollback.unverified`, `rollback.failed`; pull rollouts add `release.desired`, `device.deferred`, `rollback.self`, `rollback.pending`, `rollout.partial`; the compatibility gate adds `rollout.requires` (what the release needs, and where each need came from), `device.held` (one device, the exact unmet requirements) and `rollout.held`. Verdict `partial`: green on every drone that docked and may run it; some drone deferred (it converges by itself when it docks) and/or held (it does NOT converge until the device or the release changes; the reason says which). Verdict `held`: the canary is held; nothing was written to any hub.
+
+Gate fields. `rii_proto::Facts` (in `Report.facts`): `platform` (`linux-64 | linux-aarch64 | osx-arm64 …`, null = unknown), `packages` (pixi's virtual packages by pixi's names, `{"__glibc": "2.35", "__cuda": "12.2", "__linux": …, "__osx": …}`; null = detection failed, every one unknown; an object without a name = the device does not have it), `set` (operator-set facts and labels, e.g. `{"l4t": "36.4"}`, which override detection), `source` (`pixi 0.84.2 + operator-set`, or why detection failed). `rii_proto::Requires` (`Desired.requires`, `[tool.rii.requires]`): `platform` (list) plus one version spec per other key. `Desired.requires` is what the agent checks; `DeviceRow.held` is the unmet text for a held drone.
+
+## 3. Manifest and policy
+
+### `[tool.rii]` in a project's `pixi.toml`
+
+One table: a release is a pixi manifest + lock + entrypoint, and this schema is ours.
+A project without the table is an error, and so are unknown keys.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `environment` | string, optional | the pixi environment to install and run (default `default`) |
+| `entrypoint` | array of strings, required | the payload's command, run in the release folder |
+| `stop-timeout-seconds` | integer, optional | SIGTERM → SIGKILL grace |
+| `files.include` | array of paths | files and folders that go into the release tar besides `pixi.toml` and `pixi.lock` (no globs). Every file's real path (after symlinks) must be inside the project or inside a `files.shared` folder |
+| `files.shared` | array of relative paths | folders outside the project that a symlink may point into, each inside the project's parent (the payloads root); `payloads/perception-*` use `shared = ["../perception"]` for `app -> ../perception`. Any other symlink that leaves the project makes `pack` fail |
+| `ports.<name>` | `{ port, protocol? }` | ports the payload serves (`rii forward`, the system report) |
+| `waves` | array of integers, optional | wave sizes, e.g. `[1, 3]`: the canary, then the rest |
+| `sortie-timeout-seconds` | integer, optional | how long to wait for a health report after an update |
+| `dock-timeout-seconds` | integer, optional | how long to wait for a drone to be on its pad |
+| `policy` | string, optional | path of the fleet policy (below) |
+| `health.<number>` | table, optional | `{ min?, max? }` — only when the policy does not set it |
+| `preflight.candidate` / `.baseline` | table, optional | the twin logic of the release and of the rest of the fleet (brain projects only) |
+| `preflight.{wind, gust, seeds, minutes, light, stress}` | table, optional | only when the policy does not set them |
+| `requires.platform` | array of strings, optional | platforms the release can run on (`linux-aarch64`); otherwise the platforms of the lock's environment |
+| `requires.<name>` | version spec, optional | `glibc`, `cuda`, `osx`, `linux` (pixi virtual packages) or any label an operator sets (`l4t`): `">=12"`, `">=2.35, <3"`, bare `12` = `>= 12`. Otherwise derived from `[system-requirements]` (`cuda`, `libc`, `macos`, `linux`) |
+
+### `payloads/fleet-policy.toml`
+
+`[health]`: one number of the health report → `{ min?, max? }`. `[preflight]`: `wind = [E, N]`, `gust`,
+`seeds`, `minutes`, `light`; `[preflight.stress]`: `speed`, `headings`, `gust`. A key may live in the
+policy or in the project, never in both (`rii` refuses the project). Only the operator's side reads it.
+
+## 4. The payload contract (files and variables)
+
+The agent starts the entrypoint in the release folder with these variables (and, in a pixi
+environment, its activation; only `HOME USER LOGNAME LANG TMPDIR TZ TERM RII_TWIN RII_SITE` pass through):
+
+`RII_NAME`, `RII_KIND`, `RII_INDEX`, `RII_RELEASE`, `RII_MODEL` (path, empty without a model), `RII_ROOT`, `RII_WORK`.
+
+Files in `$RII_WORK` (`<root>/work/`):
+
+| File | Written by | Format |
+|---|---|---|
+| `health.json` | payload, after every sortie | `Health`: `release, model, sortie, at, stub, numbers{name: number\|null}, versions{lib: version}, env_prefix, note` |
+| `docked` | payload (or `POST /dock`) | `1` or `0` |
+| `scenario.json` | agent (`PUT /scenario`) | `Scenario`: `wind, gust, seed, minutes, peers, light` |
+| `run.log` | agent | the payload's stdout and stderr, with the agent's own lines |
+| `vehicle.json` | payload — **planned: no payload writes it yet** | any JSON object; read by `GET /system` and passed on as it is. Suggested keys: `simulated` (bool, required in spirit: say whether the vehicle is real), `source` (`px4-sitl`, `px4`, `twin`, …), `airframe` (e.g. `x500`; it picks the UI icon, §8), `autopilot {name, version, git}`, `gps {fix, satellites}`, `ekf {ok, flags}`, `battery {voltage, remaining}`, `link {px4, gcs}` |
+
+## 5. Telemetry and events
+
+The flight-plane contract (Zenoh topics `rii/telemetry/<device>`, `rii/event/<device>`, `rii/site`)
+is `docs/telemetry.md`. Who uses it here:
+
+- `rii-agent` serves the **event** shape over HTTP (`GET /events`) with these kinds: `release.started`,
+  `release.stored`, `release.exited`, `release.restart_failed`, `release.model`, `env.install`,
+  `env.installed`, `env.ready`, `env.skipped`, `env.refused`, `health.report`, `rollback.release`,
+  `rollback.model`, `rollback.env_removed`, and, from the reconcile loop, `release.desired` (a hub stored a record), `release.reconcile` (a drone acted on one), `release.fetch`, `rollback.self` (the drone went back on its own), `release.desired_carried` (read repair). It does **not** publish on Zenoh (planned for the box).
+- `rii-ui --zenoh` (feature `zenoh`) subscribes to `rii/telemetry/*` and `rii/event/*`; an event of kind
+  `detect.alarm*` with `data.x`, `data.y` (and `data.boat`) becomes an alarm mark on the map.
+- `rii-ui --replay DIR` turns a twin trace (`trace.jsonl`) into the same telemetry and events; what it
+  derives (state names, heading, distances, link, pads) is listed in each message's `derived`.
+- Optional telemetry field `airframe` (string, additive to v1): when a publisher sends it, the UI
+  picks the device icon from it (§8). Nothing sends it yet (planned for the PX4 bridge).
+
+## 6. rii-ui server (`fleet/rii-ui`)
+
+`pixi run ui` (scripts/ui.sh) builds, starts the local fleet if it is not running, and serves
+`http://127.0.0.1:7800`. It listens on a loopback address only, answers only to its own `Host`
+(a DNS-rebinding guard), and takes a POST only as `application/json` from its own origin. The page is
+inside the binary (`--web-dir DIR` serves it from a folder instead); its CSP allows only `'self'`.
+Options (the head of scripts/ui.sh): `--fresh` (a clean local fleet: no releases, no rollouts, a new
+token), `--replay DIR` (another twin run; default `out/ui/twin`, made once), `--no-replay`, `--zenoh`
+(the live flight plane; builds the `zenoh` feature), `--no-open`, `down` (stop the local fleet).
+
+**Profiles.** `--profile local` (default) is the local fleet with the stub brain; `--profile box` is mission control OF THE BOX
+(`scripts/fleet-box.sh ui run`): its own action buttons (`brain-px4` direct install on d2 d3 d4, rollouts `brain-px4-high` and
+`brain-px4-bad`, status, rollouts), the header says `GAZEBO · PX4 SITL` / `box agents`, a rollout is marked interrupted only after
+the release's own `sortie-timeout-seconds` + `dock-timeout-seconds` (+120 s; the record carries them) or 3000 s, never while the
+rii this page started still runs, and `run`/`rollout`/`preflight` accept only `payloads/brain-px4*`. `--repo DIR` is where rii runs
+and `payloads/` is (default `--root`); `--root` is the fleet's folder (fleet file, `rollouts/`). The live row's last chosen model and
+light are kept in the browser and corrected by the reply to `live status`; with light `evening` the map photo is dimmed. A canary
+badge and a drone's red health chips are shown only while nothing newer landed on it (a `rii run` of this page that ended 0 after the
+rollout began, or its release id seen to change after the rollout ended).
+
+| Method · path | Answer |
+|---|---|
+| `GET /` · `/app.js` · `/app.css` · `/icons.js` | the page, its script, styles and device icons |
+| `GET /api/stream` | SSE; every `data:` is `{"t": type, "d": data}` — a `snapshot` first, then changes (types below) |
+| `GET /api/state` | the snapshot as one JSON |
+| `GET /api/pull` | what the hubs hold about the drones, as the stream's `pull` message (below) |
+| `GET /api/site` | the site for the map: grid size, heights, sectors, hubs, parameters |
+| `GET /api/system/{device}` | the device's full `GET /system` report (with packages); `404` not in `fleet.toml`, `502` the agent failed, `503` the fleet plane is off (no token). The token stays in the server. |
+| `POST /api/term` `{"line": "rollout payloads/brain-v2 --waves 1,3"}` | runs **rii only**, never a shell: the line is checked against an allow-list of subcommands, flags and value shapes (`fleet/rii-ui/src/term.rs`); `400` with the reason otherwise. Allowed: `status`, `rollouts`, `rollout`, `preflight`, `health`, `system`, `logs`, `rollback`, `dock`, `stop`, `run`, `help`. One changing command at a time; up to 4 read-only ones beside it. |
+| `POST /api/term/stop` `{"job": id?}` | SIGTERM to a running command |
+| `POST /api/live` `{"id": "...", "confirm"?: true}` | one action from a fixed list (`LIVE` in `fleet/rii-ui/src/term.rs`); the program and its arguments are built on the server from constants, nothing from the request reaches a shell. The actions: open QGroundControl or a Rerun viewer on this machine; run the detector node's script over `ssh` on the machine named by `RII_BOX` (`user@host`, no default: `400` "no box is set" until it is set); run `scripts/fleet-box.sh home\|resume\|status\|release 1\|take 1` (box profile only; the last two need `confirm`). `400` for an unknown id. |
+| `POST /api/replay` `{"speed"?, "paused"?, "restart"?}` | replay control; `404` without a replay |
+
+Every `POST` must carry an `Origin` header equal to the page's own origin (`http://127.0.0.1:7800`): a browser sends it by itself, and a request without it, or from another site, gets `403`. From a script add it: `curl -H 'Origin: http://127.0.0.1:7800' -H 'content-type: application/json' -d '{"line":"status"}' http://127.0.0.1:7800/api/term`. The `Host` header must be the loopback address too. There is no login: whoever reaches the port from this machine can do what the page does.
+
+SSE types: `snapshot` (everything below at once, plus `info`: devices, presets, sources), `tel` (one
+telemetry message), `log` (one log row: `t, device, level, kind, text, src, sim_t?, data?`), `fleet`
+(one device's agent view: presence, state, health, checks), `rollout` (one rollout record),
+`rollouts_reset`, `term` (a chunk of terminal output), `job` (a terminal command's state), `hdr` (the
+header numbers), `ages` (the freshness raster), `mark` (an alarm on the map), `flight_reset` (a replay
+restarted), `sys` (`{device, at, system: SystemReport without packages | null, error}`, every 10 s per device),
+`pull` (every 1.5 s, read from the hubs only, a drone is never asked: `{at, window, drones: {<d>: {desired, report, reported_to, age, presence}}, hubs: {<hub>: {ok, error, desired, reports, gens: {<d>: generation}}}}`;
+`desired` is the winning record over all hubs, `report` the newest, `presence` Online ≤ window/3 · Stale ≤ window · Offline, as `rii status` says it; `gens` lets the page show a hub that is behind).
+
+## 7. What the page shows
+
+Header (airborne, fresh %, alarms, wind, sim time, sources, the TWIN · SIMULATED tag), map, device
+cards, rollout stepper with verdict and history, fleet log (level filter, per device, follow / pause),
+the rii terminal with preset buttons. The pull path shows in four places: a **drone card** (and the top of its
+inspector) has the reconcile state (converged · pending · settling · fetch failed · refused · self-rollback · no
+report; a report older than the desired generation reads as pending), the generation, presence from the report's age,
+and desired against actual (green tick when equal, amber `want ≠ runs` and an amber card edge when not); a **hub card**
+has its desired records, reports, release cache, who fetched from it and which records it holds in an older
+generation (read repair); the **rollout** shows the `partial` verdict, a drone that was away as "will catch up when it
+docks" (dashed, blue, never red), per-drone rows from `devices[]` and the pull steps in plain words; a strip under the
+cards gives one sentence each for desired state, generation, reconcile, self-rollback and read repair. Two views of the System report:
+
+- **System inspector** (a card's `sys` button, or an inventory row): OS & kernel, hardware, GPU &
+  drivers, runtime (pixi, release, lock, packages, sizes), process, network, vehicle · autopilot
+  (marked "no report" until a payload writes `vehicle.json`; SIMULATED / REAL as the payload says),
+  agent. Tabs: System · Packages (filter, "changed only", the diff against the previous release) · JSON.
+- **Inventory** (Devices → inventory): one row per device, sortable by any column; a cell unlike the
+  most common value is marked amber (drift). Release, model, lock and package count are compared within
+  a kind (hubs run no payload); OS, kernel, GPU, pixi and agent version across the fleet.
+
+## 8. Device icons
+
+Drawn for this page (`fleet/rii-ui/web/icons.js`; no icon pack, no brand marks): a 24 × 24 grid,
+1.6 strokes with round ends, `currentColor`, so state and identity colours tint them; plain path data,
+so the same drawing serves inline SVG and the map's canvas. Shown on the cards, the map (turned by the
+heading), the legend, the log, the inventory and the inspector.
+
+`RiiIcons.pick(kind, airframe)`: the first rule below that matches the **airframe** (telemetry
+`airframe`, else `vehicle.json` `airframe`) wins; else the first that matches the **kind**; else
+`generic`. The telemetry `model` is never used: it names the detector model, not the vehicle.
+
+| Icon | Matches (case-insensitive) | Here |
+|---|---|---|
+| `boat` | boat, vessel, ship, kayak, usv | boat alarms on the map and in the log (`data.boat`) |
+| `quadruped` | quadruped, robot dog, spot, go1/go2, legged, anymal | — |
+| `arm` | robot arm, manipulator, ur3/ur5/ur10(e), franka, xarm | — |
+| `edge` | jetson, orin, xavier, raspberry, rpi, edge board/computer/module | — |
+| `gpu` | gpu, compute, cuda, rtx, a100, h100, dgx, server, workstation | — |
+| `laptop` | gcs, ground station, laptop, qgc, operator | — |
+| `hub` | hub, dock, charg…, nest, base station | `kind = "hub"`: hub-beach, hub-hill |
+| `plane` | vtol, quadplane, fixed wing, plane, tilt rotor, wing | — |
+| `hex` | hex…, y6, six rotor | — |
+| `quad` | x500, quad, iris, x4, drone, multicopter, copter, uav | `kind = "drone"`: d1–d4 (by kind; no airframe is reported yet) |
+| `generic` | anything else | — |
+
+## 9. Planned, not built
+
+- `vehicle.json` from a real payload (PX4 bridge): autopilot, airframe, sensors, EKF, GPS.
+- Zenoh publishing from the agents and the PX4 bridge (`rii/telemetry`, `rii/event`); today only
+  `rii-ui --zenoh` subscribes, and the twin replay stands in for the flight plane.
+- The telemetry `airframe` field from any publisher.
+- Hubs gossiping desired state to each other, per-device auth, signed records, TLS, and an orchestrator that is not the operator's CLI (docs/rii.md, "Pull", "What this still is not").
+- More than one payload per device.

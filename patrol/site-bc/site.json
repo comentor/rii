@@ -1,0 +1,256 @@
+{
+ "schema": "robolab.site.v1",
+ "name": "Nanaimo harbour, BC",
+ "attribution": "Contains information licensed under the Open Government Licence - Canada. Contains information licenced under the Open Government Licence - Nanaimo. Contains modified Copernicus Sentinel data 2025.",
+ "ortho": {
+  "file": "ortho.jpg",
+  "margin_m": 150.0,
+  "px": 1800,
+  "quality": 80
+ },
+ "patrol": {
+  "agl_m": 84.0,
+  "swath_m": 200.0,
+  "fresh_target_s": 1200.0
+ },
+ "grid": {
+  "tile": "bc-nanaimo",
+  "sp_m": 30.0,
+  "x0_km": 0.0,
+  "y0_km": 0.0,
+  "sea_z_km": 0.0,
+  "note": "the bc world frame (out/bc-work/world.json, sim/world/bc/bc.json): origin = the world SW corner lat 49.1620 lon -123.9547, x east, y north, row 0 = south, 30 m cells; z_m = metres above CGVD2013 (~ the sea at mid-tide)"
+ },
+ "bbox": {
+  "x_km": [
+   0.9,
+   2.4
+  ],
+  "y_km": [
+   1.29,
+   2.79
+  ],
+  "row0": 43,
+  "col0": 30,
+  "rows": 50,
+  "cols": 50,
+  "area_km2": 2.25,
+  "sw_latlon": [
+   49.173599,
+   -123.942357
+  ],
+  "ne_latlon": [
+   49.187082,
+   -123.921777
+  ]
+ },
+ "hubs": [
+  {
+   "name": "beach",
+   "x_km": 0.9815,
+   "y_km": 1.6065,
+   "z_m": 2.3,
+   "row": 53,
+   "col": 32,
+   "local_m": [
+    81.5,
+    316.5
+   ],
+   "slope_deg": 2.0,
+   "to_sea_m": 30.0,
+   "pads": 2,
+   "lat_deg": 49.176444,
+   "lon_deg": -123.941239,
+   "pad_ground_m": [
+    3.39,
+    3.46
+   ],
+   "pad_obstacle_free_radius_m": 6.0
+  },
+  {
+   "name": "hill",
+   "x_km": 1.8605,
+   "y_km": 2.4085,
+   "z_m": 10.8,
+   "row": 80,
+   "col": 62,
+   "local_m": [
+    960.5,
+    1118.5
+   ],
+   "slope_deg": 2.7,
+   "to_sea_m": 256.0,
+   "pads": 2,
+   "lat_deg": 49.183654,
+   "lon_deg": -123.92918,
+   "pad_ground_m": [
+    11.42,
+    11.49
+   ],
+   "pad_obstacle_free_radius_m": 6.0
+  }
+ ],
+ "hub_separation_m": 1190.0,
+ "sectors": [
+  {
+   "id": 1,
+   "hub": "beach",
+   "cells": 505,
+   "area_km2": 0.455,
+   "weight": 260.4
+  },
+  {
+   "id": 2,
+   "hub": "beach",
+   "cells": 322,
+   "area_km2": 0.29,
+   "weight": 260.2
+  },
+  {
+   "id": 3,
+   "hub": "hill",
+   "cells": 866,
+   "area_km2": 0.779,
+   "weight": 605.6
+  },
+  {
+   "id": 4,
+   "hub": "hill",
+   "cells": 807,
+   "area_km2": 0.726,
+   "weight": 604.4
+  }
+ ],
+ "sectors_raster": "sectors.npy (uint8, rows x cols of the bbox, row 0 = south, values 1..4)",
+ "weights_raster": "weights.npy (float32, survey priority 0..1)",
+ "heights_raster": "heights_m.npy (float32, metres above the sea; 30 m means of the 1 m lidar DTM, sea = 0)",
+ "drone": {
+  "speed_ms": 10.0,
+  "useful_flight_s": 900,
+  "reserve": 0.2,
+  "climb_cost": 6.0,
+  "agl_m": 60.0,
+  "min_patrol_s": 180
+ },
+ "hub_rules": {
+  "max_slope_deg": 5.0,
+  "max_fcov": 0.35,
+  "min_sep_m": 600.0,
+  "max_sep_m": 1200.0,
+  "hill_above_beach_m": 6.0,
+  "hill_min_z_m": 8.0,
+  "pad_range_m": 0.25,
+  "pad_clear_m": 6.0,
+  "pad_obstacle_m": 1.0,
+  "approach_cone_deg": 45.0,
+  "pad_min_z_m": 3.0,
+  "approach_r_m": 20.0,
+  "min_owner_share": 0.3
+ },
+ "weights": {
+  "near_sea": 1.0,
+  "far_sea": 0.25,
+  "sand": 1.0,
+  "fresh_water": 1.0,
+  "forest_edge": 0.8,
+  "forest": 0.5,
+  "open": 0.4,
+  "rock": 0.2
+ },
+ "scores": {
+  "mean_one_way_level_m": 685.8,
+  "budget_level_m": 7200.0,
+  "reach_level_m": 5400.0,
+  "worst_round_trip_nearest_hub_m": 2807.0,
+  "worst_round_trip_one_hub_down_m": 4014.0,
+  "beach_candidates": 33,
+  "hill_candidates": 18,
+  "relief_m": 29.6,
+  "windows_passing": 326
+ },
+ "cells_by_kind": {
+  "sea": 1311,
+  "near_sea": 820,
+  "sand": 110,
+  "fresh_water": 0,
+  "forest": 858,
+  "forest_edge": 535,
+  "rock": 0,
+  "built": 491
+ },
+ "focus": [
+  {
+   "name": "Mark Bay anchorage (moored boats) off Newcastle Island / Saysutshun",
+   "lat_deg": 49.17863,
+   "lon_deg": -123.93001,
+   "margin_m": 300.0,
+   "world_m": [
+    1800.1,
+    1849.8
+   ]
+  },
+  {
+   "name": "Protection Island village at the floating pub",
+   "lat_deg": 49.17692,
+   "lon_deg": -123.92624,
+   "margin_m": 300.0,
+   "world_m": [
+    2075.1,
+    1659.7
+   ]
+  }
+ ],
+ "top3": [
+  {
+   "r": 43,
+   "c": 30,
+   "n": 50,
+   "score": 2.4807,
+   "sea_frac": 0.524,
+   "relief_m": 29.6,
+   "forest_frac": 0.722,
+   "sand_cells": 110,
+   "fresh_cells": 0,
+   "built_cells": 491,
+   "coast_cells": 176,
+   "boat_px": 41275,
+   "low_pads": 35,
+   "x_km": [
+    0.9,
+    2.4
+   ],
+   "y_km": [
+    1.29,
+    2.79
+   ],
+   "mean_one_way_m": 685.8
+  }
+ ],
+ "rules": {
+  "tall_m": 2.5,
+  "veg_exg": 0.035,
+  "beach_z_m": 3.0,
+  "cliff_deg": 40.0,
+  "boat_luma": 175,
+  "sea": "DTM <= 0 m or no data, connected to the open water",
+  "fresh": "hydro-flattened (7 m range < 5 mm), >= 1500 m2",
+  "forest": "DSM - DTM > tall_m and green in the photo; a cell = forest if >= 50 % of its land",
+  "built": "tall and not green (roofs); not a weight class: such cells weigh as open ground"
+ },
+ "layers_px": {
+  "sea_px": 9612986,
+  "fresh_px": 0,
+  "tall_px": 4632427,
+  "forest_px": 3168864,
+  "built_px": 1463563,
+  "beach_px": 212333,
+  "rock_px": 9149,
+  "boat_px_05": 143522
+ },
+ "source": {
+  "out/bc-work/world.json": "a4215a85c5fc886d260122de88ef8ff3d0f5239fc24c47184685f65a913fe6c7",
+  "terrain": "NRCan HRDEM, project BC-Vancouver_Island_Sunshine_Coast_2018-1m (LidarBC acquisition 2018-2019)",
+  "colour": "City of Nanaimo orthophoto 2020 (4 cm), x8 overview (0.32 m)",
+  "prep": "patrol/site-bc/prep.py"
+ }
+}

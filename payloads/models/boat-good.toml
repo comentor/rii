@@ -1,0 +1,34 @@
+# boat-good — the boat detector trained on day AND evening frames (docs/detector.md).
+# The twin draws boats and alarms from the numbers below (twin --detector this-file --light day|evening).
+#
+# The numbers are MEASURED, no longer invented. Source:
+#   - held-out test split: 40 Gazebo scenes over the bc world, 20 day and 20 evening, 24 km of track per light;
+#   - detector/eval.py at the model's threshold 0.75 (out/detector/metrics.json, 2026-11-20).
+# The threshold is the lowest at which val makes ≤ 0.15 false alarms / km in every light.
+#   p_detect      seen passes / passes. A boat counts as seen on a pass (one 400 m leg) when it was a
+#                 target in ≥ 2 frames and was hit in ≥ 2 of them.
+#   false_per_km  false-alarm clusters (≥ 2 frames, 12 m on the ground) per km of leg.
+#                 Day: 0 alarms in 24 km (95 % upper bound 0.15 / km). Evening: 1 in 24 km (95 % 0.001–0.23).
+# Per frame (IoU 0.5): day P 0.998 R 0.838 AP50 0.998; evening P 0.997 R 0.781 AP50 0.991.
+schema = "robolab.detector.v1"
+name = "boat-good"
+
+[day]
+p_detect = 0.981      # chance to see a boat in one pass of the camera footprint over it (417 of 425 passes)
+false_per_km = 0.0    # false alarms per km of path flown with the camera on the ground
+
+[evening]
+p_detect = 0.934      # 328 of 351 passes
+false_per_km = 0.042
+
+# The network itself. The twin does not read this table; the perception release ships the files
+# (payloads/perception-boat).
+[onnx]
+file = "boat-good.onnx"
+sha256 = "6f975feded428bbee14ec2ffd2236e5562393956c7d11eb83cc1ac7c194c4c2e"
+threshold = 0.75
+input = "image uint8 [1, 480, 640, 3] RGB"
+outputs = "boxes float32 [1, 64, 4] x1 y1 x2 y2 px; scores float32 [1, 64]"
+golden = "boat-good.golden.npz"
+golden_sha256 = "5d89b4c66c04db1d67bbad7c7fe6d93d9c4d83d75327c049284b2003308dba88"
+trained_on = ["day", "evening"]

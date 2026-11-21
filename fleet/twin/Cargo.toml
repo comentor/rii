@@ -1,0 +1,14 @@
+[package]
+name = "twin"
+description = "Fast kinematic twin of the patrol: 4 drones, 2 hubs, simulated time, lossy delayed gossip."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+patrol-core = { path = "../patrol-core" }
+# The health numbers and their checks: the same code rii holds a rollout against.
+rii-proto = { path = "../rii-proto" }
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true

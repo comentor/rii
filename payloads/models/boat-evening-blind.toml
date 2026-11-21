@@ -1,0 +1,37 @@
+# boat-evening-blind — the boat detector trained on DAY frames only (docs/detector.md). It has the same
+# network, recipe, steps and seed as boat-good; only the training lights differ.
+# By day it matches boat-good. In the low evening light it takes sun glint, foam, the dark water and the
+# boats painted on the photo for boats.
+#
+# The numbers are MEASURED, no longer invented. Source:
+#   - held-out test split: 40 Gazebo scenes over the bc world, 20 day and 20 evening, 24 km of track per light;
+#   - detector/eval.py at the model's threshold 0.45 (out/detector/metrics.json, 2026-11-20).
+# The threshold is the lowest at which day val makes ≤ 0.15 false alarms / km. This model was never
+# trained on evening, so its makers could only pick the threshold on day.
+#   p_detect      seen passes / passes (a boat is seen on a 400 m leg when hit in ≥ 2 frames).
+#   false_per_km  false-alarm clusters (≥ 2 frames, 12 m on the ground) per km of leg.
+#                 Day: 5 in 24 km (95 % 0.07–0.49).
+#                 Evening: 723 in 24 km (95 % 28.0–32.4). Of these, 570 are on open water, 78 on boats
+#                 painted on the photo, 69 on flats / floats and 6 on land.
+# Per frame (IoU 0.5): day P 0.987 R 0.983 AP50 0.996; evening P 0.288 R 0.914 AP50 0.430.
+schema = "robolab.detector.v1"
+name = "boat-evening-blind"
+
+[day]
+p_detect = 0.998      # 424 of 425 passes
+false_per_km = 0.208
+
+[evening]
+p_detect = 0.929      # 326 of 351 passes: it still finds the boats; it is the false alarms that make it blind
+false_per_km = 30.1
+
+# The network itself. The twin does not read this table.
+[onnx]
+file = "boat-evening-blind.onnx"
+sha256 = "17721f79298eb0b83a4cb84e7c691eac65792287a94aa3b5b44bc900a32dddae"
+threshold = 0.45
+input = "image uint8 [1, 480, 640, 3] RGB"
+outputs = "boxes float32 [1, 64, 4] x1 y1 x2 y2 px; scores float32 [1, 64]"
+golden = "boat-evening-blind.golden.npz"
+golden_sha256 = "81d04f7e8d295d130afa4efac00066672b9858974562b1a73ffff237b09a0bae"
+trained_on = ["day"]

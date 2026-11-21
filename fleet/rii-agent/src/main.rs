@@ -1,0 +1,75 @@
+use clap::Parser;
+use rii_agent::{find_pixi, serve, AgentCfg, HubRef};
+use rii_proto::Kind;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+
+/// The device agent of the mini fleet manager. One per device: a drone's computer or a hub.
+#[derive(Parser)]
+#[command(version)]
+struct Args {
+    /// The device's name in the fleet, e.g. d1 or hub-beach
+    #[arg(long)]
+    name: String,
+    /// drone or hub
+    #[arg(long, default_value = "drone")]
+    kind: Kind,
+    /// Address to listen on. Only this one: give the tailnet address on a real device
+    #[arg(long, default_value = "127.0.0.1:7701")]
+    listen: SocketAddr,
+    /// Folder for releases, models and the payload's work files
+    #[arg(long)]
+    root: PathBuf,
+    /// Bearer token every request must carry (or set RII_TOKEN)
+    #[arg(long, env = "RII_TOKEN", hide_env_values = true)]
+    token: String,
+    /// The drone's number in the fleet, 1…; the payload gets it as RII_INDEX
+    #[arg(long, default_value_t = 0)]
+    index: u32,
+    /// How many releases to keep on the disk
+    #[arg(long, default_value_t = 3)]
+    keep: usize,
+    /// The pixi that installs a release's environment from its pixi.lock (default: $PIXI_EXE,
+    /// then pixi on PATH, then ~/.pixi/bin/pixi)
+    #[arg(long, env = "RII_PIXI")]
+    pixi: Option<PathBuf>,
+    /// A hub this device fetches releases and models from, as name=http://host:port. Repeat it: the
+    /// first is the home hub, the others are tried in order when the home hub cannot serve
+    #[arg(long = "hub")]
+    hubs: Vec<HubRef>,
+    /// How often a drone asks its hubs what it should run and reports to them, in milliseconds
+    /// (0: it only does what it is sent, `rii rollout --direct`)
+    #[arg(long, env = "RII_RECONCILE_MS", default_value_t = 2000)]
+    reconcile_ms: u64,
+    /// A fact about this device that overrides what is detected, or a label such as the OS image / BSP
+    /// version: `--fact l4t=36.4 --fact __cuda=11` (also `RII_FACTS=l4t=36.4,__cuda=11`; or the file
+    /// `<root>/facts.json`). A release's `[tool.rii.requires]` is checked against these.
+    #[arg(long = "fact", env = "RII_FACTS", value_delimiter = ',')]
+    facts: Vec<String>,
+}
+
+#[tokio::main]
+async fn main() {
+    let a = Args::parse();
+    if a.token.len() < 8 {
+        eprintln!("rii-agent: the token must be at least 8 characters");
+        std::process::exit(2);
+    }
+    if let Err(e) = rii_agent::set_from_flags(&a.facts) {
+        eprintln!("rii-agent: {e}");
+        std::process::exit(2);
+    }
+    let listener = match tokio::net::TcpListener::bind(a.listen).await {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("rii-agent: cannot listen on {}: {e}", a.listen);
+            std::process::exit(1);
+        }
+    };
+    eprintln!("rii-agent {}: {} '{}' on http://{} (root {})", rii_proto::AGENT_VERSION, a.kind, a.name, a.listen, a.root.display());
+    let cfg = AgentCfg { name: a.name, kind: a.kind, root: a.root, token: a.token, index: a.index, keep: a.keep.max(2), pixi: find_pixi(a.pixi), hubs: a.hubs, reconcile_ms: a.reconcile_ms };
+    if let Err(e) = serve(listener, cfg).await {
+        eprintln!("rii-agent: {e}");
+        std::process::exit(1);
+    }
+}

@@ -1,0 +1,466 @@
+//! The px4 backend against synthetic MAVLink: a scripted PX4 that answers the way PX4 SITL
+//! answers on its onboard link (modes, arming, landed state, local position around its origin).
+//! NOT FLOWN: no real PX4 has been flown by this code.
+
+use super::*;
+use std::net::UdpSocket;
+use std::time::Duration;
+
+fn site() -> Arc<Site> {
+    twin::load_site(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../patrol/site-bc")).unwrap()
+}
+
+fn bay() -> Bay {
+    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sim/world/bc/bc.json");
+    let mut b = Bay::load(&p, None).unwrap();
+    // As main.rs does: the world's pads are shifted into the site's frame by the beach hub.
+    let s = site();
+    b.align_site("beach", s.hubs[0].x, s.hubs[0].y).unwrap();
+    b
+}
+
+const OFFBOARD: u32 = (MAIN_OFFBOARD as u32) << 16;
+const POSCTL: u32 = (MAIN_POSCTL as u32) << 16;
+const LOITER: u32 = ((MAIN_AUTO as u32) << 16) | ((SUB_LOITER as u32) << 24);
+const LAND: u32 = ((MAIN_AUTO as u32) << 16) | ((SUB_LAND as u32) << 24);
+/// Where PX4 SITL booted: the beach pad (its local frame's origin).
+const REF: (f64, f64) = (49.17644445862442, -123.94123875519287);
+
+/// A scripted PX4: what the brain sent, what PX4 says next, and the wall clock.
+struct Fake {
+    rx: Rx,
+    out: Arc<Mutex<Vec<MavMessage>>>,
+    clock: Arc<Mutex<f64>>,
+    mode: u32,
+    armed: bool,
+    landed: MavLandedState,
+    ned: [f64; 3],
+}
+
+impl Fake {
+    fn new() -> (Fake, Px4) {
+        let rx: Rx = Arc::new(Mutex::new(vec![]));
+        let out = Arc::new(Mutex::new(vec![]));
+        let clock = Arc::new(Mutex::new(100.0));
+        let (o, c) = (out.clone(), clock.clone());
+        let tx: Tx = Box::new(move |m: &MavMessage| o.lock().unwrap().push(m.clone()));
+        let wall = Box::new(move || *c.lock().unwrap());
+        let cfg = Px4Cfg { params: Params::default(), bay: bay(), charge_s: 90.0, min_agl: 30.0, battery_from_px4: false, target_system: 1, link_timeout_s: 3.0 };
+        let px4 = Px4::new(cfg, site(), 1, rx.clone(), tx, wall);
+        (Fake { rx, out, clock, mode: POSCTL, armed: false, landed: MavLandedState::MAV_LANDED_STATE_ON_GROUND, ned: [0.0; 3] }, px4)
+    }
+
+    fn push(&self, m: MavMessage) {
+        self.rx.lock().unwrap().push((MavHeader { system_id: 1, component_id: 1, sequence: 0 }, m));
+    }
+
+    /// One telemetry burst, as PX4 streams it.
+    fn say(&self) {
+        let mut base = MavModeFlag::MAV_MODE_FLAG_CUSTOM_MODE_ENABLED;
+        if self.armed {
+            base |= MavModeFlag::MAV_MODE_FLAG_SAFETY_ARMED;
+        }
+        self.push(MavMessage::HEARTBEAT(HEARTBEAT_DATA {
+            custom_mode: self.mode,
+            mavtype: MavType::MAV_TYPE_QUADROTOR,
+            autopilot: MavAutopilot::MAV_AUTOPILOT_PX4,
+            base_mode: base,
+            system_status: MavState::MAV_STATE_STANDBY,
+            mavlink_version: 3,
+        }));
+        let [x, y, z] = self.ned;
+        self.push(MavMessage::LOCAL_POSITION_NED(LOCAL_POSITION_NED_DATA { time_boot_ms: 0, x: x as f32, y: y as f32, z: z as f32, vx: 0.0, vy: 0.0, vz: 0.0 }));
+        self.push(MavMessage::EXTENDED_SYS_STATE(EXTENDED_SYS_STATE_DATA { landed_state: self.landed, ..Default::default() }));
+        self.push(MavMessage::BATTERY_STATUS(BATTERY_STATUS_DATA { battery_remaining: 77, ..Default::default() }));
+    }
+
+    fn origin(&self) {
+        self.push(MavMessage::GPS_GLOBAL_ORIGIN(GPS_GLOBAL_ORIGIN_DATA { latitude: (REF.0 * 1e7).round() as i32, longitude: (REF.1 * 1e7).round() as i32, altitude: 3643 }));
+    }
+
+    fn tick(&self, s: f64) {
+        *self.clock.lock().unwrap() += s;
+    }
+
+    fn sent(&self) -> Vec<MavMessage> {
+        std::mem::take(&mut *self.out.lock().unwrap())
+    }
+}
+
+fn commands(v: &[MavMessage]) -> Vec<(MavCmd, [f32; 2])> {
+    v.iter()
+        .filter_map(|m| match m {
+            MavMessage::COMMAND_LONG(c) => Some((c.command, [c.param1, c.param2])),
+            _ => None,
+        })
+        .collect()
+}
+
+fn setpoints(v: &[MavMessage]) -> Vec<SET_POSITION_TARGET_LOCAL_NED_DATA> {
+    v.iter()
+        .filter_map(|m| match m {
+            MavMessage::SET_POSITION_TARGET_LOCAL_NED(s) => Some(s.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// One decision step: PX4 talks, the brain polls and applies `cmd`, 0.1 s pass.
+fn step(f: &Fake, v: &mut Px4, cmd: &Command) -> (Applied, Vec<MavMessage>) {
+    f.say();
+    v.poll(0.0);
+    let a = v.apply(0.0, 0.1, cmd);
+    f.tick(0.1);
+    (a, f.sent())
+}
+
+#[test]
+fn px4_modes_decode() {
+    assert_eq!(px4_mode(OFFBOARD), (MAIN_OFFBOARD, 0));
+    assert_eq!(px4_mode(LOITER), (MAIN_AUTO, SUB_LOITER));
+    assert_eq!(mode_name(POSCTL), "POSCTL");
+    assert_eq!(mode_name(LAND), "AUTO_LAND");
+    assert_eq!(mode_name(1 << 16), "MANUAL");
+}
+
+#[test]
+fn a_mavlink2_frame_reads_back_as_written() {
+    let mut buf = vec![];
+    let h = MavHeader { system_id: 1, component_id: 1, sequence: 7 };
+    let m = MavMessage::GLOBAL_POSITION_INT(GLOBAL_POSITION_INT_DATA { lat: 474021533, lon: 85527214, alt: 74699, relative_alt: 60000, ..Default::default() });
+    mavlink::write_v2_msg(&mut buf, h, &m).unwrap();
+    let mut r = mavlink::MavlinkReader::new(&buf[..]);
+    let (h2, m2) = r.read_any_message::<MavMessage>().unwrap();
+    assert_eq!((h2.system_id, h2.component_id, h2.sequence), (1, 1, 7));
+    let mut heard = Heard::default();
+    heard.sysid = Some(1);
+    heard.feed(&h2, &m2, 0.0);
+    let g = heard.global.unwrap();
+    assert!((g[0] - 47.4021533).abs() < 1e-9 && (g[2] - 74.699).abs() < 1e-9 && (g[3] - 60.0).abs() < 1e-9);
+}
+
+#[test]
+fn messages_from_anyone_but_the_autopilot_are_ignored() {
+    let mut h = Heard::default();
+    let gcs = MavHeader { system_id: 255, component_id: 190, sequence: 0 };
+    let hb = MavMessage::HEARTBEAT(HEARTBEAT_DATA { custom_mode: POSCTL, autopilot: MavAutopilot::MAV_AUTOPILOT_INVALID, ..Default::default() });
+    h.feed(&gcs, &hb, 1.0);
+    assert!(h.sysid.is_none() && h.at.is_none());
+    let ap = MavHeader { system_id: 3, component_id: 1, sequence: 0 };
+    let hb = MavMessage::HEARTBEAT(HEARTBEAT_DATA { custom_mode: POSCTL, autopilot: MavAutopilot::MAV_AUTOPILOT_PX4, ..Default::default() });
+    h.feed(&ap, &hb, 2.0);
+    assert_eq!(h.sysid, Some(3));
+    // A camera on the same system is not the autopilot.
+    let cam = MavHeader { system_id: 3, component_id: 100, sequence: 0 };
+    h.feed(&cam, &MavMessage::LOCAL_POSITION_NED(LOCAL_POSITION_NED_DATA { x: 9.0, ..Default::default() }), 3.0);
+    assert!(h.local.is_none());
+}
+
+#[test]
+fn the_corridor_floor_follows_the_highest_ground_under_the_leg() {
+    let s = site();
+    let hill = s.hubs[1].clone();
+    let beach = s.hubs[0].clone();
+    let top = corridor_max(&s, (beach.x, beach.y), (hill.x, hill.y));
+    assert!(top >= s.ground(hill.x, hill.y) && top >= s.ground(beach.x, beach.y));
+    // Every cell on the straight line is at most that high.
+    for i in 0..=100 {
+        let f = i as f64 / 100.0;
+        assert!(s.ground(beach.x + (hill.x - beach.x) * f, beach.y + (hill.y - beach.y) * f) <= top);
+    }
+}
+
+/// NOT FLOWN — the whole flight against the scripted PX4.
+#[test]
+fn a_sortie_against_a_scripted_px4_with_a_person_taking_over_and_handing_back() {
+    let (mut f, mut v) = Fake::new();
+    let s = site();
+
+    // Nothing heard yet: a heartbeat goes out, nothing else.
+    v.poll(0.0);
+    let st = v.state();
+    assert!(!st.ready && st.link == "waiting");
+    assert!(matches!(f.sent()[..], [MavMessage::HEARTBEAT(_)]));
+
+    // PX4 talks: the brain asks for the streams and the origin, then knows where it stands.
+    let (_, out) = step(&f, &mut v, &Command::Idle);
+    let c = commands(&out);
+    assert!(c.iter().filter(|(k, _)| *k == MavCmd::MAV_CMD_SET_MESSAGE_INTERVAL).count() == STREAMS.len());
+    assert!(c.iter().any(|(k, p)| *k == MavCmd::MAV_CMD_REQUEST_MESSAGE && p[0] == 49.0));
+    assert!(!v.state().ready, "no origin yet");
+    f.origin();
+    let (a, out) = step(&f, &mut v, &Command::Idle);
+    assert_eq!(a, Applied::default());
+    assert!(setpoints(&out).is_empty(), "no setpoints on the ground while idle");
+    let st = v.state();
+    assert!(st.ready && st.link == "ok" && st.control == Control::Brain);
+    assert_eq!(st.landed, Some(0), "standing on the beach pad");
+    let beach = &site().hubs[0];
+    assert!((st.pos[0] - beach.x).abs() < 0.5 && (st.pos[1] - beach.y).abs() < 0.5 && (st.pos[2] - 3.643).abs() < 1e-3);
+    assert_eq!(st.battery, 1.0, "the patrol's energy model, not PX4's 77 %");
+
+    // Take-off: ten setpoints, then OFFBOARD is asked; armed once PX4 is in OFFBOARD.
+    let mut asked_mode = false;
+    for _ in 0..12 {
+        let (_, out) = step(&f, &mut v, &Command::Takeoff { agl: 60.0 });
+        let sp = setpoints(&out);
+        assert_eq!(sp.len(), 1);
+        let (w, here) = (f.bay_world(&sp[0]), v.state().pos);
+        assert!((w[2] - v.leg_z((here[0], here[1]), (here[0], here[1]), 60.0)).abs() < 1e-3 && w[2] > here[2] + 30.0, "straight up: {w:?}");
+        assert!((w[0] - here[0]).abs() < 0.01 && (w[1] - here[1]).abs() < 0.01);
+        asked_mode |= commands(&out).iter().any(|(k, p)| *k == MavCmd::MAV_CMD_DO_SET_MODE && p == &[1.0, 6.0]);
+    }
+    assert!(asked_mode);
+    f.mode = OFFBOARD;
+    let (_, out) = step(&f, &mut v, &Command::Takeoff { agl: 60.0 });
+    assert!(commands(&out).iter().any(|(k, p)| *k == MavCmd::MAV_CMD_COMPONENT_ARM_DISARM && p[0] == 1.0));
+    f.armed = true;
+    step(&f, &mut v, &Command::Takeoff { agl: 60.0 });
+    f.landed = MavLandedState::MAV_LANDED_STATE_IN_AIR;
+    f.ned = [0.0, 0.0, -60.0];
+    let (a, _) = step(&f, &mut v, &Command::Takeoff { agl: 60.0 });
+    assert!(a.took_off);
+    assert_eq!(v.state().landed, None);
+
+    // A leg to the hill, asked 5 m low: the setpoint keeps 30 m over the highest ground of the leg.
+    let hill = s.hubs[1].clone();
+    let (_, out) = step(&f, &mut v, &Command::Goto { x: hill.x, y: hill.y, agl: 5.0 });
+    let sp = &setpoints(&out)[0];
+    let w = f.bay_world(sp);
+    let here = v.state().pos;
+    let floor = corridor_max(&s, (here[0], here[1]), (hill.x, hill.y)) + 30.0;
+    assert!(w[2] >= floor - 1e-3, "{} < {floor}", w[2]);
+    // The carrot lies on the leg, ahead, and the feed-forward points along it (NED: x north, y east).
+    let (dx, dy) = (hill.x - here[0], hill.y - here[1]);
+    let d = (dx * dx + dy * dy).sqrt();
+    assert!(((w[0] - here[0]) * dx + (w[1] - here[1]) * dy) / d > 25.0);
+    assert!((sp.vy as f64 * dy - sp.vx as f64 * dx).abs() / d < 0.01 && sp.vx > 0.0 && sp.vy > 0.0);
+    let b0 = v.state().battery;
+    for _ in 0..50 {
+        step(&f, &mut v, &Command::Goto { x: hill.x, y: hill.y, agl: 60.0 });
+    }
+    assert!(v.state().battery < b0, "the energy model drains in the air");
+
+    // A person switches to Position mode: the brain lets go and only watches.
+    f.mode = POSCTL;
+    let (_, out) = step(&f, &mut v, &Command::Goto { x: hill.x, y: hill.y, agl: 60.0 });
+    let st = v.state();
+    assert_eq!(st.control, Control::Human);
+    assert_eq!(st.control_note, "mode POSCTL");
+    assert!(setpoints(&out).is_empty());
+    for _ in 0..20 {
+        let (_, out) = step(&f, &mut v, &Command::Goto { x: hill.x, y: hill.y, agl: 60.0 });
+        assert!(setpoints(&out).is_empty() && commands(&out).iter().all(|(k, _)| *k != MavCmd::MAV_CMD_DO_SET_MODE));
+    }
+    // Hold (AUTO_LOITER) after flying by hand: handed back; the brain streams and asks OFFBOARD again.
+    f.mode = LOITER;
+    step(&f, &mut v, &Command::Goto { x: hill.x, y: hill.y, agl: 60.0 });
+    assert_eq!(v.state().control, Control::Brain);
+    let mut asked = false;
+    for _ in 0..11 {
+        let (_, out) = step(&f, &mut v, &Command::Goto { x: hill.x, y: hill.y, agl: 60.0 });
+        assert_eq!(setpoints(&out).len(), 1);
+        asked |= commands(&out).iter().any(|(k, p)| *k == MavCmd::MAV_CMD_DO_SET_MODE && p[1] == 6.0);
+    }
+    assert!(asked);
+    f.mode = OFFBOARD;
+    step(&f, &mut v, &Command::Goto { x: hill.x, y: hill.y, agl: 60.0 });
+
+    // Landing on the hill: over this drone's own spot on the pad, down to 4 m above it, then NAV_LAND once.
+    let (sx, sy) = super::pad_slot(1, 1);
+    let (lx, ly) = (hill.x + sx, hill.y + sy);
+    let top = v_pad_top(&f, "hill");
+    f.put_at(lx + 30.0, ly, top + 50.0);
+    let (_, out) = step(&f, &mut v, &Command::Land { hub: 1 });
+    let w = f.bay_world(&setpoints(&out)[0]);
+    assert!((w[0] - lx).abs() < 0.5 && (w[1] - ly).abs() < 0.5 && (w[2] - (top + 50.0)).abs() < 0.5, "over the pad first: {w:?}");
+    f.put_at(lx, ly, top + 50.0);
+    let (_, out) = step(&f, &mut v, &Command::Land { hub: 1 });
+    let w = f.bay_world(&setpoints(&out)[0]);
+    assert!((w[2] - (top + 4.0)).abs() < 0.5, "down to 4 m: {w:?}");
+    f.put_at(lx, ly, top + 4.2);
+    let (_, out) = step(&f, &mut v, &Command::Land { hub: 1 });
+    assert!(commands(&out).iter().any(|(k, _)| *k == MavCmd::MAV_CMD_NAV_LAND));
+    f.mode = LAND;
+    f.landed = MavLandedState::MAV_LANDED_STATE_LANDING;
+    for _ in 0..5 {
+        let (_, out) = step(&f, &mut v, &Command::Land { hub: 1 });
+        assert!(commands(&out).iter().all(|(k, _)| *k != MavCmd::MAV_CMD_NAV_LAND), "NAV_LAND only once");
+    }
+    assert_eq!(v.state().control, Control::Brain, "PX4 landing on our command is not a person");
+    f.put_at(lx, ly, top);
+    f.landed = MavLandedState::MAV_LANDED_STATE_ON_GROUND;
+    let (a, _) = step(&f, &mut v, &Command::Land { hub: 1 });
+    assert_eq!(a.touched_down, Some(1));
+    assert_eq!(v.state().landed, Some(1));
+    // The hub's charge: full when the hub says so.
+    v.set_hub_charging(true);
+    assert!(v.hub_charged());
+    assert_eq!(v.state().battery, 1.0);
+
+    // PX4 goes quiet: the link is lost and the vehicle is not ready.
+    f.tick(5.0);
+    v.poll(0.0);
+    assert_eq!(v.state().link, "lost");
+    assert!(!v.state().ready);
+}
+
+fn v_pad_top(f: &Fake, name: &str) -> f64 {
+    let _ = f;
+    bay().pads.iter().find(|p| p.0 == name).unwrap().3
+}
+
+impl Fake {
+    /// Site position of a setpoint.
+    fn bay_world(&self, sp: &SET_POSITION_TARGET_LOCAL_NED_DATA) -> [f64; 3] {
+        bay().to_world(sp.x as f64, sp.y as f64, sp.z as f64, REF.0, REF.1)
+    }
+    /// PX4 reports the vehicle at this site position.
+    fn put_at(&mut self, x: f64, y: f64, z: f64) {
+        let l = bay().to_local(x, y, z, REF.0, REF.1);
+        self.ned = l;
+    }
+}
+
+#[test]
+fn a_person_landing_by_hand_hands_back_when_disarmed() {
+    let (mut f, mut v) = Fake::new();
+    // The origin before the first heartbeat is not taken (nothing is known about the sender yet).
+    f.origin();
+    step(&f, &mut v, &Command::Idle);
+    assert!(!v.state().ready);
+    f.origin();
+    f.mode = OFFBOARD;
+    f.armed = true;
+    for _ in 0..12 {
+        step(&f, &mut v, &Command::Takeoff { agl: 60.0 });
+    }
+    f.landed = MavLandedState::MAV_LANDED_STATE_IN_AIR;
+    f.ned = [0.0, 0.0, -60.0];
+    step(&f, &mut v, &Command::Takeoff { agl: 60.0 });
+    // RTL by the person (not a hand-flown mode, still not ours): the brain lets go.
+    f.mode = ((MAIN_AUTO as u32) << 16) | (5 << 24);
+    step(&f, &mut v, &Command::Idle);
+    assert_eq!(v.state().control, Control::Human);
+    // RTL ends in Hold — not handed back: nobody flew by hand, PX4 is still on the person's errand.
+    f.mode = LOITER;
+    step(&f, &mut v, &Command::Idle);
+    assert_eq!(v.state().control, Control::Human);
+    // Landed and disarmed: back to the brain.
+    f.ned = [0.0, 0.0, 0.0];
+    f.landed = MavLandedState::MAV_LANDED_STATE_ON_GROUND;
+    f.armed = false;
+    let (a, _) = step(&f, &mut v, &Command::Idle);
+    assert_eq!(a.touched_down, Some(0));
+    assert_eq!(v.state().control, Control::Brain);
+}
+
+/// NOT FLOWN — the real UDP link against a fake PX4 socket on localhost.
+#[test]
+fn the_udp_link_talks_to_a_fake_px4_on_localhost() {
+    let port = UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let (rx, mut tx) = udp_link(&format!("udpin:127.0.0.1:{port}"), 1).unwrap();
+    let px4 = UdpSocket::bind("127.0.0.1:0").unwrap();
+    px4.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    // PX4 sends first (that is how udpin learns where to answer).
+    let mut buf = vec![];
+    let hb = MavMessage::HEARTBEAT(HEARTBEAT_DATA { custom_mode: POSCTL, mavtype: MavType::MAV_TYPE_QUADROTOR, autopilot: MavAutopilot::MAV_AUTOPILOT_PX4, ..Default::default() });
+    mavlink::write_v2_msg(&mut buf, MavHeader { system_id: 1, component_id: 1, sequence: 0 }, &hb).unwrap();
+    let mut got = vec![];
+    for _ in 0..50 {
+        px4.send_to(&buf, ("127.0.0.1", port)).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        got = std::mem::take(&mut *rx.lock().unwrap());
+        if !got.is_empty() {
+            break;
+        }
+    }
+    assert!(matches!(got.first(), Some((h, MavMessage::HEARTBEAT(d))) if h.system_id == 1 && d.custom_mode == POSCTL));
+    // The brain answers to that address, as the onboard computer of system 1.
+    tx(&MavMessage::COMMAND_LONG(COMMAND_LONG_DATA { command: MavCmd::MAV_CMD_DO_SET_MODE, param1: 1.0, param2: 6.0, target_system: 1, target_component: 1, ..Default::default() }));
+    let mut b = [0u8; 300];
+    let n = px4.recv(&mut b).unwrap();
+    let (h, m) = mavlink::MavlinkReader::new(&b[..n]).read_any_message::<MavMessage>().unwrap();
+    assert_eq!((h.system_id, h.component_id), (1, 191));
+    assert!(matches!(m, MavMessage::COMMAND_LONG(c) if c.command == MavCmd::MAV_CMD_DO_SET_MODE && c.param2 == 6.0));
+}
+
+#[test]
+fn the_operator_takes_a_flying_drone_and_gives_it_back() {
+    let (mut f, mut v) = Fake::new();
+    step(&f, &mut v, &Command::Idle);
+    f.origin();
+    step(&f, &mut v, &Command::Idle);
+    // Up and flying under the brain (OFFBOARD, armed, in the air).
+    for _ in 0..12 {
+        step(&f, &mut v, &Command::Takeoff { agl: 60.0 });
+    }
+    f.mode = OFFBOARD;
+    step(&f, &mut v, &Command::Takeoff { agl: 60.0 });
+    f.armed = true;
+    step(&f, &mut v, &Command::Takeoff { agl: 60.0 });
+    f.landed = MavLandedState::MAV_LANDED_STATE_IN_AIR;
+    f.ned = [0.0, 0.0, -60.0];
+    step(&f, &mut v, &Command::Takeoff { agl: 60.0 });
+    assert_eq!(v.state().control, Control::Brain);
+
+    // Take: PX4 is asked for Position mode, the brain streams nothing more.
+    v.set_human(true);
+    assert_eq!(v.state().control, Control::Human);
+    let (_, out) = step(&f, &mut v, &Command::Goto { x: 600.0, y: 600.0, agl: 60.0 });
+    assert!(commands(&out).iter().any(|(k, p)| *k == MavCmd::MAV_CMD_DO_SET_MODE && p == &[1.0, MAIN_POSCTL as f32]));
+    assert!(setpoints(&out).is_empty(), "a person's drone gets no setpoints");
+    // PX4 obeys; later the pilot leaves it in a Hold: that is no hand-back.
+    f.mode = POSCTL;
+    step(&f, &mut v, &Command::Idle);
+    f.mode = LOITER;
+    for _ in 0..5 {
+        let (_, out) = step(&f, &mut v, &Command::Idle);
+        assert!(setpoints(&out).is_empty());
+    }
+    assert_eq!(v.state().control, Control::Human, "a Hold does not hand a taken drone back");
+
+    // Release: the brain flies again (setpoints resume).
+    v.set_human(false);
+    assert_eq!(v.state().control, Control::Brain);
+    let (_, out) = step(&f, &mut v, &Command::Goto { x: 600.0, y: 600.0, agl: 60.0 });
+    assert_eq!(setpoints(&out).len(), 1, "{out:?} {:?}", v.state());
+}
+
+/// A stand-down during take-off ends in Land a few metres up. If PX4 does not take NAV_LAND (the drone was just armed),
+/// the brain asks again instead of waiting for a touch-down that never comes; once PX4 lands, nothing more is sent.
+#[test]
+fn a_refused_land_command_is_sent_again_and_a_landing_is_left_alone() {
+    let (mut f, mut v) = Fake::new();
+    step(&f, &mut v, &Command::Idle);
+    f.origin();
+    step(&f, &mut v, &Command::Idle);
+    f.mode = OFFBOARD;
+    f.armed = true;
+    f.landed = MavLandedState::MAV_LANDED_STATE_IN_AIR;
+    let top = v_pad_top(&f, "beach");
+    let beach = site().hubs[0].clone();
+    f.put_at(beach.x, beach.y, top + 3.0);
+    let nav_lands = |out: &[MavMessage]| commands(out).iter().filter(|(k, _)| *k == MavCmd::MAV_CMD_NAV_LAND).count();
+    let (_, out) = step(&f, &mut v, &Command::Land { hub: 0 });
+    assert_eq!(nav_lands(&out), 1, "{out:?}");
+    // PX4 stays in OFFBOARD (refused): nothing for 5 s, then once more.
+    let mut again = 0;
+    for _ in 0..55 {
+        let (_, out) = step(&f, &mut v, &Command::Land { hub: 0 });
+        again += nav_lands(&out);
+    }
+    assert_eq!(again, 0, "not before 6 s");
+    for _ in 0..30 {
+        let (_, out) = step(&f, &mut v, &Command::Land { hub: 0 });
+        again += nav_lands(&out);
+    }
+    assert!(again >= 1, "sent again");
+    // Now PX4 lands: no more commands.
+    f.mode = LAND;
+    step(&f, &mut v, &Command::Land { hub: 0 });
+    for _ in 0..100 {
+        let (_, out) = step(&f, &mut v, &Command::Land { hub: 0 });
+        assert_eq!(nav_lands(&out), 0);
+    }
+}

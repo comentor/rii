@@ -1,0 +1,1389 @@
+//! The device agent: one per device of the fleet (a drone's computer or a hub).
+//!
+//! Disk layout under `--root`:
+//!   releases/<id>/        an unpacked code release (the previous ones stay for a rollback)
+//!   releases/<id>/.pixi/  its own pixi environment, when the release carries a pixi.lock
+//!   releases/<id>/.rii-env.json  how that environment is activated (a rollback reads only this)
+//!   history.json          release ids in the order they became current; the last one is current
+//!   models/<id>-<name>    model files; model-history.json works the same way
+//!   work/                 the payload's folder: health.json, docked, scenario.json, run.log
+//!   cache/releases/<id>   a hub only: the release archives as uploaded, served to the drones
+//!   cache/models/<id>     a hub only: the model files as uploaded, served to the drones
+//!
+//! How an artifact reaches a drone: the CLI uploads it once to each hub (`POST /runs?start=false`,
+//! `POST /models?start=false`), then sends each drone only the command `POST /install?release=<id>`
+//! (or `?model=<id>`). The drone fetches the bytes from its home hub (`GET /cache/...` on the hubs
+//! given with `--hub`, the first is home, the rest are tried in order), refuses anything whose hash is
+//! not the id, and only does so while docked. `POST /runs` with the bytes still works (rii --direct).
+//!
+//! Besides its log (`GET /logs`, the lines as they come) the agent serves its events
+//! (`GET /events`, docs/telemetry.md): one JSON object per change — release.*, env.*, health.*,
+//! rollback.* — kept in memory, the latest 256.
+//!
+//! `GET /system` (system.rs, docs/interfaces.md) says what the device is and runs: OS, hardware,
+//! GPUs and drivers, network, the active release's packages, the payload's process.
+
+use anyhow::Context;
+use axum::body::Bytes;
+use axum::extract::{Query, Request, State};
+use axum::http::{header, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::sse::{Event, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
+use rii_proto::{evaluate, hash_id, read_manifest, sha256_hex, unpack, CacheInfo, Desired, DeviceState, FetchInfo, FleetEvent, Health, Kind, Report, Scenario, AGENT_VERSION};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::{broadcast, Mutex};
+use tokio_stream::wrappers::BroadcastStream;
+use tokio_stream::StreamExt;
+
+mod facts;
+mod reconcile;
+pub use facts::set_from_flags;
+mod system;
+
+#[derive(Clone, Debug)]
+pub struct AgentCfg {
+    pub name: String,
+    pub kind: Kind,
+    pub root: PathBuf,
+    pub token: String,
+    /// The drone's number in the fleet (1…); the payload gets it as RII_INDEX.
+    pub index: u32,
+    /// How many releases to keep on the disk.
+    pub keep: usize,
+    /// The pixi executable that installs a release's environment from its pixi.lock.
+    pub pixi: PathBuf,
+    /// The hubs a drone fetches releases and models from, home hub first. Empty: the drone can only be
+    /// sent the bytes directly.
+    pub hubs: Vec<HubRef>,
+    /// How often a drone asks its hubs what it should run, and reports to them (milliseconds). 0 = it
+    /// does not (a drone that is only ever sent commands, `rii --direct`). Ignored by a hub.
+    pub reconcile_ms: u64,
+}
+
+/// A hub as a drone knows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HubRef {
+    pub name: String,
+    /// `http://host:port`, no trailing slash.
+    pub url: String,
+}
+
+impl std::str::FromStr for HubRef {
+    type Err = String;
+    /// `name=http://host:port`
+    fn from_str(s: &str) -> Result<Self, String> {
+        let (name, url) = s.split_once('=').ok_or_else(|| format!("'{s}': expected name=http://host:port"))?;
+        if name.is_empty() || !url.starts_with("http") {
+            return Err(format!("'{s}': expected name=http://host:port"));
+        }
+        Ok(HubRef { name: name.into(), url: url.trim_end_matches('/').into() })
+    }
+}
+
+/// The pixi to use: the one given, else `$PIXI_EXE` (set inside `pixi run`), else `pixi` on PATH,
+/// else `~/.pixi/bin/pixi`. Returned as given when none of them exists (the install then says so).
+pub fn find_pixi(given: Option<PathBuf>) -> PathBuf {
+    let path = std::env::var("PATH").unwrap_or_default();
+    let candidates = given
+        .clone()
+        .into_iter()
+        .chain(std::env::var_os("PIXI_EXE").map(PathBuf::from))
+        .chain(which("pixi", &path))
+        .chain(std::env::var_os("HOME").map(|h| Path::new(&h).join(".pixi/bin/pixi")));
+    for c in candidates {
+        let c = if c.components().count() == 1 { which(&c.to_string_lossy(), &path).unwrap_or(c) } else { c };
+        if is_exec(&c) {
+            return std::fs::canonicalize(&c).unwrap_or(c);
+        }
+    }
+    given.unwrap_or_else(|| "pixi".into())
+}
+
+fn is_exec(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+/// The first executable `prog` along `path` (a PATH string); None for a path with a slash.
+fn which(prog: &str, path: &str) -> Option<PathBuf> {
+    if prog.contains('/') {
+        return None;
+    }
+    path.split(':').filter(|d| !d.is_empty()).map(|d| Path::new(d).join(prog)).find(|p| is_exec(p))
+}
+
+/// What the agent keeps beside a release once its environment is installed: everything a start
+/// needs, so that a rollback or a reboot starts the release without calling pixi at all.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+struct EnvRecord {
+    /// The pixi.lock this environment was installed from.
+    lock_sha256: String,
+    environment: String,
+    /// The environment's folder (CONDA_PREFIX), inside the release folder.
+    prefix: String,
+    /// The activation: what `pixi shell-hook --json` gave (PATH, CONDA_PREFIX, PIXI_*, …).
+    vars: BTreeMap<String, String>,
+    install_seconds: f64,
+    at: f64,
+}
+
+const ENV_RECORD: &str = ".rii-env.json";
+
+/// The environment a release starts in.
+#[derive(Clone, Debug, Default)]
+struct Env {
+    note: String,
+    prefix: Option<String>,
+    /// The activation variables; None = no pixi environment, the agent's own one is inherited.
+    vars: Option<BTreeMap<String, String>>,
+}
+
+/// The agent's variables a payload in a pixi environment still gets (besides the activation and
+/// RII_*): who and where, not what software. RII_TOKEN never reaches any payload.
+const PASS_TO_PAYLOAD: [&str; 9] = ["HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "TZ", "TERM", "RII_TWIN", "RII_SITE"];
+
+/// The agent's variables `pixi` itself gets: where its cache and config are, how to reach the
+/// channels. The rest is dropped, so an agent started inside `pixi run` (PIXI_*, CONDA_*) does not
+/// leak its own project into the release's install.
+const PASS_TO_PIXI: [&str; 18] = [
+    "HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "PIXI_CACHE_DIR", "PIXI_HOME", "RATTLER_CACHE_DIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME", "SSL_CERT_FILE", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy",
+];
+const BASE_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+
+struct Running {
+    pid: i32,
+    stop_timeout: u64,
+    done: Arc<AtomicBool>,
+    command: Vec<String>,
+    started_at: f64,
+}
+
+/// The payload's starts since the agent started, and how the last one ended (for `GET /system`).
+#[derive(Default)]
+struct Starts {
+    count: u32,
+    last_exit: Option<String>,
+}
+
+struct Inner {
+    running: Option<Running>,
+    /// A payload is supposed to be running: set when a start is attempted, cleared by a deliberate
+    /// stop. `want_running` without a live payload means it crashed or never came up.
+    want_running: bool,
+    env_note: Option<String>,
+    env_prefix: Option<String>,
+}
+
+#[derive(Clone)]
+struct App {
+    cfg: Arc<AgentCfg>,
+    started: Instant,
+    inner: Arc<Mutex<Inner>>,
+    /// One environment install at a time; held apart from `inner`, so the state answers meanwhile.
+    prep: Arc<Mutex<()>>,
+    log: broadcast::Sender<String>,
+    /// One writer of run.log at a time (the payload's two pipes and the agent all write to it).
+    log_lock: Arc<Mutex<()>>,
+    /// Structured events (docs/telemetry.md, `rii/event/<device>`): the latest ones for a late
+    /// reader, and the live stream. Pushed and subscribed under the one lock: no event is lost or
+    /// doubled between the two.
+    events: Arc<std::sync::Mutex<(VecDeque<String>, broadcast::Sender<String>)>>,
+    starts: Arc<std::sync::Mutex<Starts>>,
+    /// What `GET /system` keeps between requests.
+    sys: Arc<system::Cache>,
+    http: reqwest::Client,
+    last_fetch: Arc<std::sync::Mutex<Option<FetchInfo>>>,
+    /// A hub: one writer of the desired-state and report files at a time (read, compare, write).
+    store_lock: Arc<std::sync::Mutex<()>>,
+    /// A drone: one reconcile step at a time (a step may fetch, install, switch: it takes long).
+    reconcile_lock: Arc<Mutex<()>>,
+}
+
+/// How many events the agent keeps for a reader that comes late.
+const EVENTS_KEPT: usize = 256;
+
+fn now() -> f64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
+
+/// Writes a file so that a crash leaves either the old content or the new one, never half of it:
+/// temp file in the same folder, fsync, rename, fsync of the folder.
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let tmp = path.with_extension("tmp");
+    let mut f = std::fs::File::create(&tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(&tmp, path)?;
+    if let Some(dir) = path.parent() {
+        std::fs::File::open(dir)?.sync_all()?;
+    }
+    Ok(())
+}
+
+/// Compares two secrets without stopping at the first difference, so the time a rejection takes
+/// does not say how many leading characters were right. (The length is not secret enough to hide.)
+fn same_secret(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let mut diff = (a.len() ^ b.len()) as u8;
+    for i in 0..a.len().max(b.len()) {
+        diff |= a.get(i).copied().unwrap_or(0) ^ b.get(i).copied().unwrap_or(0);
+    }
+    diff == 0
+}
+
+/// `work/run.log` is rotated to `run.log.1` when it grows past this, so a chatty payload cannot fill
+/// the device's disk; the log keeps the latest 4-8 MiB.
+const RUN_LOG_MAX: u64 = 4 * 1024 * 1024;
+
+/// The payload's process group, kept on the disk so that a restarted agent can find a payload its
+/// predecessor left behind. The start time guards against a reused pid.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+struct PayloadPid {
+    pid: i32,
+    pgid: i32,
+    /// `ps -o lstart=` of the process when it was started.
+    started: String,
+    release: String,
+    stop_timeout: u64,
+}
+
+const PAYLOAD_PID: &str = "payload.pid.json";
+
+/// A process's start time as `ps` prints it (the same on macOS and Linux); None when it is gone.
+fn proc_started(pid: i32) -> Option<String> {
+    let o = std::process::Command::new("ps").args(["-o", "lstart=", "-p", &pid.to_string()]).stdin(Stdio::null()).output().ok()?;
+    let t = String::from_utf8_lossy(&o.stdout).trim().to_string();
+    (o.status.success() && !t.is_empty()).then_some(t)
+}
+
+/// SIGnal a whole process group. Refuses what could hit the wrong target: a group id of 1 or less
+/// (0 would be our own group, -1 every process) and the agent's own group.
+fn signal_group(pgid: i32, sig: i32) -> bool {
+    if pgid <= 1 || pgid == unsafe { libc::getpgrp() } {
+        return false;
+    }
+    unsafe { libc::kill(-pgid, sig) == 0 }
+}
+
+/// Is `rec` still the very process it was written for?
+fn is_same_process(rec: &PayloadPid) -> bool {
+    rec.pid > 1 && unsafe { libc::getpgid(rec.pid) } == rec.pgid && proc_started(rec.pid).as_deref() == Some(rec.started.as_str())
+}
+
+/// The last `n` lines of a tool's output, colour codes removed.
+fn tail(bytes: &[u8], n: usize) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let mut clean = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for c in chars.by_ref() {
+                    if c.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        clean.push(c);
+    }
+    let lines: Vec<&str> = clean.lines().map(str::trim_end).filter(|l| !l.trim().is_empty()).collect();
+    lines[lines.len().saturating_sub(n)..].join("\n")
+}
+
+type Fail = (StatusCode, String);
+fn fail(code: StatusCode, e: impl std::fmt::Display) -> Fail {
+    (code, format!("{e:#}"))
+}
+fn oops(e: impl std::fmt::Display) -> Fail {
+    fail(StatusCode::INTERNAL_SERVER_ERROR, e)
+}
+
+impl App {
+    fn work(&self) -> PathBuf {
+        self.cfg.root.join("work")
+    }
+    /// A history file as a list of ids. A missing file is an empty history (a new device); one that
+    /// exists but cannot be read or parsed (empty, truncated, not a list) is an error, never "empty".
+    fn history(&self, file: &str) -> anyhow::Result<Vec<String>> {
+        let p = self.cfg.root.join(file);
+        match std::fs::read_to_string(&p) {
+            Ok(t) => serde_json::from_str(&t).with_context(|| format!("{} is corrupt (it must be a JSON list of ids)", p.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+            Err(e) => Err(anyhow::anyhow!("cannot read {}: {e}", p.display())),
+        }
+    }
+    /// Both histories, or what is wrong with them. A drone with releases on its disk but no
+    /// `history.json` is wrong too: it would forget what it runs.
+    fn histories(&self) -> Result<(Vec<String>, Vec<String>), String> {
+        let rel = self.history("history.json").map_err(|e| format!("{e:#}"))?;
+        let mods = self.history("model-history.json").map_err(|e| format!("{e:#}"))?;
+        if self.cfg.kind == Kind::Drone && !self.cfg.root.join("history.json").exists() && !self.releases_on_disk().is_empty() {
+            return Err(format!("{} is missing although releases are on the disk: the device cannot tell which one is current", self.cfg.root.join("history.json").display()));
+        }
+        Ok((rel, mods))
+    }
+    /// 409 when the agent's state cannot be trusted: nothing is started, stopped or switched on it.
+    fn guard(&self) -> Result<(Vec<String>, Vec<String>), Fail> {
+        self.histories().map_err(|e| fail(StatusCode::CONFLICT, format!("the agent's state is broken, refusing to change anything: {e}")))
+    }
+    fn save_history(&self, file: &str, h: &[String]) -> std::io::Result<()> {
+        write_atomic(&self.cfg.root.join(file), serde_json::to_string(h).unwrap().as_bytes())
+    }
+    fn releases_on_disk(&self) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(self.cfg.root.join("releases"))
+            .map(|d| d.filter_map(|e| e.ok()).filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| !n.ends_with(".part")).collect())
+            .unwrap_or_default();
+        v.sort();
+        v
+    }
+
+    fn cache_dir(&self, kind: &str) -> PathBuf {
+        self.cfg.root.join("cache").join(kind)
+    }
+    /// A hub keeps every archive it is given, byte for byte, so that drones can fetch it.
+    fn cache_put(&self, kind: &str, id: &str, bytes: &[u8]) -> std::io::Result<()> {
+        if self.cfg.kind != Kind::Hub {
+            return Ok(());
+        }
+        let dir = self.cache_dir(kind);
+        std::fs::create_dir_all(&dir)?;
+        write_atomic(&dir.join(id), bytes)?;
+        // Bounded like the releases: the newest ones stay.
+        let mut all: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(&dir)?
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().extension().is_none_or(|x| x != "tmp"))
+            .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+            .collect();
+        all.sort_by(|a, b| b.0.cmp(&a.0));
+        for (_, p) in all.into_iter().skip(self.cfg.keep * 2) {
+            let _ = std::fs::remove_file(p);
+        }
+        Ok(())
+    }
+    /// What the hub's cache holds, counted from the disk. None for a drone.
+    fn cache_info(&self) -> Option<CacheInfo> {
+        if self.cfg.kind != Kind::Hub {
+            return None;
+        }
+        let count = |kind: &str| -> (usize, u64) {
+            std::fs::read_dir(self.cache_dir(kind))
+                .map(|d| d.filter_map(|e| e.ok()).filter(|e| e.path().extension().is_none_or(|x| x != "tmp")).fold((0, 0), |(n, b), e| (n + 1, b + e.metadata().map(|m| m.len()).unwrap_or(0))))
+                .unwrap_or((0, 0))
+        };
+        let (r, rb) = count("releases");
+        let (m, mb) = count("models");
+        Some(CacheInfo { releases: r, models: m, bytes: rb + mb })
+    }
+
+    /// Fetches an artifact from the hubs, the home hub first. A hub that does not have it, cannot be
+    /// reached, or sends bytes that do not hash to the id is skipped (and said so); the first good one wins.
+    async fn fetch(&self, kind: &str, id: &str) -> Result<(Vec<u8>, FetchInfo), String> {
+        let want = if kind == "models" { id.split_once('-').map(|(h, _)| h).unwrap_or("") } else { id };
+        let mut skipped: Vec<String> = Vec::new();
+        for hub in &self.cfg.hubs {
+            let t0 = Instant::now();
+            let url = format!("{}/cache/{kind}/{id}", hub.url);
+            let got = async {
+                let r = self.http.get(&url).bearer_auth(&self.cfg.token).timeout(Duration::from_secs(900)).send().await.map_err(|e| format!("not reachable ({e})"))?;
+                if !r.status().is_success() {
+                    return Err(format!("answered {}", r.status()));
+                }
+                r.bytes().await.map_err(|e| format!("the download broke ({e})"))
+            }
+            .await;
+            let why = match got {
+                Ok(b) if hash_id(&b) == want => {
+                    let info = FetchInfo { artifact: id.into(), hub: hub.name.clone(), bytes: b.len() as u64, ms: t0.elapsed().as_millis() as u64, skipped: skipped.clone() };
+                    self.say(format!("[agent] fetched {id} from {} ({} bytes, {} ms)", hub.name, info.bytes, info.ms)).await;
+                    self.event(
+                        "info",
+                        "release.fetch",
+                        format!("{id} fetched from {} ({} bytes, {} ms){}", hub.name, info.bytes, info.ms, if skipped.is_empty() { String::new() } else { format!("; skipped: {}", skipped.join("; ")) }),
+                        serde_json::json!({"artifact": id, "kind": kind, "hub": hub.name, "bytes": info.bytes, "ms": info.ms, "skipped": skipped}),
+                    );
+                    return Ok((b.to_vec(), info));
+                }
+                Ok(b) => format!("sent bytes that hash to {}, not {want}: REFUSED", hash_id(&b)),
+                Err(e) => e,
+            };
+            self.say(format!("[agent] {id}: {} did not serve it: {why}", hub.name)).await;
+            self.event("warn", "release.fetch_failed", format!("{id}: hub {} did not serve it: {why}", hub.name), serde_json::json!({"artifact": id, "kind": kind, "hub": hub.name, "why": why}));
+            skipped.push(format!("{}: {why}", hub.name));
+        }
+        Err(format!("no hub could serve {id}: {}", if skipped.is_empty() { "no hub is configured".to_string() } else { skipped.join("; ") }))
+    }
+
+    async fn say(&self, line: impl Into<String>) {
+        let line = line.into();
+        let path = self.work().join("run.log");
+        let _one = self.log_lock.lock().await;
+        if tokio::fs::metadata(&path).await.is_ok_and(|m| m.len() >= RUN_LOG_MAX) {
+            let _ = tokio::fs::rename(&path, self.work().join("run.log.1")).await;
+        }
+        if let Ok(mut f) = tokio::fs::OpenOptions::new().create(true).append(true).open(&path).await {
+            let _ = f.write_all(format!("{line}\n").as_bytes()).await;
+        }
+        drop(_one);
+        let _ = self.log.send(line);
+    }
+
+    /// One event of the contract: `level` debug · info · warn · error, `kind` release.* env.*
+    /// health.* rollback.*.
+    fn event(&self, level: &str, kind: &str, text: impl Into<String>, data: serde_json::Value) {
+        let e = FleetEvent::new(&self.cfg.name, now(), level, kind, text, data);
+        let Ok(json) = serde_json::to_string(&e) else { return };
+        let mut ev = self.events.lock().unwrap();
+        if ev.0.len() >= EVENTS_KEPT {
+            ev.0.pop_front();
+        }
+        ev.0.push_back(json.clone());
+        let _ = ev.1.send(json);
+    }
+
+    async fn state(&self) -> DeviceState {
+        let inner = self.inner.lock().await;
+        let running = inner.running.as_ref().is_some_and(|r| !r.done.load(Ordering::SeqCst));
+        let (rel, mods, error) = match self.histories() {
+            Ok((r, m)) => (r, m, None),
+            Err(e) => (vec![], vec![], Some(e)),
+        };
+        let docked = if error.is_some() {
+            false
+        } else if running {
+            // The payload says whether it is on the pad. One that reports no pad at all (perception)
+            // leaves no file: it counts as docked. A file that cannot be read is unknown: not docked.
+            match std::fs::read_to_string(self.work().join("docked")) {
+                Ok(s) => s.trim() != "0",
+                Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+            }
+        } else {
+            // Nothing runs: docked only when nothing was meant to run. A crashed payload, or one that
+            // never came up, is unknown, and unknown is not landed.
+            !inner.want_running
+        };
+        // What the payload of the current release says it runs on (a report of an earlier release
+        // does not count).
+        let libs = std::fs::read_to_string(self.work().join("health.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str::<Health>(&t).ok())
+            .filter(|h| h.release.is_some() && h.release.as_ref() == rel.last())
+            .map(|h| h.versions)
+            .unwrap_or_default();
+        DeviceState {
+            name: self.cfg.name.clone(),
+            kind: self.cfg.kind,
+            agent: AGENT_VERSION.into(),
+            release: rel.last().cloned(),
+            previous_release: rel.len().checked_sub(2).map(|i| rel[i].clone()),
+            releases: self.releases_on_disk(),
+            model: mods.last().cloned(),
+            previous_model: mods.len().checked_sub(2).map(|i| mods[i].clone()),
+            running,
+            docked,
+            env: inner.env_note.clone(),
+            env_prefix: inner.env_prefix.clone(),
+            libs,
+            uptime_s: self.started.elapsed().as_secs(),
+            error,
+            cache: self.cache_info(),
+            last_fetch: self.last_fetch.lock().unwrap().clone(),
+        }
+    }
+
+    /// `pixi` with only the variables it needs (see [`PASS_TO_PIXI`]).
+    fn pixi(&self) -> tokio::process::Command {
+        let mut c = tokio::process::Command::new(&self.cfg.pixi);
+        c.env_clear().env("PATH", BASE_PATH).env("NO_COLOR", "1").stdin(Stdio::null());
+        for k in PASS_TO_PIXI {
+            if let Some(v) = std::env::var_os(k) {
+                c.env(k, v);
+            }
+        }
+        c
+    }
+
+    /// The environment of a release that was installed before, from its record alone: no pixi
+    /// call, no network. None when there is no record, or the lock or the folder changed since.
+    fn recorded_env(&self, id: &str) -> Option<Env> {
+        let dir = self.cfg.root.join("releases").join(id);
+        let lock = std::fs::read(dir.join("pixi.lock")).ok()?;
+        let rec: EnvRecord = serde_json::from_str(&std::fs::read_to_string(dir.join(ENV_RECORD)).ok()?).ok()?;
+        if rec.lock_sha256 != sha256_hex(&lock) || !Path::new(&rec.prefix).is_dir() {
+            return None;
+        }
+        Some(Env { note: format!("locked: ready, installed {:.0} s ago (no pixi call)", now() - rec.at), prefix: Some(rec.prefix), vars: Some(rec.vars) })
+    }
+
+    /// Makes the release's environment ready to start in. A release with a pixi.lock gets its own
+    /// environment in its own folder: `pixi install --locked` (the packages come from pixi's shared
+    /// cache, the network only for the ones it lacks), then the activation is recorded. `--locked`
+    /// refuses a lock that does not match the manifest; nothing is solved on the device.
+    async fn prepare(&self, id: &str) -> anyhow::Result<Env> {
+        let dir = self.cfg.root.join("releases").join(id);
+        if !dir.join("pixi.lock").exists() {
+            self.say(format!("[agent] release {id}: no pixi.lock, the environment step is skipped")).await;
+            self.event("debug", "env.skipped", format!("release {id}: no pixi.lock, the environment step is skipped"), serde_json::json!({"release": id}));
+            return Ok(Env { note: "skipped: no pixi.lock".into(), ..Env::default() });
+        }
+        let _one = self.prep.lock().await;
+        if let Some(e) = self.recorded_env(id) {
+            self.say(format!("[agent] release {id}: environment ready from before ({})", e.prefix.as_deref().unwrap_or("?"))).await;
+            self.event("info", "env.ready", format!("release {id}: environment ready from before, no pixi call"), serde_json::json!({"release": id, "prefix": e.prefix}));
+            return Ok(e);
+        }
+        let lock = std::fs::read(dir.join("pixi.lock"))?;
+        let environment = read_manifest(&dir)?.environment.unwrap_or_else(|| "default".into());
+        let manifest = dir.join("pixi.toml");
+        let mut sel = vec!["--manifest-path".to_string(), manifest.display().to_string()];
+        if environment != "default" {
+            sel.extend(["-e".to_string(), environment.clone()]);
+        }
+        self.say(format!("[agent] release {id}: pixi install --locked (environment '{environment}', into the release's own folder)")).await;
+        self.event("info", "env.install", format!("release {id}: pixi install --locked into the release's own folder"), serde_json::json!({"release": id, "environment": environment}));
+        let t0 = Instant::now();
+        // Hardlinks into pixi's cache instead of APFS clones: several releases' environments then
+        // share the bytes of the packages they share (and `du` sees that). The price: a payload
+        // that writes into its own environment would write into the cache.
+        let out = self.pixi().args(["install", "--locked", "--no-ref-links"]).args(&sel).output().await.with_context(|| format!("cannot run pixi ({})", self.cfg.pixi.display()))?;
+        if !out.status.success() {
+            let _ = std::fs::remove_dir_all(dir.join(".pixi"));
+            anyhow::bail!("pixi install --locked refused:\n{}", tail(&out.stderr, 12));
+        }
+        let secs = t0.elapsed().as_secs_f64();
+        let hook = self.pixi().args(["shell-hook", "--json", "--locked"]).args(&sel).output().await?;
+        if !hook.status.success() {
+            anyhow::bail!("pixi shell-hook failed:\n{}", tail(&hook.stderr, 12));
+        }
+        #[derive(Deserialize)]
+        struct Hook {
+            environment_variables: BTreeMap<String, String>,
+        }
+        let vars = serde_json::from_slice::<Hook>(&hook.stdout).context("pixi shell-hook --json gave no environment_variables")?.environment_variables;
+        let prefix = vars.get("CONDA_PREFIX").cloned().context("the activation has no CONDA_PREFIX")?;
+        let rec = EnvRecord { lock_sha256: sha256_hex(&lock), environment, prefix: prefix.clone(), vars: vars.clone(), install_seconds: secs, at: now() };
+        write_atomic(&dir.join(ENV_RECORD), serde_json::to_string_pretty(&rec)?.as_bytes())?;
+        self.say(format!("[agent] release {id}: environment installed in {secs:.1} s → {prefix}")).await;
+        self.event("info", "env.installed", format!("release {id}: environment installed in {secs:.1} s"), serde_json::json!({"release": id, "prefix": prefix, "seconds": secs}));
+        Ok(Env { note: format!("locked: installed in {secs:.1} s"), prefix: Some(prefix), vars: Some(vars) })
+    }
+
+    /// For a rollback and a reboot: the recorded environment, or (when the record is gone) a new
+    /// install, said out loud since it is the one case that may need pixi there.
+    async fn env_for_restart(&self, id: &str) -> anyhow::Result<Env> {
+        if let Some(e) = self.recorded_env(id) {
+            return Ok(e);
+        }
+        if self.cfg.root.join("releases").join(id).join("pixi.lock").exists() {
+            self.say(format!("[agent] release {id}: no record of its environment, installing it again")).await;
+        }
+        self.prepare(id).await
+    }
+
+    /// SIGTERM to the payload's process group, SIGKILL after its stop timeout.
+    async fn stop(&self, inner: &mut Inner) {
+        inner.want_running = false;
+        let Some(r) = inner.running.take() else { return };
+        if r.done.load(Ordering::SeqCst) {
+            return;
+        }
+        self.say(format!("[agent] stopping the payload (SIGTERM, {} s to finish)", r.stop_timeout)).await;
+        signal_group(r.pid, libc::SIGTERM);
+        let until = Instant::now() + Duration::from_secs(r.stop_timeout);
+        while Instant::now() < until && !r.done.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        if !r.done.load(Ordering::SeqCst) {
+            self.say("[agent] the payload ignored SIGTERM → SIGKILL").await;
+            signal_group(r.pid, libc::SIGKILL);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let _ = std::fs::remove_file(self.work().join("docked"));
+    }
+
+    /// A payload left behind by an earlier agent (it was killed, or crashed) must not run beside a
+    /// new copy. The pidfile names its process group; it is stopped (SIGTERM, then SIGKILL after the
+    /// stop timeout it was started with) only when the pid is still that very process. Adopting it
+    /// would mean a payload whose output and exit nobody reads, so it is replaced instead.
+    async fn reap_orphan(&self) {
+        let path = self.cfg.root.join(PAYLOAD_PID);
+        let Ok(text) = std::fs::read_to_string(&path) else { return };
+        let Ok(rec) = serde_json::from_str::<PayloadPid>(&text) else {
+            self.say(format!("[agent] {} is unreadable; ignoring it", path.display())).await;
+            let _ = std::fs::remove_file(&path);
+            return;
+        };
+        if is_same_process(&rec) {
+            self.say(format!("[agent] found the payload of release {} (pid {}) left by an earlier agent; stopping it before starting a new one", rec.release, rec.pid)).await;
+            self.event("warn", "release.orphan", format!("an earlier agent left the payload of release {} running (pid {}); stopping it", rec.release, rec.pid), serde_json::json!({"release": rec.release, "pid": rec.pid}));
+            signal_group(rec.pgid, libc::SIGTERM);
+            let until = Instant::now() + Duration::from_secs(rec.stop_timeout);
+            while Instant::now() < until && is_same_process(&rec) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            if is_same_process(&rec) {
+                self.say("[agent] the orphan ignored SIGTERM → SIGKILL").await;
+                signal_group(rec.pgid, libc::SIGKILL);
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Starts the release's entrypoint in the environment `prepare` made ready.
+    async fn start(&self, inner: &mut Inner, id: &str, env: &Env) -> anyhow::Result<()> {
+        inner.want_running = true;
+        let dir = self.cfg.root.join("releases").join(id);
+        let m = read_manifest(&dir)?;
+        self.reap_orphan().await;
+        let mut argv = m.entrypoint.clone();
+        // A report of an earlier payload must not pass for this one's.
+        let _ = std::fs::remove_file(self.work().join("health.json"));
+        // The agent's own folder goes on PATH too: a payload with no environment may run a tool
+        // that ships with the agent (brain-stub).
+        let here = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
+        let mut cmd;
+        match &env.vars {
+            Some(vars) => {
+                // Only the release's environment: its activation, a few facts about the device, RII_*.
+                let path = format!("{}:{}", vars.get("PATH").map(String::as_str).unwrap_or(BASE_PATH), here.display());
+                if let Some(exe) = which(&argv[0], &path) {
+                    argv[0] = exe.display().to_string();
+                }
+                cmd = tokio::process::Command::new(&argv[0]);
+                cmd.env_clear().envs(vars);
+                for k in PASS_TO_PAYLOAD {
+                    if let Some(v) = std::env::var_os(k) {
+                        cmd.env(k, v);
+                    }
+                }
+                for (k, v) in std::env::vars_os().filter(|(k, _)| k.to_string_lossy().starts_with("LC_")) {
+                    cmd.env(k, v);
+                }
+                cmd.env("PATH", path);
+            }
+            None => {
+                cmd = tokio::process::Command::new(&argv[0]);
+                cmd.env("PATH", format!("{}:{}", here.display(), std::env::var("PATH").unwrap_or_default())).env_remove("RII_TOKEN");
+            }
+        }
+        inner.env_note = Some(env.note.clone());
+        inner.env_prefix = env.prefix.clone();
+        let model = self.history("model-history.json")?.last().cloned().unwrap_or_default();
+        cmd.args(&argv[1..])
+            .current_dir(&dir)
+            .env("RII_NAME", &self.cfg.name)
+            .env("RII_KIND", self.cfg.kind.to_string())
+            .env("RII_INDEX", self.cfg.index.to_string())
+            .env("RII_RELEASE", id)
+            .env("RII_MODEL", model)
+            .env("RII_ROOT", &self.cfg.root)
+            .env("RII_WORK", self.work())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .kill_on_drop(true);
+        let mut child = cmd.spawn().map_err(|e| anyhow::anyhow!("cannot start the entrypoint '{}': {e}", argv.join(" ")))?;
+        // The child is its own process group leader (process_group(0)), so its pid is the group id.
+        // A missing or tiny pid must never reach kill(-pid): 0 would signal the agent's own group.
+        let pid = match child.id().map(|p| p as i32) {
+            Some(p) if p > 1 => p,
+            other => {
+                let _ = child.start_kill();
+                anyhow::bail!("the entrypoint '{}' started but has no usable pid ({other:?})", argv.join(" "));
+            }
+        };
+        let pidrec = PayloadPid { pid, pgid: pid, started: proc_started(pid).unwrap_or_default(), release: id.to_string(), stop_timeout: m.stop_timeout_seconds.unwrap_or(10) };
+        if let Err(e) = write_atomic(&self.cfg.root.join(PAYLOAD_PID), serde_json::to_string(&pidrec)?.as_bytes()) {
+            self.say(format!("[agent] cannot write {PAYLOAD_PID}: {e}; a restart of the agent could not find this payload")).await;
+        }
+        self.say(format!("[agent] release {id}: started '{}' (pid {pid}; environment: {})", argv.join(" "), env.note)).await;
+        for (tag, pipe) in [("out", child.stdout.take().map(|p| Box::new(p) as Box<dyn tokio::io::AsyncRead + Unpin + Send>)), ("err", child.stderr.take().map(|p| Box::new(p) as _))] {
+            if let Some(p) = pipe {
+                let app = self.clone();
+                tokio::spawn(async move {
+                    let mut lines = BufReader::new(p).lines();
+                    while let Ok(Some(l)) = lines.next_line().await {
+                        app.say(if tag == "err" { format!("[stderr] {l}") } else { l }).await;
+                    }
+                });
+            }
+        }
+        let done = Arc::new(AtomicBool::new(false));
+        let (d, app, rid) = (done.clone(), self.clone(), id.to_string());
+        tokio::spawn(async move {
+            let status = child.wait().await;
+            d.store(true, Ordering::SeqCst);
+            // The pidfile is this payload's: another one may have been written since.
+            let pf = app.cfg.root.join(PAYLOAD_PID);
+            if std::fs::read_to_string(&pf).ok().and_then(|t| serde_json::from_str::<PayloadPid>(&t).ok()).is_some_and(|r| r.pid == pid) {
+                let _ = std::fs::remove_file(pf);
+            }
+            // A signal is the agent stopping it (an update, a rollback, a stop); a code of its own
+            // other than 0 is the payload failing.
+            let level = match &status {
+                Ok(s) if s.success() => "info",
+                Ok(s) if s.code().is_none() => "debug",
+                _ => "error",
+            };
+            let said = status.map(|s| s.to_string()).unwrap_or_else(|e| e.to_string());
+            app.starts.lock().unwrap().last_exit = Some(said.clone());
+            app.event(level, "release.exited", format!("the payload exited: {said}"), serde_json::json!({"release": rid}));
+            app.say(format!("[agent] the payload exited: {said}")).await;
+        });
+        self.starts.lock().unwrap().count += 1;
+        inner.running = Some(Running { pid, stop_timeout: m.stop_timeout_seconds.unwrap_or(10), done, command: argv, started_at: now() });
+        Ok(())
+    }
+
+    /// Drops the oldest releases beyond `keep`; never the current one or the one before it.
+    fn prune(&self) {
+        // A history that cannot be read must never make a release look unused: prune nothing.
+        let Ok(h) = self.history("history.json") else { return };
+        let pinned: Vec<&String> = h.iter().rev().take(2).collect();
+        let mut by_age: Vec<String> = Vec::new();
+        for id in h.iter().rev() {
+            if !by_age.contains(id) {
+                by_age.push(id.clone());
+            }
+        }
+        for id in self.releases_on_disk() {
+            let rank = by_age.iter().position(|x| *x == id).unwrap_or(usize::MAX);
+            if rank >= self.cfg.keep && !pinned.contains(&&id) && rank != usize::MAX {
+                let _ = std::fs::remove_dir_all(self.cfg.root.join("releases").join(&id));
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct RunQ {
+    hash: Option<String>,
+    start: Option<bool>,
+}
+
+impl App {
+    /// Makes `id` the current release. The history is written first (a failure there touches
+    /// nothing), then the payload is stopped and `id` started. If it does not start, the old history
+    /// is written back and the previous release is started again; the error says what became of the
+    /// device, so that nobody has to guess whether it still flies.
+    async fn activate(&self, inner: &mut Inner, id: &str, env: &Env, old_h: &[String], new_h: &[String]) -> Result<(), String> {
+        self.save_history("history.json", new_h).map_err(|e| format!("cannot write history.json ({e}); nothing was stopped"))?;
+        self.stop(inner).await;
+        let Err(e) = self.start(inner, id, env).await else { return Ok(()) };
+        let mut msg = format!("release {id} could not be started: {e:#}");
+        let restore = self.save_history("history.json", old_h);
+        match (old_h.last(), restore) {
+            (Some(prev), Ok(())) => {
+                self.say(format!("[agent] release {id} did not start ({e:#}); bringing {prev} back")).await;
+                let back = match self.env_for_restart(prev).await {
+                    Ok(penv) => self.start(inner, prev, &penv).await,
+                    Err(pe) => Err(pe),
+                };
+                match back {
+                    Ok(()) => {
+                        msg.push_str(&format!("; the previous release {prev} was started again and is running"));
+                        self.event("error", "release.start_failed", format!("release {id} did not start; the previous release {prev} was started again"), serde_json::json!({"release": id, "restored": prev}));
+                    }
+                    Err(be) => {
+                        msg.push_str(&format!("; the previous release {prev} could NOT be started again either ({be:#}): nothing is running on this device"));
+                        self.event("error", "release.start_failed", format!("release {id} did not start and the previous release {prev} could not be restarted: nothing is running"), serde_json::json!({"release": id, "previous": prev}));
+                    }
+                }
+            }
+            (Some(prev), Err(we)) => msg.push_str(&format!("; and history.json could not be restored ({we}): it names {id} but nothing is running; the previous release was {prev}")),
+            (None, _) => msg.push_str("; there was no previous release: nothing is running on this device"),
+        }
+        Err(msg)
+    }
+}
+
+async fn post_runs(State(app): State<App>, Query(q): Query<RunQ>, body: Bytes) -> Result<Json<DeviceState>, Fail> {
+    app.guard()?;
+    let id = hash_id(&body);
+    if q.hash.as_ref().is_some_and(|h| *h != id) {
+        return Err(fail(StatusCode::BAD_REQUEST, format!("the archive hashes to {id}, the request says {}", q.hash.unwrap())));
+    }
+    *app.last_fetch.lock().unwrap() = None;
+    install_release(&app, &body, id, q.start.unwrap_or(true)).await
+}
+
+/// Unpacks a release (when it is not on the disk yet) and, with `start`, makes it current.
+/// `bytes` may be empty when the release is already unpacked.
+async fn install_release(app: &App, bytes: &[u8], id: String, start: bool) -> Result<Json<DeviceState>, Fail> {
+    let dir = app.cfg.root.join("releases").join(&id);
+    if !dir.exists() {
+        unpack(bytes, &dir).map_err(|e| fail(StatusCode::BAD_REQUEST, e))?;
+        app.cache_put("releases", &id, bytes).map_err(oops)?;
+    }
+    read_manifest(&dir).map_err(|e| fail(StatusCode::BAD_REQUEST, e))?;
+    if start {
+        // The new environment is made ready while the old payload still runs: a refused install
+        // leaves the device exactly as it was (same payload, same history).
+        let env = match app.prepare(&id).await {
+            Ok(e) => e,
+            Err(e) => {
+                let running = app.history("history.json").ok().and_then(|h| h.last().cloned()).unwrap_or_else(|| "nothing".into());
+                app.say(format!("[agent] release {id}: NOT started, its environment could not be prepared; {running} keeps running — {e:#}")).await;
+                let first = format!("{e:#}").lines().find(|l| !l.trim().is_empty()).unwrap_or("").to_string();
+                app.event("error", "env.refused", format!("release {id} NOT started: its environment could not be prepared ({first}); {running} keeps running"), serde_json::json!({"release": id, "keeps": running, "error": format!("{e:#}")}));
+                return Err(fail(StatusCode::UNPROCESSABLE_ENTITY, format!("release {id}: the environment could not be prepared, the device keeps {running}: {e:#}")));
+            }
+        };
+        let mut inner = app.inner.lock().await;
+        let old = app.history("history.json").map_err(oops)?;
+        let previous = old.last().cloned();
+        let mut new = old.clone();
+        if new.last() != Some(&id) {
+            new.push(id.clone());
+        }
+        app.activate(&mut inner, &id, &env, &old, &new).await.map_err(oops)?;
+        drop(inner);
+        app.prune();
+        app.event(
+            "info",
+            "release.started",
+            format!("release {id} started (before: {}; environment: {})", previous.as_deref().unwrap_or("nothing"), env.note),
+            serde_json::json!({"release": id, "previous": previous, "env": env.note, "prefix": env.prefix}),
+        );
+    } else {
+        app.say(format!("[agent] release {id}: stored, not started")).await;
+        app.event("info", "release.stored", format!("release {id} stored in the cache, not started"), serde_json::json!({"release": id}));
+    }
+    Ok(Json(app.state().await))
+}
+
+#[derive(Deserialize)]
+struct InstallQ {
+    release: Option<String>,
+    model: Option<String>,
+}
+
+/// The small command: install this artifact, getting its bytes from the hubs. Only a drone that is on
+/// the pad does it: a drone in flight is not asked to download anything.
+async fn post_install(State(app): State<App>, Query(q): Query<InstallQ>) -> Result<Json<DeviceState>, Fail> {
+    app.guard()?;
+    let (kind, id) = match (&q.release, &q.model) {
+        (Some(r), None) => ("releases", r.clone()),
+        (None, Some(m)) => ("models", m.clone()),
+        _ => return Err(fail(StatusCode::BAD_REQUEST, "give exactly one of ?release=<id> and ?model=<id>")),
+    };
+    if app.cfg.kind == Kind::Drone && !app.state().await.docked {
+        return Err(fail(StatusCode::CONFLICT, "not docked: a drone fetches and installs only on the pad"));
+    }
+    do_install(&app, kind, id).await?;
+    Ok(Json(app.state().await))
+}
+
+/// Fetches `id` from the hubs (unless the release is on the disk already) and makes it current. The
+/// caller has checked that the drone may switch (on the pad); the reconcile loop does so itself.
+async fn do_install(app: &App, kind: &str, id: String) -> Result<(), Fail> {
+    if !plain_name(&id) {
+        return Err(fail(StatusCode::BAD_REQUEST, "the id must be a plain name"));
+    }
+    if app.cfg.hubs.is_empty() {
+        return Err(fail(StatusCode::CONFLICT, "this agent has no hub to fetch from (start it with --hub name=url), send it the bytes directly instead"));
+    }
+    *app.last_fetch.lock().unwrap() = None;
+    if kind == "releases" && app.cfg.root.join("releases").join(&id).join("pixi.toml").exists() {
+        app.say(format!("[agent] release {id} is already on the disk, nothing to fetch")).await;
+        return install_release(app, &[], id, true).await.map(|_| ());
+    }
+    let (bytes, info) = app.fetch(kind, &id).await.map_err(|e| fail(StatusCode::BAD_GATEWAY, e))?;
+    *app.last_fetch.lock().unwrap() = Some(info);
+    if kind == "releases" {
+        install_release(app, &bytes, id, true).await.map(|_| ())
+    } else {
+        let name = id.split_once('-').map(|(_, n)| n.to_string()).unwrap_or_default();
+        install_model(app, &bytes, &name).await.map(|_| ())
+    }
+}
+
+/// A file name that is one path component, safe to put under a folder of ours.
+fn plain_name(n: &str) -> bool {
+    !n.is_empty() && !n.contains(['/', '\\']) && !n.starts_with('.')
+}
+
+/// A hub serves what it was given, byte for byte; the drone checks the hash.
+async fn get_cache(State(app): State<App>, axum::extract::Path((kind, id)): axum::extract::Path<(String, String)>) -> Result<Vec<u8>, Fail> {
+    if app.cfg.kind != Kind::Hub || !(kind == "releases" || kind == "models") || !plain_name(&id) {
+        return Err(fail(StatusCode::NOT_FOUND, "no such artifact here"));
+    }
+    std::fs::read(app.cache_dir(&kind).join(&id)).map_err(|_| fail(StatusCode::NOT_FOUND, format!("{id} is not in this hub's cache")))
+}
+
+async fn post_stop(State(app): State<App>) -> Json<DeviceState> {
+    let mut inner = app.inner.lock().await;
+    app.stop(&mut inner).await;
+    drop(inner);
+    Json(app.state().await)
+}
+
+#[derive(Deserialize)]
+struct RollbackQ {
+    /// The release (or model) to go back to. Asking for the one that is already current is a no-op,
+    /// so the same call twice never goes two steps back. Without it: one step back from the
+    /// current one (relative, so not repeatable).
+    to: Option<String>,
+}
+
+async fn post_rollback(State(app): State<App>, Query(q): Query<RollbackQ>) -> Result<Json<DeviceState>, Fail> {
+    do_rollback(&app, q.to).await?;
+    Ok(Json(app.state().await))
+}
+
+/// Goes back to release `to` (the one before the current one when None).
+async fn do_rollback(app: &App, to: Option<String>) -> Result<(), Fail> {
+    let (mut h, _) = app.guard()?;
+    let old = h.clone();
+    let Some(bad) = h.last().cloned() else { return Err(fail(StatusCode::CONFLICT, "there is no release to roll back from")) };
+    let prev = match &to {
+        Some(to) if *to == bad => {
+            app.say(format!("[agent] rollback to {to}: it is already current, nothing to do")).await;
+            return Ok(());
+        }
+        Some(to) => {
+            let Some(pos) = h.iter().rposition(|x| x == to) else {
+                return Err(fail(StatusCode::CONFLICT, format!("release {to} was never current on this device (history: {})", h.join(", "))));
+            };
+            h.truncate(pos + 1);
+            to.clone()
+        }
+        None => {
+            if h.len() < 2 {
+                return Err(fail(StatusCode::CONFLICT, "there is no previous release to roll back to"));
+            }
+            h.pop();
+            h.last().unwrap().clone()
+        }
+    };
+    if !app.cfg.root.join("releases").join(&prev).exists() {
+        return Err(fail(StatusCode::CONFLICT, format!("release {prev} is no longer on the disk")));
+    }
+    // The target's folder still holds its environment: switching back is a restart from the
+    // record, with no pixi call and no network.
+    let env = app.env_for_restart(&prev).await.map_err(oops)?;
+    let mut inner = app.inner.lock().await;
+    app.say(format!("[agent] rollback: {bad} → {prev}")).await;
+    app.activate(&mut inner, &prev, &env, &old, &h).await.map_err(oops)?;
+    drop(inner);
+    app.event("warn", "rollback.release", format!("rolled back: release {bad} → {prev} (environment: {})", env.note), serde_json::json!({"from": bad, "to": prev, "env": env.note}));
+    // The rolled-back release stays (files only, a few KB); its environment goes, so a bad update
+    // does not keep its packages on the device. Sent again, it is installed again from the cache.
+    let bad_env = app.cfg.root.join("releases").join(&bad).join(".pixi");
+    if bad_env.exists() {
+        let _ = std::fs::remove_dir_all(&bad_env);
+        let _ = std::fs::remove_file(app.cfg.root.join("releases").join(&bad).join(ENV_RECORD));
+        app.say(format!("[agent] rollback: the environment of {bad} is removed")).await;
+        app.event("info", "rollback.env_removed", format!("the environment of {bad} is removed (its files stay)"), serde_json::json!({"release": bad}));
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct ModelQ {
+    name: String,
+    /// false: a hub only keeps the file for the drones to fetch; it does not make it current.
+    start: Option<bool>,
+}
+
+async fn post_models(State(app): State<App>, Query(q): Query<ModelQ>, body: Bytes) -> Result<Json<DeviceState>, Fail> {
+    app.guard()?;
+    *app.last_fetch.lock().unwrap() = None;
+    if !plain_name(&q.name) {
+        return Err(fail(StatusCode::BAD_REQUEST, "the model name must be a plain file name"));
+    }
+    if q.start == Some(false) {
+        let id = format!("{}-{}", hash_id(&body), q.name);
+        app.cache_put("models", &id, &body).map_err(oops)?;
+        app.say(format!("[agent] model {id}: stored, not made current")).await;
+        app.event("info", "release.stored", format!("model {id} stored in the cache, not made current"), serde_json::json!({"model": id}));
+        return Ok(Json(app.state().await));
+    }
+    install_model(&app, &body, &q.name).await
+}
+
+async fn install_model(app: &App, body: &[u8], name: &str) -> Result<Json<DeviceState>, Fail> {
+    let (_, mut h) = app.guard()?;
+    let id = format!("{}-{}", hash_id(body), name);
+    let dir = app.cfg.root.join("models");
+    std::fs::create_dir_all(&dir).map_err(oops)?;
+    write_atomic(&dir.join(&id), body).map_err(oops)?;
+    app.cache_put("models", &id, body).map_err(oops)?;
+    if h.last() != Some(&id) {
+        h.push(id.clone());
+    }
+    app.save_history("model-history.json", &h).map_err(oops)?;
+    let _ = std::fs::remove_file(app.work().join("health.json"));
+    app.say(format!("[agent] model {id}: current (the code release is untouched)")).await;
+    app.event("info", "release.model", format!("model {id} is current (the code release is untouched)"), serde_json::json!({"model": id}));
+    Ok(Json(app.state().await))
+}
+
+async fn post_models_rollback(State(app): State<App>, Query(q): Query<RollbackQ>) -> Result<Json<DeviceState>, Fail> {
+    do_models_rollback(&app, q.to).await?;
+    Ok(Json(app.state().await))
+}
+
+/// Back to "no model": the way back from the first model this device ever had. The model files stay
+/// in `models/` and in the cache; only the history, which names the current model, is emptied.
+pub(crate) async fn do_models_clear(app: &App) -> Result<(), Fail> {
+    let (_, h) = app.guard()?;
+    let Some(bad) = h.last().cloned() else {
+        app.say("[agent] model rollback to none: there is no model, nothing to do".to_string()).await;
+        return Ok(());
+    };
+    app.save_history("model-history.json", &[]).map_err(oops)?;
+    let _ = std::fs::remove_file(app.work().join("health.json"));
+    app.say(format!("[agent] model rollback: {bad} → no model")).await;
+    app.event("warn", "rollback.model", format!("rolled back: model {bad} → no model"), serde_json::json!({"from": bad, "to": rii_proto::NO_MODEL}));
+    Ok(())
+}
+
+async fn do_models_rollback(app: &App, to: Option<String>) -> Result<(), Fail> {
+    if to.as_deref() == Some(rii_proto::NO_MODEL) {
+        return do_models_clear(app).await;
+    }
+    let (_, mut h) = app.guard()?;
+    let Some(bad) = h.last().cloned() else { return Err(fail(StatusCode::CONFLICT, "there is no model to roll back from")) };
+    match &to {
+        Some(to) if *to == bad => {
+            app.say(format!("[agent] model rollback to {to}: it is already current, nothing to do")).await;
+            return Ok(());
+        }
+        Some(to) => {
+            let Some(pos) = h.iter().rposition(|x| x == to) else {
+                return Err(fail(StatusCode::CONFLICT, format!("model {to} was never current on this device (history: {})", h.join(", "))));
+            };
+            h.truncate(pos + 1);
+        }
+        None => {
+            if h.len() < 2 {
+                return Err(fail(StatusCode::CONFLICT, "there is no previous model to roll back to"));
+            }
+            h.pop();
+        }
+    }
+    app.save_history("model-history.json", &h).map_err(oops)?;
+    let now_on = h.last().cloned().unwrap_or_default();
+    app.say(format!("[agent] model rollback: {bad} → {now_on}")).await;
+    app.event("warn", "rollback.model", format!("rolled back: model {bad} → {now_on}"), serde_json::json!({"from": bad, "to": now_on}));
+    Ok(())
+}
+
+async fn get_state(State(app): State<App>) -> Json<DeviceState> {
+    Json(app.state().await)
+}
+
+async fn get_health(State(app): State<App>) -> Result<Json<Health>, Fail> {
+    let text = std::fs::read_to_string(app.work().join("health.json")).map_err(|_| fail(StatusCode::NOT_FOUND, "the payload has not reported health yet"))?;
+    serde_json::from_str(&text).map(Json).map_err(|e| oops(format!("health.json is not a health report: {e}")))
+}
+
+#[derive(Deserialize)]
+struct DockQ {
+    docked: bool,
+}
+
+async fn post_dock(State(app): State<App>, Query(q): Query<DockQ>) -> Result<Json<DeviceState>, Fail> {
+    write_atomic(&app.work().join("docked"), if q.docked { b"1" } else { b"0" }).map_err(oops)?;
+    Ok(Json(app.state().await))
+}
+
+async fn put_scenario(State(app): State<App>, Json(s): Json<Scenario>) -> Result<StatusCode, Fail> {
+    write_atomic(&app.work().join("scenario.json"), serde_json::to_string_pretty(&s).unwrap().as_bytes()).map_err(oops)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct LogQ {
+    tail: Option<usize>,
+    follow: Option<bool>,
+}
+
+async fn get_logs(State(app): State<App>, Query(q): Query<LogQ>) -> impl IntoResponse {
+    let live = app.log.subscribe();
+    let text = std::fs::read_to_string(app.work().join("run.log")).unwrap_or_default();
+    let all: Vec<&str> = text.lines().collect();
+    let past: Vec<String> = all[all.len().saturating_sub(q.tail.unwrap_or(40))..].iter().map(|s| s.to_string()).collect();
+    let past = tokio_stream::iter(past).map(|l| Ok::<_, std::convert::Infallible>(Event::default().data(l)));
+    if q.follow.unwrap_or(true) {
+        let live = BroadcastStream::new(live).filter_map(|l| l.ok()).map(|l| Ok(Event::default().data(l)));
+        Sse::new(past.chain(live)).keep_alive(axum::response::sse::KeepAlive::default()).into_response()
+    } else {
+        Sse::new(past).into_response()
+    }
+}
+
+/// The agent's events (docs/telemetry.md): the latest `tail` (default 100), then live unless
+/// `follow=false`. Every `data:` line is one JSON event.
+async fn get_events(State(app): State<App>, Query(q): Query<LogQ>) -> impl IntoResponse {
+    let (past, live) = {
+        let ev = app.events.lock().unwrap();
+        let n = q.tail.unwrap_or(100);
+        (ev.0.iter().skip(ev.0.len().saturating_sub(n)).cloned().collect::<Vec<String>>(), ev.1.subscribe())
+    };
+    let past = tokio_stream::iter(past).map(|l| Ok::<_, std::convert::Infallible>(Event::default().data(l)));
+    if q.follow.unwrap_or(true) {
+        let live = BroadcastStream::new(live).filter_map(|l| l.ok()).map(|l| Ok(Event::default().data(l)));
+        Sse::new(past.chain(live)).keep_alive(axum::response::sse::KeepAlive::default()).into_response()
+    } else {
+        Sse::new(past).into_response()
+    }
+}
+
+#[derive(Deserialize)]
+struct SystemQ {
+    packages: Option<bool>,
+}
+
+/// What the device is and runs (rii_proto::system). `?packages=false` leaves the package lists out.
+/// The slow facts are cached (system.rs); the rest is read now, off the async threads.
+async fn get_system(State(app): State<App>, Query(q): Query<SystemQ>) -> Result<Json<rii_proto::system::SystemReport>, Fail> {
+    let inputs = {
+        let inner = app.inner.lock().await;
+        let run = inner.running.as_ref();
+        let (starts, last_exit) = {
+            let s = app.starts.lock().unwrap();
+            (s.count, s.last_exit.clone())
+        };
+        system::Inputs {
+            name: app.cfg.name.clone(),
+            kind: app.cfg.kind.to_string(),
+            index: app.cfg.index,
+            root: app.cfg.root.clone(),
+            pixi: app.cfg.pixi.clone(),
+            uptime_s: app.started.elapsed().as_secs(),
+            releases: app.history("history.json").unwrap_or_default(),
+            models: app.history("model-history.json").unwrap_or_default(),
+            releases_kept: app.releases_on_disk().len(),
+            cache: app.cache_info(),
+            env_note: inner.env_note.clone(),
+            env_prefix: inner.env_prefix.clone(),
+            running: run.is_some_and(|r| !r.done.load(Ordering::SeqCst)),
+            pid: run.map(|r| r.pid),
+            command: run.map(|r| r.command.clone()),
+            started_at: run.map(|r| r.started_at),
+            starts,
+            last_exit,
+            packages: q.packages.unwrap_or(true),
+        }
+    };
+    let sys = app.sys.clone();
+    tokio::task::spawn_blocking(move || system::report(&sys, inputs)).await.map(Json).map_err(oops)
+}
+
+/// One line of a health report for a person: its sortie and the numbers it carries.
+fn health_line(h: &Health) -> String {
+    let nums: Vec<String> = h.numbers.iter().filter_map(|(k, v)| v.map(|v| format!("{k} {v}"))).collect();
+    let on = h.release.as_deref().map(|r| format!(" under release {r}")).unwrap_or_default();
+    let model = h.model.as_deref().map(|m| format!(", model {m}")).unwrap_or_default();
+    let mut s = format!("sortie {}{on}{model}: {}", h.sortie, if nums.is_empty() { "no numbers".to_string() } else { nums.join(" · ") });
+    if h.stub {
+        s.push_str(" (numbers from the stub)");
+    }
+    if let Some(n) = h.note_brief() {
+        s.push_str(&format!(" — the payload says: {n}"));
+    }
+    s
+}
+
+/// Watches the payload's health.json: every new report (another sortie, release or model) is a
+/// `health.report` event; one with a note from the payload is a warning.
+async fn watch_health(app: App) {
+    let mut last: Option<(Option<String>, Option<String>, u64, u64)> = None;
+    let mut tick = tokio::time::interval(Duration::from_millis(500));
+    loop {
+        tick.tick().await;
+        let Ok(text) = tokio::fs::read_to_string(app.work().join("health.json")).await else { continue };
+        let Ok(h) = serde_json::from_str::<Health>(&text) else { continue };
+        let key = (h.release.clone(), h.model.clone(), h.sortie, h.at.to_bits());
+        if last.as_ref() == Some(&key) {
+            continue;
+        }
+        last = Some(key);
+        let level = if h.note.is_some() { "warn" } else { "debug" };
+        app.event(level, "health.report", health_line(&h), serde_json::to_value(&h).unwrap_or_default());
+    }
+}
+
+async fn auth(State(app): State<App>, req: Request, next: Next) -> Response {
+    let given = req.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
+    if !given.is_some_and(|g| same_secret(g, &app.cfg.token)) {
+        return (StatusCode::UNAUTHORIZED, "a bearer token is required").into_response();
+    }
+    next.run(req).await
+}
+
+pub fn router(cfg: AgentCfg) -> std::io::Result<Router> {
+    build(cfg).map(|(r, _)| r)
+}
+
+fn build(cfg: AgentCfg) -> std::io::Result<(Router, App)> {
+    std::fs::create_dir_all(cfg.root.join("releases"))?;
+    std::fs::create_dir_all(cfg.root.join("work"))?;
+    let app = App {
+        cfg: Arc::new(cfg),
+        started: Instant::now(),
+        inner: Arc::new(Mutex::new(Inner { running: None, want_running: false, env_note: None, env_prefix: None })),
+        prep: Arc::new(Mutex::new(())),
+        log: broadcast::channel(1024).0,
+        log_lock: Arc::new(Mutex::new(())),
+        events: Arc::new(std::sync::Mutex::new((VecDeque::new(), broadcast::channel(1024).0))),
+        starts: Arc::new(std::sync::Mutex::new(Starts::default())),
+        sys: Arc::new(system::Cache::default()),
+        http: reqwest::Client::new(),
+        last_fetch: Arc::new(std::sync::Mutex::new(None)),
+        store_lock: Arc::new(std::sync::Mutex::new(())),
+        reconcile_lock: Arc::new(Mutex::new(())),
+    };
+    if let Ok(rt) = tokio::runtime::Handle::try_current() {
+        rt.spawn(watch_health(app.clone()));
+        reconcile::spawn(&rt, &app);
+    }
+    // After a reboot of the device the current release comes back up on its own, in its recorded
+    // environment. A history that cannot be read is NOT treated as "nothing installed": the agent
+    // starts nothing and says so (GET /state carries the error, every change is refused with 409).
+    {
+        let a = app.clone();
+        tokio::spawn(async move {
+            let current = match a.histories() {
+                Ok((rel, _)) => rel.last().cloned(),
+                Err(e) => {
+                    a.say(format!("[agent] STATE BROKEN, no payload started: {e}")).await;
+                    a.event("error", "state.corrupt", format!("the agent's state is broken, no payload started: {e}"), serde_json::json!({"error": e}));
+                    return;
+                }
+            };
+            let Some(id) = current else {
+                // No release to run, but an orphan of an earlier agent may still be flying.
+                a.reap_orphan().await;
+                return;
+            };
+            a.inner.lock().await.want_running = true;
+            let r = match a.env_for_restart(&id).await {
+                Ok(env) => {
+                    let mut inner = a.inner.lock().await;
+                    a.start(&mut inner, &id, &env).await
+                }
+                Err(e) => Err(e),
+            };
+            if let Err(e) = r {
+                a.say(format!("[agent] could not bring release {id} back up: {e:#}")).await;
+                a.event("error", "release.restart_failed", format!("could not bring release {id} back up after a restart: {e:#}"), serde_json::json!({"release": id}));
+            }
+        });
+    }
+    let router = Router::new()
+        .route("/state", get(get_state))
+        .route("/runs", post(post_runs))
+        .route("/install", post(post_install))
+        .route("/cache/{kind}/{id}", get(get_cache))
+        .route("/stop", post(post_stop))
+        .route("/rollback", post(post_rollback))
+        .route("/models", post(post_models))
+        .route("/models/rollback", post(post_models_rollback))
+        .route("/health", get(get_health))
+        .route("/dock", post(post_dock))
+        .route("/scenario", put(put_scenario))
+        .route("/logs", get(get_logs))
+        .route("/events", get(get_events))
+        .route("/system", get(get_system))
+        .merge(reconcile::routes())
+        .layer(axum::extract::DefaultBodyLimit::max(512 * 1024 * 1024))
+        .layer(middleware::from_fn_with_state(app.clone(), auth))
+        .with_state(app.clone());
+    Ok((router, app))
+}
+
+/// Serves until SIGTERM or Ctrl-C, then stops the payload: an agent never leaves it orphaned.
+pub async fn serve(listener: tokio::net::TcpListener, cfg: AgentCfg) -> std::io::Result<()> {
+    let (router, app) = build(cfg)?;
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    tokio::select! {
+        r = axum::serve(listener, router) => r?,
+        _ = term.recv() => {}
+        _ = tokio::signal::ctrl_c() => {}
+    }
+    let mut inner = app.inner.lock().await;
+    app.stop(&mut inner).await;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_signal_never_goes_to_a_group_it_must_not_hit() {
+        // Signal 0 only checks; the point is that the guard says no before any kill call.
+        assert!(!signal_group(0, 0), "group 0 would be the agent's own");
+        assert!(!signal_group(-1, 0), "-1 would be every process");
+        assert!(!signal_group(1, 0), "1 is init");
+        assert!(!signal_group(unsafe { libc::getpgrp() }, 0), "the agent's own group");
+    }
+
+    #[test]
+    fn a_file_is_replaced_whole_and_no_temp_file_is_left() {
+        let d = std::env::temp_dir().join(format!("rii-agent-atomic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("history.json");
+        write_atomic(&p, b"[\"a\"]").unwrap();
+        write_atomic(&p, b"[\"a\",\"b\"]").unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "[\"a\",\"b\"]");
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1, "only the file itself");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn secrets_compare_by_content_and_length() {
+        assert!(same_secret("abcdefgh", "abcdefgh"));
+        assert!(!same_secret("abcdefgh", "abcdefgX"));
+        assert!(!same_secret("abcdefgh", "abcdefg"), "a prefix is not the token");
+        assert!(!same_secret("abcdefg", "abcdefgh"));
+        assert!(!same_secret("", "abcdefgh"));
+    }
+
+    #[tokio::test]
+    async fn run_log_is_rotated_instead_of_growing_forever() {
+        let d = std::env::temp_dir().join(format!("rii-agent-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let cfg = AgentCfg { name: "d".into(), kind: Kind::Drone, root: d.clone(), token: "tok-12345".into(), index: 1, keep: 3, hubs: vec![], pixi: "pixi".into(), reconcile_ms: 0 };
+        let (_, app) = build(cfg).unwrap();
+        let line = "x".repeat(1023);
+        for _ in 0..(RUN_LOG_MAX / 1024 + 10) {
+            app.say(line.clone()).await;
+        }
+        let size = |f: &str| std::fs::metadata(d.join("work").join(f)).map(|m| m.len()).unwrap_or(0);
+        assert!(size("run.log.1") >= RUN_LOG_MAX, "the full log moved aside");
+        assert!(size("run.log") < RUN_LOG_MAX / 2, "and a fresh one started");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_reused_pid_is_not_the_payload() {
+        let me = std::process::id() as i32;
+        let started = proc_started(me).expect("ps knows this process");
+        let real = PayloadPid { pid: me, pgid: unsafe { libc::getpgid(me) }, started: started.clone(), release: "r".into(), stop_timeout: 1 };
+        assert!(is_same_process(&real));
+        assert!(!is_same_process(&PayloadPid { started: "Thu Jan  1 00:00:00 1970".into(), ..real.clone() }), "same pid, other start time");
+        assert!(!is_same_process(&PayloadPid { pid: 0, ..real }), "pid 0 is never a payload");
+    }
+}

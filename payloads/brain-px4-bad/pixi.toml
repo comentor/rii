@@ -1,0 +1,23 @@
+# Box brain release C, bad on purpose: logic v9 does not exist, the brain exits at start.
+# The real brain (fleet/brain, px4 backend) as a release for a box drone. The binary is built on the box and
+# staged into ../brain-px4-common by scripts/fleet-box.sh; the environment is empty on purpose (one binary,
+# nothing to resolve), so the device installs it with `pixi install --locked` and needs no compiler.
+[workspace]
+name = "brain-px4"
+channels = ["conda-forge"]
+platforms = ["linux-64"]
+
+[tool.rii]
+entrypoint = ["/bin/bash", "app/run.sh"]
+stop-timeout-seconds = 20
+waves = [1, 2]
+# a whole sortie of a real drone: take-off, patrol, the way home on energy, landing (about 10 min). The dock timeout
+# must cover waiting for a drone in the air to land AND the sortie that proves the release (rollout 2 of 2026-11-20 ran into 1200 s).
+sortie-timeout-seconds = 2400
+dock-timeout-seconds = 2400
+policy = "../fleet-policy.toml"
+require = ["min_landing_charge", "return_cost_error", "auction_conflicts"]
+
+[tool.rii.files]
+include = ["brain.toml", "app/run.sh", "app/bin", "app/bc.json"]
+shared = ["../brain-px4-common"]

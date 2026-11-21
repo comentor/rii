@@ -1,0 +1,3 @@
+# Box brain release C, bad on purpose: logic v9 does not exist, the brain refuses to start (exit 1).
+logic = "v9"
+agl = 60

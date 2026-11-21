@@ -1,0 +1,3 @@
+# Box brain release A: logic v2, cruise 60 m above the ground (the patrol's default).
+logic = "v2"
+agl = 60

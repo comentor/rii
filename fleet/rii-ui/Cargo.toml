@@ -1,0 +1,33 @@
+[package]
+name = "rii-ui"
+description = "Mission control of the mini fleet manager: one local web page with the map, the devices, the rollouts, the logs and the rii CLI."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+# The live flight plane over Zenoh (docs/telemetry.md). Off by default: the page works without it
+# (fleet agents over HTTP + a replay of the twin), and the default build stays small and offline.
+zenoh = ["dep:zenoh"]
+
+[dependencies]
+rii = { path = "../rii" }
+rii-proto = { path = "../rii-proto" }
+twin = { path = "../twin" }
+patrol-core = { path = "../patrol-core" }
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+axum = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream"] }
+futures-util = "0.3"
+clap = { version = "4", features = ["derive", "env"] }
+libc = "0.2"
+# The same build of Zenoh as the brain's (TCP and UDP links only), so the two share one compile.
+zenoh = { version = "1.10.2", default-features = false, features = ["transport_tcp", "transport_udp"], optional = true }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }

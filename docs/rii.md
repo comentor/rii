@@ -1,0 +1,578 @@
+# rii — a mini fleet manager
+
+rii is the Ukrainian word for "swarm", written in Latin letters.
+
+A teaching copy of the idea "device fleet manager": an agent on every device and a CLI on the operator's machine.
+A release is a pixi manifest + lock + entrypoint; the schema here (`[tool.rii]` in `pixi.toml`) is ours. Written from scratch; there is no foreign code here.
+
+## What it is and what it is not
+
+- **It is:** the agent `rii-agent` (one per device: a drone or a hub), the CLI `rii`, and the shared types
+  `rii-proto`. All in Rust, in `fleet/`. Today six agents run on localhost on the laptop.
+- **It is not:** a replacement for a real fleet manager. There are no OS images, no firmware, no PX4 parameters,
+  no release signing, no encryption (we rely on a private network), and no web dashboard. A device that has lost
+  contact catches up to the desired state by itself when it docks (section "Pull").
+- **A stub brain.** The drones run `brain-stub`: it flies nothing, and on every "sortie" it starts the twin
+  (`twin`) with its own logic and writes the numbers to `health.json` marked `"stub": true`.
+- **A real environment.** For a release with a `pixi.lock` the agent installs a pixi environment of its own
+  (below, "The environment wave"). The example is `perception`: a real process on numpy + onnxruntime that
+  measures itself.
+
+## Try it
+
+```
+pixi run demo-three            # the three update layers in a row, about 3 min; --step pauses (Enter) before every step
+pixi run demo-three down       # stop the six agents
+pixi run demo-local            # the older story: v1, v2 GREEN, v3 stopped, v3 past the pre-flight, boat-good, the blind model; exits 1 if a verdict is not the expected one
+```
+
+The verdicts of the buttons on Nanaimo (v2 GREEN, v3 RED-PREFLIGHT, boat-good GREEN, boat-evening-blind ROLLED-BACK,
+onnxruntime 1.31 / 1.32 GREEN, 1.20 ROLLED-BACK) are guarded by the slow test `fleet/rii/tests/story.rs` (about 2 min,
+six real agents, the pull path; run it with `pixi run test`). A model rolled back on a fleet that had no model goes back
+to "no model": in the desired state that is `model = "none"` (`rii_proto::NO_MODEL`), while `model: null` means "leave
+the model alone".
+
+`demo-three` starts 2 hubs + 4 drones and goes through the three layers. Every step has a heading, and at the end it prints an "expected / got" table and exits with code 1 if
+anything did not match:
+
+| Layer | Good | Bad |
+|---|---|---|
+| 1 · brain code | `brain-v2` → GREEN | `brain-v3` → RED-PREFLIGHT (no device touched) |
+| 2 · model weights | `boat-good` → GREEN | `boat-evening-blind` → ROLLED-BACK (canary: false alarms 4 > 2) |
+| 3 · environment | `perception-ort131` → GREEN, then `perception-ort132` → GREEN | `perception-ort120` → ROLLED-BACK, and after the rollback the drone is on onnxruntime 1.32.0 again |
+
+The agents keep running afterwards (`pixi run rii status`); the environments are in
+`out/rii/<device>/releases/`, and the next `up` wipes everything.
+
+## Commands (`pixi run rii <command>`)
+
+| Command | What it does |
+|---|---|
+| `status` | device, kind, Online / Stale / Offline, release, model, site, load and **the libraries the load runs on** (as the load itself named them) |
+| `run <project> --node d1` | pack a project, send it and run it (no waves, no checks) |
+| `logs --node d1 [-f]` | the agent's and the load's log; `-f` follows live |
+| `stop --node d1` | SIGTERM, and SIGKILL after `stop-timeout-seconds` |
+| `rollback --node d1 [--model]` | the previous code release (in its own environment) or the previous model |
+| `health --node d1 [<project>]` | the last health report: numbers, versions, a note, with the project's bounds |
+| `dock --node d1 on\|off` | say by hand that the device is on the pad |
+| `forward <project> --node X` | open the ports from `[tool.rii.ports]` on this machine |
+| `rollout <project> [--waves 1,3] [--model file] [--light day\|evening]` | a rollout in waves (below) |
+| `rollouts [N]` | the history of rollouts; with a number, every step of one |
+| `preflight <project> [--seeds 1-20]` | only the run in the twin, seed by seed, with no fleet and no token |
+
+States: Online means it answered just now; Stale means it has been silent for less than
+`presence_window_seconds`; Offline means longer.
+
+## Manifest and fleet policy
+
+One table, `[tool.rii]`: `environment`, `entrypoint`, `stop-timeout-seconds`, sub-tables `[tool.rii.files] include` (paths, no globs) and `[tool.rii.ports]`, plus the rollout settings. The table name of an earlier draft is refused with an error; unknown keys are an error too (field list: `docs/interfaces.md` §3).
+
+```toml
+[tool.rii]
+entrypoint = ["brain-stub"]      # what the device runs
+waves = [1, 3]                 # wave sizes: the canary, then the rest
+sortie-timeout-seconds = 60    # how long to wait for a report after the update
+dock-timeout-seconds = 30      # how long to wait for a drone to land
+policy = "../fleet-policy.toml"   # health bounds and the weather of the run: one for the whole fleet
+
+[tool.rii.preflight]          # brain only: what to run in the twin
+candidate = "v3"               # the logic of this release
+baseline = "v2"                # what the rest of the fleet flies
+```
+
+**The bounds live in one place:** `payloads/fleet-policy.toml`, `[health]` (a report number → a bound) and
+`[preflight]` (wind, gust, seeds, minutes, light, `[preflight.stress]`). Any key is either in the policy or
+in the project, never in both: `rii` refuses a project that sets it twice (a test in `rii-proto`).
+Only the operator's side reads the policy (`rii`, the `twin --health` report); the agent on the device
+never sees it.
+
+A code release is a tar of `pixi.toml`, `pixi.lock` (if any) and the files named in `include`; its name is the
+first 16 characters of the SHA-256 of its contents. A model is a separate file with its own name and its own
+history; today it is a boat-detector parameter file (`payloads/models/boat-good.toml`,
+`boat-evening-blind.toml`, schema `robolab.detector.v1`, see `docs/patrol-design.md`).
+
+## How a rollout runs
+
+1. **A run in the twin** (only for brain code that names a `candidate`): on every seed 1..`seeds`
+   - **the canary layout**: the candidate in the canary's place, `baseline` on the rest, the run's wind; the
+     canary is judged;
+   - **the stress run** (`[preflight.stress]`): **the whole fleet** on the candidate, a steady 5 m/s wind from
+     each of the 8 headings, gust 0.5, **every** drone is judged (why: `docs/patrol-design.md`, "Stress scenario").
+
+   3 seeds x 9 runs = 27, in parallel, about 0.5 s. One red run and the rollout does not start; no device is
+   touched. The record holds the first red one (seed, scenario, drone, number, bound) and the list of red runs
+   per seed. A model has no such run: the canary flies it right away. A project without `candidate`
+   (perception) has none either.
+2. **The hubs** receive the artifact (a release or a model file) **once** each and keep the bytes as they are
+   (`cache/releases/<id>`, `cache/models/<id>`). To a drone the CLI sends only the command
+   `POST /install?release=<id>` (or `?model=<id>`): the drone takes the bytes from its **home hub**
+   (`--hub name=url`, the first is home) itself, checks the hash against the id **before** unpacking (foreign
+   bytes are refused), goes to the next hub if the home hub refuses or is unreachable, and does it only on the
+   pad (`docked`). The rollout record has a `release.fetch` step for every drone (hub, bytes, ms); the agent's
+   event is `release.fetch`. `rii status` shows the hub's real cache (releases · models · bytes), and
+   `GET /system` shows the same in the `cache` field. `rii rollout --direct` keeps the old path (the CLI sends
+   the bytes to every drone) for a fleet without hubs.
+3. **Wave 1 is the canary** (the first drone of the fleet). It is updated only when `docked = true`. Before
+   that, a scenario is put on the device (`PUT /scenario`: wind, seed 1, the neighbours' logic, light). We wait
+   for a health report written under the new release already and check it against the bounds; the library
+   versions and the note from the report are printed.
+   - **Code:** the light is empty, so there are no boats: the canary flies the same world as the pre-flight and
+     only the code changes. The neighbours on the canary are `baseline`.
+   - **Model:** the light comes from `--light` or `[preflight] light` (otherwise `day`), the neighbours run the
+     same logic; `brain-stub` gives the twin the current model as `--detector`, and `false_alarms` is a real
+     number from the twin.
+   - **An agent refusal** (for example `pixi install --locked` did not accept the lock) is as red as a bad
+     report.
+4. **Green** means the next wave; the drones switch one at a time. **Red** means every drone already updated
+   goes back to the previous state (each by the command "go to release X", which is idempotent; the same after
+   any error in the middle of the waves: a lost drone, a timeout, an agent refusal; the verdict is
+   `rolled-back` only when every drone has been verified on the old release, otherwise `failed` with a reason
+   that names the drone and its state). The following waves do not start, and the report lists every red
+   check: number, bound. After a code rollback `rii` waits for the first report of the old release and prints
+   what it runs on.
+5. The record is written to `rollouts/<N>.json`.
+
+A number the report does not carry is `skipped` and never counts as green. Numbers a payload must
+report are named in its `[tool.rii] require`; a missing one is RED. A report with no numbers at all
+(a payload whose measuring run crashed) is RED with that reason, whatever `require` says. One policy
+serves the whole fleet, so a brain still has `skipped` for `golden_match` and perception for landings:
+those are simply not in their `require`.
+
+## The environment wave
+
+What the agent does when a release has a `pixi.lock` (`fleet/rii-agent/src/lib.rs`, `prepare`):
+
+1. It unpacks the release into **its own version folder** `releases/<id>/`.
+2. **While the old load is still running**, it installs the environment into that same folder:
+   `pixi install --locked --no-ref-links --manifest-path releases/<id>/pixi.toml [-e <environment>]`.
+   `--locked`: the lock must match the manifest exactly, nothing is resolved on the device; if it does not
+   match, pixi refuses ("lock file not up-to-date with the workspace"). Packages come from pixi's shared
+   cache; only those missing from the cache come from the network. pixi gets only the variables it needs
+   (`HOME`, the cache, the proxy; `PATH=/usr/bin:/bin:...`), so an agent started inside `pixi run` does not
+   mix in its own project.
+3. It records the activation: `pixi shell-hook --json --locked` → `releases/<id>/.rii-env.json` (`PATH`,
+   `CONDA_PREFIX`, `PIXI_*`, the lock's hash, the install time).
+4. Only now does it stop the old load and start the `entrypoint` from `[tool.rii]` **directly**
+   (`.../releases/<id>/.pixi/envs/default/bin/python -u app/infer.py`) with the activation, a few device
+   variables (`HOME`, `USER`, `LANG`, `TMPDIR`, `TZ`, `LC_*`, `RII_TWIN`, `RII_SITE`) and `RII_*`.
+   No load receives `RII_TOKEN`.
+5. If the install fails, the answer is 422 with the tail of pixi's stderr; **the old load keeps running, the
+   history has not moved**, and the half-installed `.pixi` is removed. `rii` counts this as red and stops the
+   rollout.
+
+**Rollback** is `POST /rollback`: the previous folder already has its environment and its record, so the agent
+only restarts the load with the recorded activation: **no pixi call, no network** (a test counts the pixi
+calls through a wrapper). The environment of the rolled-back release is deleted (the release files, a few KB,
+stay); if it is sent again it is installed again from the cache. An agent restart also starts from the record.
+If there is no record (deleted by hand), the agent says so in its log and installs again.
+
+**The `perception` load** (`payloads/perception/infer.py`): a tiny ONNX network 16→32→2
+(MatMul, Add, RMSNormalization, Relu, MatMul, Add, Softmax; `make_model.py` builds it from numpy without the
+onnx package and computes the reference outputs in float64 → `model.onnx`, 3 KB, and `golden.json`, 8 cases).
+Every 2 s the process runs the reference inputs and writes to `health.json`: `golden_match` (the share of cases
+within `atol` 1e-5), `golden_max_err`, `model_latency_ms` (the p95 of one call out of 200, after 20 warm-up
+calls), `versions` (python, numpy, onnxruntime, taken from what it actually imported), `env_prefix`
+(`sys.prefix`). Bounds: `golden_match ≥ 1`, `model_latency_ms ≤ 50`.
+
+**Three releases** (`payloads/perception-ort131|132|120`): shared code, model and reference
+(`app -> ../perception`); the only difference is the `onnxruntime` line in `pixi.toml` and so in `pixi.lock`:
+
+| Release | What the lock resolved | What comes out |
+|---|---|---|
+| `ort131` | onnxruntime 1.31.1, numpy 2.5.5, python 3.13.18 | golden 100 %, error 1.1e-7, p95 ≈ 0.005 ms |
+| `ort132` | onnxruntime 1.32.0 (the rest the same) | the same |
+| `ort120` | onnxruntime 1.20.1 | **does not load the model**: "Opset 23 is under development … official support for domain ai.onnx is till opset 21" → `golden_match = 0`, a note with the error text, exit 1 |
+
+The bad update is a **real** failure: RMSNormalization appeared in opset 23, so the model is marked opset 23,
+and onnxruntime 1.20 does not accept it. Nothing is faked with a flag; the process writes what onnxruntime said.
+
+**Disk.** With `--no-ref-links` the environment is hard links to the files of pixi's cache (instead of APFS
+clones); only the files into which pixi writes the environment's path are copied. So `du` on one environment
+alone shows about 235 MB, while one `du` call over 8 environments (4 drones x 2 releases) shows 690 MB; beyond
+the cache this is about 0.5 GB. The price: a load that writes into its own environment would write into the
+cache. On a real device the cache and the releases must be on the same filesystem, otherwise there are no hard
+links.
+
+## On the device's disk (`--root`)
+
+`releases/<id>/` (old ones stay for rollback, the last `--keep` are kept); in it `.pixi/` and `.rii-env.json`
+if the release had a `pixi.lock`; `history.json`, `payload.pid.json`, `models/`, `model-history.json`,
+`work/` (`health.json`, `docked`, `scenario.json`, `run.log`). State files are written atomically (tmp + fsync + rename + fsync of the folder); a `history.json` that cannot be read is an error state (`error` in `/state`, all changes are rejected with 409), not an "empty device". After a restart the agent brings up the
+current release itself (with its recorded environment); on SIGTERM it stops the load. The agent looks for pixi
+in this order: `--pixi` / `RII_PIXI`, then `PIXI_EXE`, `pixi` in `PATH`, `~/.pixi/bin/pixi`.
+
+## What is real and what is stubbed
+
+Real:
+- the release's environment: `pixi install --locked` into the version folder, a refusal on a lock that does not
+  match the manifest (a test), a rollback without pixi (a test), the real onnxruntime 1.20 failure on an opset 23 model;
+- `perception`: real numpy and onnxruntime, the real outputs of the network against the reference, the real call
+  time, versions from the process itself; `rii status` shows them before and after the rollback.
+
+Stubbed or weak:
+- The brain is a stub; its health numbers come from the twin, not from a flight.
+- The boat-detector model (layer 2) is a parameter file (two probabilities), not a network; the numbers are
+  invented. The perception network is a separate process, not the boat detector, and it does not fly in the twin.
+- A device runs one load: in `demo-three` perception **replaces** `brain-stub` on the drones (there is no brain
+  in layer 3). The agent cannot run several loads per device.
+- `model_latency_ms ≤ 50` for a network of 642 parameters is a very loose bound (we measure about 0.005 ms): it
+  catches only a catastrophe, not a regression of several times.
+- There is no run of a model in the twin before the canary: the model goes straight to the canary.
+- `return_cost_error` (threshold 0.025) in the canary layout catches v3 on only 9 seeds out of 20; on all 20 it
+  is caught by the stress scenario (`docs/patrol-design.md`).
+- Code is judged without boats: with boats the trajectories differ, and on the canary layout v3 on seed 1 would
+  have landed with 0.19–0.21 and passed.
+- One token for the whole fleet (a hub accepts a drone's token). A drone now catches up to the desired state by
+  itself (section "Pull"), but the orchestrator of the waves still lives in the operator's CLI: details in the
+  English section below.
+- If the agent is killed with `kill -9`, the load is left unsupervised until the agent restarts; it then finds
+  the load by `payload.pid.json` (pgid + start time, to guard against pid reuse) and stops it before starting a
+  new one. The agent cannot adopt an orphaned process (read its output); it can only replace it.
+
+## Pull: desired state on the hubs, drones reconcile
+
+This is the default path of `rii rollout` when the fleet has hubs. `rii rollout --direct` keeps the old
+push path (the CLI commands every drone) for a fleet without hubs; `rii run` and `rii status --direct`
+also still talk to drones directly.
+
+**What is written.** For every drone the CLI writes a record to the hubs (`rii_proto::Desired`):
+`device, release, model, generation, rollout, wave, set_at`, plus the scenario the stub flies and the
+gate (the health bounds and the numbers that must be reported), so the CLI never has to reach the drone:
+the agent writes `work/scenario.json` itself. A drone writes back a `Report`: what it runs, the
+generation it acted on, a state (`idle · pending · fetch-failed · settling · converged · refused ·
+self-rollback`), the reason, its latest health and where it fetched from. A hub keeps both as files
+(`desired/<device>.json`, `reports/<device>.json`) and serves `PUT/GET /desired/<device>`,
+`GET /desired`, `PUT/GET /reports/<device>`, `GET /reports` (docs/interfaces.md §1).
+
+**Convergence: read repair, no gossip.** The higher generation wins; ties are broken by `set_at`, then by
+the JSON text, so every hub and drone picks the same winner. The CLI writes to every hub it can reach,
+with generation = 1 + the highest it reads from any hub. A drone reads **all** hubs (home first), takes
+the newest record and PUTs it back to any hub that answered with an older one or none. So a hub that
+missed a write catches up the next time any drone asks. Hubs do not talk to each other. Known gap: the
+generation is read from the reachable hubs only; if the CLI could see only a hub that is stale and later
+another hub with a newer generation reappears, the two writers can tie on generation, and `set_at`
+decides (this assumes clocks that are roughly right).
+
+**Reconcile on the drone.** Every `--reconcile-ms` (default 2000; tests use 100-200) the agent asks its
+hubs, only while it may switch (`docked`, or the payload is not running at all, which is the one
+exception: a dead payload may be replaced). Airborne, it asks and switches nothing. If the newest record
+differs from what it runs it fetches (the existing hash-checked path), installs, switches, flies its
+sortie, then evaluates its own health with the record's gate and POSTs the report. A separate loop keeps
+reporting (so a long `pixi install` does not make the drone look lost). State survives a restart in
+`<root>/reconcile.json`.
+
+**The device protects itself.** If the new release fails to start, its payload dies, or its required health
+is red, the agent goes back to its previous release and model by itself, emits `rollback.self` and
+reports `self-rollback` with the reason. The hub record then shows desired != actual. That generation is
+not tried again; a newer one is. A refused environment is `refused`; a transient failure (hub down,
+agent busy) is `fetch-failed` and is retried on the next tick.
+
+**Waves and gates stay in the CLI, through the hubs only.** Write the canary's record, wait for its
+report, judge it with the policy, write the next wave, judge. On red or on any error the CLI writes the
+previous release back as a higher generation and checks the reports. The proof that no drone is
+contacted: `fleet/rii/tests/hubs.rs`, the pull test puts a request-logging proxy in front of every drone
+and asserts the log is empty after a rollout.
+
+**A late device.** A drone that is airborne, away or off converges when it next docks, with no CLI
+running. For wave gating the rule is the simplest honest one: a non-canary drone that is not docked
+within `dock-timeout-seconds` is *deferred*, the rollout continues and its verdict is `partial` (step
+`device.deferred`). The deferred drone gets the record its hub holds when it docks. If the rollout is
+rolled back meanwhile, the CLI writes the previous release to deferred drones too (step
+`rollback.pending`), so a late drone gets the rolled-back state and never fetches the bad release.
+A canary that cannot be reached aborts and rolls back the rollout. Tests: `a_drone_that_was_away_converges_...`,
+`a_drone_that_shows_up_after_a_rollback_...`.
+
+**Perception payloads are checked one device at a time.** When `model_latency_ms` is required, the wave
+writes and judges one drone, then the next, so several drones on one laptop do not slow each other and
+turn the latency red for a reason that is not the release's.
+
+**What this still is not.**
+
+- No per-device auth: one fleet token, accepted by hubs from any drone, and the hub store is writable with it.
+- No signing of releases or desired records; no TLS (the private network is the transport security).
+- The wave orchestrator lives in the operator's CLI. If the laptop dies mid-rollout, the fleet stays where
+  the hubs' desired state says (drones already written converge, drones not yet written stay where they
+  were), which is a consistent state, and the record in `rollouts/` stays `running`. Nobody continues or
+  rolls back the rollout until an operator does. Test: `if_the_cli_dies_mid_rollout_...`.
+- Hubs do not gossip rollout plans or desired state; only drones carry records between hubs.
+- A drone's settle timeout is the CLI's (`sortie-timeout-seconds`); the agent itself waits for a
+  health report as long as the payload runs.
+- Freshness ("last seen") is the drone's own clock; no clock-skew handling.
+- `sector_age_p95` stays at 1800 and gates nothing on 30-minute runs (why: `payloads/fleet-policy.toml`).
+
+## The compatibility gate: a device that cannot run a release is held
+
+**What it is.** A release is a pixi environment, and a pixi environment is built for a platform and
+assumes things about the machine under it (a glibc, a CUDA driver, a Jetson BSP). Without the gate a
+release that cannot work on one device is found out late: `pixi install --locked` fails (`refused`) or the
+payload dies (`self-rollback`). With it, the CLI compares what the release **needs** with what each
+device **is** (as the device reported it to the hubs: no drone is contacted), and a device that does not
+satisfy the release is **held**: it is not written a desired state, so it fetches nothing and keeps
+running what it runs. The rollout goes on for the others.
+
+**What it is NOT.** It does not update the OS, the BSP or the driver, and it does not make a device
+compatible. It only stops a release from reaching a device whose base cannot run it. Moving a device to
+a newer OS image (A/B slots, a BSP flash) belongs to an A/B updater, outside rii. After that update the
+operator changes the label the agent reports (below), and the next rollout reaches the device.
+
+**What a device reports** (`Report.facts`, shown by `rii status` under each drone): the platform and
+pixi's virtual packages, from `pixi info --json` (pixi 0.84.2; run once by the agent, the same view pixi
+judges a lock against), and operator-set facts. Vocabulary:
+
+| Fact | Where it comes from | Example |
+|---|---|---|
+| `platform` | `pixi info --json` `platform` | `linux-aarch64`, `osx-arm64` |
+| `__glibc`, `__cuda`, `__osx`, `__linux` | `pixi info --json` `virtual_packages` | `__glibc=2.35`, `__cuda=12.2` |
+| `l4t` (any other name) | **operator-set only**: `--fact l4t=36.4`, `RII_FACTS`, or `<root>/facts.json` | `36.4` |
+
+The operator-set facts also override detected ones (`--fact __cuda=11 --fact platform=linux-aarch64`),
+which is how a test fleet fakes different devices. If the faked platform differs from the real one the
+detected virtual packages are dropped (they describe this machine, not the fake). A fact that cannot be
+detected is reported as unknown, never guessed: if pixi cannot be run, the platform comes from how the
+agent was built and every virtual package is unknown. pixi's list is complete: on macOS there is no
+`__glibc`, which the gate reads as "has no glibc"; the OS image / BSP version is not in pixi's list at
+all, so `l4t` is unknown until an operator sets it.
+
+**What a release declares.** `[tool.rii.requires]`: `platform = ["linux-aarch64"]` and one version spec
+per fact, with the names of the table above without the underscores: `glibc = ">=2.35"`, `cuda = ">=12"`,
+`l4t = ">=36"`. A spec is `>=`, `>`, `<=`, `<`, `==` joined by commas; a bare version means `>=` (as pixi's
+`system-requirements`). Versions compare as dotted numbers (2.100 > 2.35); a reported value is cut at its
+first non-numeric character (`36.4.1-tegra` is 36.4.1). For every key the release leaves out, `rii` derives
+what it honestly can from the project: `[system-requirements]` of `pixi.toml` (`cuda`, `libc` of the glibc
+family, `macos` as `osx`, `linux`; the workspace-level table only, feature tables are not read) as
+`>= version`, and `platform` as the platforms the lock's environment was solved for (the lock cannot be
+installed on another). The explicit table wins per key. The step `rollout.requires` writes what was used
+and where each need came from. Only code releases are gated: a model does not change the environment.
+
+**What happens.**
+
+1. Before anything is written to a hub (not even the artifact), the CLI reads each drone's newest report
+   from the hubs and compares. Held drones get step `device.held` with the exact unmet needs:
+   `d3: needs cuda >= 12, has cuda 11` (several needs are joined with `;`).
+2. A held **canary** (the first drone) aborts the rollout: verdict `held`, nothing written to any hub, no
+   device touched. Rolling to a different first drone is the operator's choice, not the tool's.
+3. Held drones that are not the canary are left out; the others roll in waves as before. The verdict is
+   `partial`, with a reason that says `HELD` and why. `partial` was reused rather than a new value
+   because the fleet outcome is the same shape (every drone that may run it is green, some are not on the
+   release); the reason and the step kind tell it apart from a deferred drone. The difference matters:
+   a deferred drone converges when it docks, a held one does not until the device or the release
+   changes. The `DeviceRow.held` field carries it per drone. The canary abort is its own verdict because
+   it is not a degraded rollout: it did not start (as `red-preflight`).
+4. **The device checks too.** `Desired.requires` travels in the record. If the agent's own facts do not
+   satisfy it, it refuses before fetching: state `held`, reason `held: needs …`, event `device.held`. A
+   record written by hand or by an older CLI cannot bypass the gate. If this happens during a rollout
+   (the facts changed after the CLI read them) the drone is recorded as held, or, if it is the canary,
+   the rollout fails and rolls back.
+5. A held generation is not retried; a newer one is. A rollout after the operator fixed the label or
+   upgraded the OS (and the agent restarted or re-read `facts.json`) reaches the device.
+
+**Unknown rule.** A need whose fact is unknown (the device reports no facts, detection failed, the label
+was never set) is **unmet**: the device is held with `has l4t unknown`. Letting an unknown pass would turn
+the gate into a guess, and the cost of a wrong hold (an operator sets one label) is far lower than the cost
+of a wrong pass (a bricked drone in the field). A release with no needs, explicit or derived, checks
+nothing, so an unknown device still passes it.
+
+**Honest limits.**
+
+- The CLI trusts the last report even when it is old (a Stale or Offline drone): facts change rarely. The
+  device check is the backstop.
+- `l4t` and any BSP/OS-image label are only as true as the operator's word; nothing detects them.
+  Whether pixi reports `__cuda` on a Jetson (it needs `libcuda`) is **not verified**: no Jetson was available.
+- Requirement keys other than `platform` and the four virtual packages are labels: they exist only if an
+  operator sets them.
+- No `archspec`/CPU-feature or GPU-model gate, no upper-bound derivation from the lock's packages
+  (whether a locked package needs a newer glibc than the device has is not read from the lock), and no
+  `libc` family other than glibc.
+- Verified on this machine with faked facts (`rii/tests/gate.rs`, a local fleet): macOS arm64, where pixi
+  reports `__unix`, `__osx`, `__archspec` only. Not run on a Linux box.
+
+## On the box: the fleet of real brains
+
+`scripts/fleet-box.sh` (run on the Mac) puts the pull path on the box: two hub agents and the agents of drones
+2, 3, 4 (`d2`, `d3`, `d4`), all listening on the box's tailnet address (hubs 7701 beach, 7702 hill; drones
+7712-7714), state under `box:~/robolab-fleet/state/<name>`. The payload of a drone is the **real brain**
+(`fleet/brain`, `--backend px4`) flying PX4 instance N-1 (UDP 14540+N-1, sysid N); nothing in the payload is a
+stand-in. Drone 1 (instance 0) belongs to a person: no agent, no brain, never touched. Gazebo and PX4 are not
+started here (`sim/box/scripts/up.sh` owns them).
+
+```
+fleet-box.sh stage                  # rsync to the box, build brain + rii-agent THERE (linux-64), fetch the brain binary (needed once per checkout)
+RII_TOKEN=... fleet-box.sh up       # token goes over ssh stdin, never into a file; the drones stand down until `resume` (--fly: no hold)
+export RII_FLEET=out/box-fleet/fleet.toml RII_TOKEN=...      # then, on the Mac:
+pixi run rii status
+pixi run rii run payloads/brain-px4 --node d2 --node d3 --node d4   # the first release (the pull path needs one to start from)
+pixi run rii rollout payloads/brain-px4-high --skip-preflight --wind=0,0 --gust 0
+fleet-box.sh down                   # calls the drones home, waits until every one sits on its pad, then stops the agents
+fleet-box.sh home | resume          # every drone lands on its pad and STAYS there until resume
+# a short demo (about 10 min per rollout): the payloads/brain-px4-demo* releases, see "The demo profile" below
+```
+
+**The releases** (`payloads/brain-px4`, `brain-px4-high`, `brain-px4-bad`): `pixi.toml` + `pixi.lock` (an empty
+linux-64 environment: nothing to resolve, so `pixi install --locked` on the drone takes 0.0 s and needs no
+compiler), `brain.toml`, `app/run.sh` and the **brain binary itself** (`app/bin/brain`, 22 MB, built on the box,
+shared by the three releases through the symlink `app -> ../brain-px4-common`; the binary and `bc.json` are
+staged by `fleet-box.sh stage` and are not in git). The release id is a hash of all of it, so a new brain binary
+is a new release. `run.sh` maps `RII_INDEX` to the ports and starts the brain; the site (`RII_SITE`) is a device
+fact like in `brain-stub`. A and B differ only in `brain.toml`: `agl = 60` (the patrol's default cruise height
+above the ground) against `agl = 75`; C names logic `v9`, which does not exist, so the brain exits 1 at start.
+`agl` is new in the brain (`brain.toml` or `--agl`, 20..300 m).
+
+**Docked comes from the brain.** The brain writes `$RII_WORK/docked` from its vehicle: `1` when PX4's landed
+state is ON_GROUND within 10 m of a hub pad and the link is up, else `0` (`fleet/brain/src/main.rs`). The agent
+reads that file, so rii switches a drone only after the real drone has landed. Weak point: PX4 reports ON_GROUND
+also while armed on the pad before take-off, so for a few seconds an armed drone on its pad counts as docked.
+
+**Health comes from the brain's own sortie report** (`stub: false`): `min_landing_charge`, `return_cost_error`,
+`auction_conflicts`, `airborne_min`, `sector_age_p95` as this drone saw the fleet; `false_alarms` and the
+perception numbers are absent (skipped). The shared `payloads/fleet-policy.toml` is used as it is, no reduced
+policy. A report arrives once per sortie (about 9-10 min incl. landing), so a canary wave takes that long.
+There is no twin pre-flight for these releases (no `candidate`): `--skip-preflight`.
+
+**What the rollout writes into the scenario is fiction here.** `rii rollout` puts the policy's wind (-4,-3, gust
+1.5) into `scenario.json`; the real brain reads it as the wind of its energy model while PX4 SITL has no wind.
+Use `--wind=0,0 --gust 0` to keep the model honest.
+
+**Timeouts count in sorties, not seconds of a stub.** `sortie-timeout-seconds` is measured from the start of a
+wave and so includes waiting for the drone to land and dock (up to one sortie, about 10 min) AND the sortie that
+proves the release (another 10 min); `dock-timeout-seconds` is the same for a rollback. The box payloads say 2400.
+Two rollouts of 2026-11-20 failed their verdict on 1200 s: a drone had switched on time and flew fine but the
+report came 1-2 min after the timeout.
+
+**What the first real rollouts showed (2026-11-20, drones 2-4, PX4 SITL, Nanaimo):**
+
+- `brain-px4` (agl 60) by `rii run`, then `rii rollout payloads/brain-px4-high`: each drone fetched the 22.6 MB
+  release from its home hub (d2, d3 beach, d4 hill; 67 ms), `pixi install --locked` 0.0 s, switched only when
+  docked (the log says `brain d2: stopped (phase charging, battery 35%)`), took off again under the new brain.
+- The flight changed: height over the ground from PX4's own z minus the site DTM, patrol samples through the UI's
+  Zenoh feed: 60.0 m median on release A, 90.0 m on the 90 m release on all three drones (p10-p90 87-94 m).
+- The gate is real and sometimes red. The 90 m release was green on the canary (d2: landing charge 0.197,
+  way-home error 0.003) and red on d3 (landing charge 0.176 < 0.18; way-home error 0.0236 against 0.025): the
+  extra climb cost more than the brain's model says. d3 went back on its own (`rollback.self`), the CLI wrote
+  the previous release for all three. The 75 m release (`brain-px4-high` as committed) landed d3 and d4 with
+  0.197 / 0.197 (error 0.003 / 0.0025). The landing-charge bound (0.18 against a 0.20 reserve) leaves 2 points,
+  about the spread of real landings of the same release (0.20-0.35 on release A), so a green or red on one
+  sortie is evidence, not proof.
+
+**Results of the real rollouts on the box** (records in `out/box-fleet/rollouts/`):
+
+- Rollout 1: baseline-to-B (agl 60 -> 90). d2 canary green; PX4 height over the ground moved from 60 m to a 90 m median.
+- Rollout 2: 90 m release. d2 green, d3 landed with min_landing_charge 0.176 against the 0.18 bound and rolled itself back; the CLI wrote the previous release to all three. The verdict was FAILED only because the 1200 s timeout was shorter than waiting for the dock plus one sortie; the timeouts are now 2400 s.
+- Rollout 4: 75 m release (`brain-px4-high`), wave 1 d2, wave 3 d3 and d4. Verdict GREEN, all three on the new release.
+- NOT run: the exit-at-start release `brain-px4-bad` (logic v9). It is built but unverified on the box; the red path was proven only through the health gate (rollout 2). Editing the timeouts after the runs changes the manifest, so the release ids of the runs above differ from a rebuild of the same directories.
+- Mission control of the box: `scripts/fleet-box.sh ui run` (the `--profile box` build with zenoh; own buttons, honest header). It marks a rollout INTERRUPTED only after the release's own timeouts (the record carries `sortie_timeout_seconds` and `dock_timeout_seconds`) or 3000 s, and never while the rii it started runs.
+
+### The demo profile: a rollout in ten minutes (2026-11-20)
+
+A full-length sortie is 13 minutes in the air, so a two-wave rollout takes 40-55 minutes. The **demo profile** makes
+a sortie about 3 minutes, so `rii rollout --waves 1,2` takes about 10 minutes and a rollback about 5. It is declared
+in the release, not hidden: `brain.toml` of `payloads/brain-px4-demo*` says `profile = "demo"`, the brain prints
+`demo PROFILE (...)` at start, and every health report's note says `demo profile: short sortie, charge to 40%`.
+The full-length releases (`brain-px4`, `-high`, `-bad`) are untouched.
+
+**Where the time goes** (state log of d2-d4, real PX4 SITL, one cycle; seconds):
+
+| phase | full profile | demo profile |
+|---|---|---|
+| charge on the pad | 90 (to 100 %) | 30 (to 40 %) |
+| take-off to cruise height (60 m) | 35 | 24 |
+| transit to the sector | 12 | 10-23 |
+| patrol | 510-650 | 27-61 |
+| hand-over + way home | 33-60 | 31-40 |
+| landing (PX4 descends ~1.3 m/s) | 46-66 | 46 |
+| **airborne** | **750-790** | **143-184** |
+| cycle incl. charge | ~14.5 min | 3.2-3.7 min |
+
+The fixed part (take-off, transit, the way home, landing) is about 2 minutes whatever the battery; below ~2.5 minutes a
+sortie has no patrol left. That is the floor, so the target is "about 3 minutes", not 2.
+
+**The knob, and why this one.** The pad tops the battery up only to `charge_to = 0.4` (a quick top-up) in `charge_s = 30`,
+and `stagger_s = 30` (the wanted gap between two drones leaving for the hub; 120 s would send two of three drones home at
+once on a 3-minute sortie). A *smaller battery* (`batt_s`) was rejected on the numbers: the health gate is a share of the
+battery (landing charge >= 0.18, way-home error <= 0.025), but what varies on real PX4 is seconds (landing takes 46-66 s,
+way-home error -0.04..+0.024 of 1080 s over the full-length runs, 0.176-0.35 landing charge). Shrinking the pack by 3.6x
+would multiply that spread by 3.6 and turn the gate into a coin flip. A partial charge keeps the pack, so the same bounds
+mean the same thing: measured on the demo profile the landing charge is 0.19-0.27 and the way-home error 0.003-0.010
+(75 m), as on the full profile. `charge_s` in `brain.toml` also means the drone times its own charge (the hub's timer
+would charge to 100 %). Code: `Params.charge_to` (patrol-core, default 1.0 = unchanged), `BrainToml` in `fleet/brain/src/main.rs`.
+
+**The demo releases** (all `sortie-timeout-seconds = dock-timeout-seconds = 900`, waves `[1, 2]`):
+`brain-px4-demo` (A, 60 m) · `brain-px4-demo-high` (B, 75 m, green) · `brain-px4-demo-bad` (C, logic v9: the brain exits at
+start) · `brain-px4-demo-tall` (90 m, green) · `brain-px4-demo-sky` (E, 150 m: **red** on the landing charge). Heights seen
+at 60 / 75 / 90 / 130 / 150 m: landing charge 0.20-0.27 / 0.195-0.217 / 0.192-0.217 / 0.182-0.186 / 0.171, way-home error
+0.003-0.010 / 0.003-0.006 / 0.006-0.010 / 0.018 / -. 75 and 90 m were green on
+every drone, so the demo's "good" release is 75 m. The "bad but subtle" one is 150 m: red on the landing charge in the runs
+recorded here (the margin is thin, 130 m is green by 2 points), so it is a probable red, not a guaranteed one; `-bad` (exit at start) is the certain one.
+
+**Stand-down: `fleet-box.sh home` / `resume`.** `home` writes a file `standby` into the work folder of each drone
+(d2-d4, and d1 while its brain flies it); the brain polls it every second, leaves its sector, flies home as it does when
+its energy is spent, lands on its pad and **stays** there (Charging, no take-off) until the file is gone. The file survives
+a restart of the brain, so a release switch does not launch the drone. `home` waits until every drone is landed and in
+Charging (about 75-100 s from patrol; 8 min at most). `resume` removes the files. `fleet-box.sh down` now does `home` first
+and stops the agents only when everything sits on its pad (no brain is killed in the air); `down --now` is the old
+behaviour. A sortie cut short by `home` is reported with `airborne_min` skipped (the others may all be down) and a note.
+
+**Docked is now "Charging on the pad".** The first demo run of the 150 m release was a false red: rii switched d2 while
+it was armed on the pad and had begun to take off (PX4 says ON_GROUND), the new brain found the drone in the air, landed it
+in 5 s and reported a sortie with no way-home number, so the gate said `return_cost_error = no number`. The brain now writes
+`docked = 1` only while its phase is Charging (the 30 s of the top-up and any stand-down), never during take-off.
+
+**Measured rollouts on the box (demo profile, `--skip-preflight --wind=0,0 --gust 0`):**
+
+| step | result | wall time |
+|---|---|---|
+| set A: `home` + `rii run payloads/brain-px4-demo` on all three + `resume` | docked, switched in 0.1 s each | home 100 s |
+| roll out B (75 m): canary d2, then d3+d4 | GREEN, 0.217 / 0.200 landing charge | 9 min (05:37-05:46); another run 11 min |
+| roll out C (exit at start) | d2: `the new payload is not running (exit status: 1)`, self-rollback to B, d3/d4 not touched | red after ~2 min, rolled back and proven in ~5 min |
+| roll out 90 m (`-tall`) | GREEN (0.192-0.217) | 11.5 min |
+| roll out 130 m | GREEN, marginal (0.182-0.186, error 0.018) | ~9 min |
+| roll out 150 m (`-sky`) | RED on d2: `min_landing_charge = 0.171, must be >= 0.18`, rolled back to 130 m | ~7 min |
+
+A wave costs: wait for the canary to land (0-3 min, depending on when you start) + 30 s charge + its proving sortie
+(3 min). Start the rollout right after a canary has landed to get the short case.
+
+**Runbook from a fresh checkout (Mac; PX4 and Gazebo already stand on the box).** The brain binary and the world file a
+`brain-px4*` release carries (`app/bin/brain`, `app/bc.json`; all eight payloads share them through `app ->
+../brain-px4-common`) are **not in git**: they are built on the box and fetched back by one command. Without it `rii run`
+stops with `listed in files.include but missing: app/bin`.
+
+```
+scripts/fleet-box.sh stage          # ONCE per checkout, and again after any change under fleet/ (~1 min):
+                                    # rsync to the box, build brain + rii-agent there (linux-64), fetch the brain into
+                                    # payloads/brain-px4-common/bin, check all brain-px4* payloads are complete, and build
+                                    # the Mac's rii + twin if they are missing
+export RII_TOKEN=...                # the fleet token, in this shell only, never in a file
+scripts/fleet-box.sh up             # hubs + agents + brains; the drones STAND DOWN on their pads (up --fly: they fly at once)
+export RII_FLEET=<the "fleet file:" path that up printed> RII_SITE=$PWD/patrol/site-bc RII_TWIN=$PWD/fleet/target/release/twin
+R=fleet/target/release/rii
+$R run payloads/brain-px4-demo --node d2 --node d3 --node d4       # set A (docked, so switched at once; 0.1 s each)
+scripts/fleet-box.sh resume                                        # the patrol starts, on purpose
+$R rollout payloads/brain-px4-demo-high --skip-preflight --wind=0,0 --gust 0   # B (75 m): green, 8-11 min
+$R rollout payloads/brain-px4-demo-bad  --skip-preflight --wind=0,0 --gust 0   # C: d2 red in ~2 min, rolled back in ~5, d3/d4 untouched
+scripts/fleet-box.sh home                                          # everyone home, staying (about 85-100 s)
+```
+
+`up` prints the same demo commands (`env` is the part that writes `out/box-fleet/fleet.toml`). The full-length releases
+`brain-px4`, `-high`, `-bad` take 25 min per rollout. Any phase of a sortie may be interrupted by `home`, also the first
+seconds of a take-off (`up --fly`, then `home`): the drone ends landed, disarmed, phase Charging, `docked = 1`; `resume`
+flies again. Fallback if a rollout hangs: `home`, `rii run <release>` on the nodes, `resume`.
+
+**Drone 1 in the swarm (code and unit tests only; NOT flown, drone 1 was in the air and a person's).** Drone 1 (PX4
+instance 0) has no agent. `fleet-box.sh drone1 up` starts ITS brain (`--id 1`, Zenoh 7751, `brain.toml` copied from d2's
+current release) with the file `work/human` present: the brain listens and gossips "human" (the neighbours cover its
+sector) and sends PX4 nothing. `fleet-box.sh release 1` removes the file: the brain flies it (own pad slot, sector by
+auction; on a pad it charges to the profile's level first, in the air it takes OFFBOARD and bids). `fleet-box.sh take 1`
+writes it: the brain stops at once and PX4 is put into Position mode so the pilot's stick works; a Hold does not count as a
+hand-back for a drone taken this way (`Px4::set_human`, test `the_operator_takes_a_flying_drone_and_gives_it_back`).
+`home` includes drone 1 while the brain flies it. Do not `release 1` before drone 1 has landed and is disarmed.
+The live detector (`perceive.py`) is a separate process and is not touched; UDP 14540 is free (checked), so the brain
+can bind the onboard link of instance 0.
+
+
+## What is left for the box
+
+- Start the agents with the address on the private network: `--listen 100.x.y.z:77xx` (the agent listens only on it).
+- A copy of `fleet.toml` with `url = "http://box:77xx"`; the token goes in the variable `RII_TOKEN` on both machines.
+- `brain-stub` and `twin` must lie next to the agent, and `RII_SITE` must point at `patrol/site-bc` (the default; the name is kept by one file, `patrol/DEFAULT_SITE`).
+- The box needs pixi (`--pixi`), and its cache must be on the same filesystem as `--root`.
+  The first perception release on linux-64 will pull packages from the network (the lock already has linux-64).
+- Replace `brain-stub` with the real brain: it writes `health.json` and `docked` into `$RII_WORK`.

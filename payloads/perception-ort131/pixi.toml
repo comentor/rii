@@ -1,0 +1,30 @@
+# Perception release A — the process that runs the boat network in its own pixi environment and
+# reports golden match, latency and the library versions it imported (payloads/perception/infer.py).
+# The three perception releases share the code, the model and the golden data (app -> ../perception);
+# they differ ONLY in the onnxruntime line below, and therefore in pixi.lock.
+[workspace]
+name = "perception"
+channels = ["conda-forge"]
+platforms = ["osx-arm64", "linux-64", "linux-aarch64"]
+
+[dependencies]
+python = "3.13.*"
+numpy = "*"
+onnxruntime = "1.31.*"
+
+# The release manifest: what the device runs, and how the operator rolls it out.
+# What counts as healthy and the pre-flight weather are the same for every project: ../fleet-policy.toml.
+[tool.rii]
+entrypoint = ["python", "-u", "app/infer.py"]
+stop-timeout-seconds = 5
+waves = [1, 3]
+sortie-timeout-seconds = 60
+dock-timeout-seconds = 30
+policy = "../fleet-policy.toml"
+require = ["golden_match", "model_latency_ms"]
+
+[tool.rii.files]
+include = ["app/infer.py", "app/model.onnx", "app/golden.json"]
+# app -> ../perception is a symlink on purpose (shared code); nothing else may leave the project.
+shared = ["../perception"]
+

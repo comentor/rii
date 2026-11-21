@@ -1,0 +1,1361 @@
+//! The fleet side of the mini fleet manager: the registry of devices, calls to their agents,
+//! and the rollout in waves with a pre-flight in the twin, a canary and an automatic rollback.
+
+mod gate;
+use anyhow::{anyhow, bail, Context, Result};
+use rii_proto::{evaluate, hash_id, pack, read_project, twin_numbers, Bound, Check, Desired, DeviceState, Gate, Health, Kind, Preflight, Report, Scenario, Verdict};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+#[derive(Deserialize, Clone, Debug)]
+pub struct Device {
+    pub name: String,
+    pub url: String,
+    pub kind: Kind,
+    #[serde(default)]
+    pub index: u32,
+}
+
+#[derive(Deserialize, Default)]
+struct FleetFile {
+    /// Name of the environment variable that holds the bearer token.
+    token_env: Option<String>,
+    presence_window_seconds: Option<u64>,
+    #[serde(default)]
+    device: Vec<Device>,
+}
+
+pub struct Fleet {
+    /// Where fleet.toml lives; rollouts/ and the last-seen file are kept beside it.
+    pub dir: PathBuf,
+    pub devices: Vec<Device>,
+    pub presence_window: u64,
+    token: String,
+    http: reqwest::Client,
+}
+
+fn now() -> f64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
+
+impl Fleet {
+    pub fn new(dir: PathBuf, devices: Vec<Device>, token: String) -> Fleet {
+        let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(3)).build().expect("http client");
+        Fleet { dir, devices, presence_window: 30, token, http }
+    }
+
+    pub fn load(path: &Path) -> Result<Fleet> {
+        let text = std::fs::read_to_string(path).with_context(|| format!("cannot read the fleet registry {}", path.display()))?;
+        let f: FleetFile = toml::from_str(&text).with_context(|| format!("{} is not a valid fleet registry", path.display()))?;
+        let var = f.token_env.unwrap_or_else(|| "RII_TOKEN".into());
+        let token = std::env::var(&var).map_err(|_| anyhow!("the token is not set: export {var}=…"))?;
+        let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")).to_path_buf();
+        let mut fleet = Fleet::new(dir, f.device, token);
+        fleet.presence_window = f.presence_window_seconds.unwrap_or(30);
+        Ok(fleet)
+    }
+
+    pub fn device(&self, name: &str) -> Result<&Device> {
+        self.devices.iter().find(|d| d.name == name).ok_or_else(|| anyhow!("no device '{name}' in the fleet (have: {})", self.devices.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(", ")))
+    }
+
+    pub fn drones(&self) -> Vec<&Device> {
+        let mut v: Vec<&Device> = self.devices.iter().filter(|d| d.kind == Kind::Drone).collect();
+        v.sort_by_key(|d| d.index);
+        v
+    }
+
+    async fn done(&self, d: &Device, r: reqwest::RequestBuilder) -> Result<reqwest::Response> {
+        let resp = r.bearer_auth(&self.token).send().await.with_context(|| format!("{}: no answer from {}", d.name, d.url))?;
+        if !resp.status().is_success() {
+            let code = resp.status();
+            bail!("{}: {} — {}", d.name, code, resp.text().await.unwrap_or_default());
+        }
+        Ok(resp)
+    }
+
+    pub async fn state(&self, d: &Device) -> Result<DeviceState> {
+        let r = self.http.get(format!("{}/state", d.url)).timeout(Duration::from_secs(5));
+        Ok(self.done(d, r).await?.json().await?)
+    }
+
+    /// What the device is and runs (`GET /system`): host, hardware, drivers, packages, process.
+    /// `packages: false` leaves the package lists out (a smaller answer).
+    pub async fn system(&self, d: &Device, packages: bool) -> Result<rii_proto::system::SystemReport> {
+        let r = self.http.get(format!("{}/system?packages={packages}", d.url)).timeout(Duration::from_secs(20));
+        Ok(self.done(d, r).await?.json().await?)
+    }
+
+    /// The last health report, or None when the payload has not written one.
+    pub async fn health(&self, d: &Device) -> Result<Option<Health>> {
+        let r = self.http.get(format!("{}/health", d.url)).bearer_auth(&self.token).timeout(Duration::from_secs(5)).send().await?;
+        if r.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !r.status().is_success() {
+            bail!("{}: {}", d.name, r.status());
+        }
+        Ok(Some(r.json().await?))
+    }
+
+    pub async fn post(&self, d: &Device, path: &str) -> Result<DeviceState> {
+        let r = self.http.post(format!("{}{path}", d.url)).timeout(Duration::from_secs(120));
+        Ok(self.done(d, r).await?.json().await?)
+    }
+
+    /// Sends a code release. `start = false` only stores it on the device (a hub's cache).
+    pub async fn send_release(&self, d: &Device, bytes: &[u8], id: &str, start: bool) -> Result<DeviceState> {
+        let r = self.http.post(format!("{}/runs?hash={id}&start={start}", d.url)).body(bytes.to_vec()).timeout(Duration::from_secs(900));
+        Ok(self.done(d, r).await?.json().await?)
+    }
+
+    pub async fn send_model(&self, d: &Device, bytes: &[u8], name: &str) -> Result<DeviceState> {
+        let r = self.http.post(format!("{}/models", d.url)).query(&[("name", name)]).body(bytes.to_vec()).timeout(Duration::from_secs(900));
+        Ok(self.done(d, r).await?.json().await?)
+    }
+
+    /// A hub only keeps a model file for the drones (it does not make it current).
+    pub async fn cache_model(&self, d: &Device, bytes: &[u8], name: &str) -> Result<DeviceState> {
+        let r = self.http.post(format!("{}/models?name={name}&start=false", d.url)).body(bytes.to_vec()).timeout(Duration::from_secs(900));
+        Ok(self.done(d, r).await?.json().await?)
+    }
+
+    /// The small command: install this artifact, fetching its bytes from the hubs. No bytes go to `d`.
+    pub async fn install(&self, d: &Device, is_model: bool, id: &str) -> Result<DeviceState> {
+        let what = if is_model { "model" } else { "release" };
+        let r = self.http.post(format!("{}/install?{what}={id}", d.url)).timeout(Duration::from_secs(900));
+        Ok(self.done(d, r).await?.json().await?)
+    }
+
+    pub async fn put_scenario(&self, d: &Device, s: &Scenario) -> Result<()> {
+        self.done(d, self.http.put(format!("{}/scenario", d.url)).json(s).timeout(Duration::from_secs(5))).await.map(|_| ())
+    }
+
+    /// Prints the device's log; with `follow` it stays on the live stream.
+    pub async fn logs(&self, d: &Device, follow: bool, tail: usize) -> Result<()> {
+        use futures_util::StreamExt;
+        let r = self.done(d, self.http.get(format!("{}/logs?follow={follow}&tail={tail}", d.url))).await?;
+        let mut stream = r.bytes_stream();
+        let mut buf = String::new();
+        while let Some(chunk) = stream.next().await {
+            buf.push_str(&String::from_utf8_lossy(&chunk?));
+            while let Some(i) = buf.find('\n') {
+                let line: String = buf.drain(..=i).collect();
+                if let Some(data) = line.trim_end().strip_prefix("data:") {
+                    println!("{}", data.strip_prefix(' ').unwrap_or(data));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn hubs(&self) -> Vec<&Device> {
+        self.devices.iter().filter(|d| d.kind == Kind::Hub).collect()
+    }
+
+    /// `GET path` on a hub: None for a 404 (the hub has no such record).
+    async fn hub_get<T: serde::de::DeserializeOwned>(&self, hub: &Device, path: &str) -> Result<Option<T>> {
+        let r = self.http.get(format!("{}{path}", hub.url)).bearer_auth(&self.token).timeout(Duration::from_secs(5)).send().await.with_context(|| format!("{}: no answer from {}", hub.name, hub.url))?;
+        if r.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !r.status().is_success() {
+            bail!("{}: {} — {}", hub.name, r.status(), r.text().await.unwrap_or_default());
+        }
+        Ok(Some(r.json().await?))
+    }
+
+    /// The newest desired record for a device over every hub that answers. A hub that is behind gets
+    /// the winner (read repair); the second value says which hubs did not answer.
+    pub async fn desired_of(&self, device: &str) -> (Option<Desired>, Vec<String>) {
+        let mut answers: Vec<(&Device, Option<Desired>)> = Vec::new();
+        let mut silent = Vec::new();
+        for hub in self.hubs() {
+            match self.hub_get::<Desired>(hub, &format!("/desired/{device}")).await {
+                Ok(d) => answers.push((hub, d)),
+                Err(_) => silent.push(hub.name.clone()),
+            }
+        }
+        let winner = Desired::newest(answers.iter().filter_map(|(_, d)| d.clone()));
+        if let Some(w) = &winner {
+            for (hub, d) in &answers {
+                if d.as_ref().is_none_or(|d| w.wins_over(d)) {
+                    let _ = self.http.put(format!("{}/desired/{device}", hub.url)).bearer_auth(&self.token).json(w).timeout(Duration::from_secs(5)).send().await;
+                }
+            }
+        }
+        (winner, silent)
+    }
+
+    /// Writes a desired record for `d` to every hub that answers: generation = 1 + the highest any
+    /// hub shows. Fails when no hub took it, or when a hub holds a newer record than the one just
+    /// written (somebody else is writing: two rollouts at once). The second value: hubs that did not take it.
+    pub async fn write_desired(&self, mut d: Desired) -> Result<(Desired, Vec<String>)> {
+        let (cur, _) = self.desired_of(&d.device).await;
+        d.generation = cur.map(|c| c.generation).unwrap_or(0) + 1;
+        d.set_at = now();
+        let mut failed = Vec::new();
+        let mut taken = 0;
+        for hub in self.hubs() {
+            let r = self.http.put(format!("{}/desired/{}", hub.url, d.device)).bearer_auth(&self.token).json(&d).timeout(Duration::from_secs(5)).send().await;
+            match r {
+                Ok(r) if r.status().is_success() => {
+                    let won: Desired = r.json().await?;
+                    if won != d {
+                        bail!("{}: hub {} holds a newer desired state (generation {}) than the one just written ({}): another rollout is writing to this fleet", d.device, hub.name, won.generation, d.generation);
+                    }
+                    taken += 1;
+                }
+                Ok(r) => failed.push(format!("{}: {}", hub.name, r.status())),
+                Err(e) => failed.push(format!("{}: not reachable ({})", hub.name, e.without_url())),
+            }
+        }
+        if taken == 0 {
+            bail!("{}: no hub took the desired state ({}); nothing was changed", d.device, failed.join("; "));
+        }
+        Ok((d, failed))
+    }
+
+    /// The newest report of a device over every hub that answers.
+    pub async fn report_of(&self, device: &str) -> Option<Report> {
+        let mut best: Option<Report> = None;
+        for hub in self.hubs() {
+            if let Ok(Some(r)) = self.hub_get::<Report>(hub, &format!("/reports/{device}")).await {
+                if best.as_ref().is_none_or(|b| r.at > b.at) {
+                    best = Some(r);
+                }
+            }
+        }
+        best
+    }
+
+    /// Every device's newest desired record and report, read from the hubs only.
+    pub async fn pull_view(&self) -> (BTreeMap<String, Desired>, BTreeMap<String, Report>) {
+        let (mut desired, mut reports): (BTreeMap<String, Desired>, BTreeMap<String, Report>) = Default::default();
+        for hub in self.hubs() {
+            for d in self.hub_get::<Vec<Desired>>(hub, "/desired").await.ok().flatten().unwrap_or_default() {
+                if desired.get(&d.device).is_none_or(|c| d.wins_over(c)) {
+                    desired.insert(d.device.clone(), d);
+                }
+            }
+            for r in self.hub_get::<Vec<Report>>(hub, "/reports").await.ok().flatten().unwrap_or_default() {
+                if reports.get(&r.device).is_none_or(|c| r.at > c.at) {
+                    reports.insert(r.device.clone(), r);
+                }
+            }
+        }
+        (desired, reports)
+    }
+
+    /// `rii status` through the hubs: a drone is never asked, only what its hubs know about it. Online =
+    /// reported within a third of the presence window, Stale = within the window, Offline = longer ago.
+    /// A hub is asked directly (the operator can reach it).
+    pub async fn status_pull(&self) -> Vec<PullRow> {
+        let (desired, reports) = self.pull_view().await;
+        let mut rows = Vec::new();
+        for d in &self.devices {
+            if d.kind == Kind::Hub {
+                let s = self.state(d).await.ok();
+                rows.push(PullRow { device: d.clone(), presence: if s.is_some() { "Online" } else { "Offline" }, hub_state: s, desired: None, report: None, age: None });
+                continue;
+            }
+            let report = reports.get(&d.name).cloned();
+            let age = report.as_ref().map(|r| (now() - r.at).max(0.0));
+            let presence = match age {
+                Some(a) if a <= self.presence_window as f64 / 3.0 => "Online",
+                Some(a) if a <= self.presence_window as f64 => "Stale",
+                _ => "Offline",
+            };
+            rows.push(PullRow { device: d.clone(), presence, hub_state: None, desired: desired.get(&d.name).cloned(), report, age });
+        }
+        rows
+    }
+
+    /// Online = answers now · Stale = silent, but seen within the presence window · Offline.
+    pub async fn status(&self) -> Vec<(Device, &'static str, Option<DeviceState>)> {
+        let seen_path = self.dir.join(".rii-seen.json");
+        let mut seen: BTreeMap<String, f64> = std::fs::read_to_string(&seen_path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let mut rows = Vec::new();
+        for d in &self.devices {
+            match self.state(d).await {
+                Ok(s) => {
+                    seen.insert(d.name.clone(), now());
+                    rows.push((d.clone(), "Online", Some(s)));
+                }
+                Err(_) => {
+                    let fresh = seen.get(&d.name).is_some_and(|t| now() - t <= self.presence_window as f64);
+                    rows.push((d.clone(), if fresh { "Stale" } else { "Offline" }, None));
+                }
+            }
+        }
+        let _ = std::fs::write(seen_path, serde_json::to_string(&seen).unwrap());
+        rows
+    }
+}
+
+/// One line of `rii status` read through the hubs.
+pub struct PullRow {
+    pub device: Device,
+    pub presence: &'static str,
+    /// A hub's own state (a hub is asked directly).
+    pub hub_state: Option<DeviceState>,
+    pub desired: Option<Desired>,
+    pub report: Option<Report>,
+    /// Seconds since the drone's last report.
+    pub age: Option<f64>,
+}
+
+// ───────────────────────── rollout ─────────────────────────
+
+pub struct RolloutOpts {
+    /// The project folder with pixi.toml (`[tool.rii]`).
+    pub payload: PathBuf,
+    pub waves: Option<Vec<usize>>,
+    /// Roll out this model file instead of the code.
+    pub model: Option<PathBuf>,
+    pub wind: Option<[f64; 2]>,
+    pub gust: Option<f64>,
+    /// A model rollout only: the light the canary flies the model in, `day` or `evening`
+    /// (default: `[tool.rii.preflight] light`, else `day`). A code rollout flies no boats.
+    pub light: Option<String>,
+    pub skip_preflight: bool,
+    pub twin: Option<PathBuf>,
+    pub site: PathBuf,
+    pub quiet: bool,
+    /// Send every drone the bytes itself, for a fleet without hubs. Default: the hubs get the artifact
+    /// once and each drone fetches it from its home hub.
+    pub direct: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Step {
+    pub at: f64,
+    pub device: String,
+    pub what: String,
+    /// What the step is, for a program: `wave.start`, `device.updated`, `health.green`,
+    /// `health.red`, `rollback.done`, … Empty for a line that only explains.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub kind: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Record {
+    pub n: u32,
+    /// "code" or "model"
+    pub kind: String,
+    pub artifact: String,
+    /// The project folder as it was given, e.g. `payloads/brain-v2`.
+    #[serde(default)]
+    pub project: String,
+    pub started: f64,
+    pub finished: f64,
+    pub waves: Vec<usize>,
+    /// "green", "red", or why it did not run.
+    pub preflight: String,
+    pub preflight_checks: Vec<Check>,
+    pub steps: Vec<Step>,
+    /// green · red-preflight · rolled-back · failed; `running` while the rollout goes (the record is
+    /// written after every step, so a watcher sees it live).
+    pub verdict: String,
+    pub reason: Option<String>,
+    pub canary: Option<String>,
+    pub canary_checks: Vec<Check>,
+    /// A rollout through the hubs ends with what the hubs say about each drone: desired against
+    /// actual, generation, last seen, where it fetched from (empty for `--direct`).
+    #[serde(default)]
+    pub devices: Vec<DeviceRow>,
+    /// The release's own `sortie-timeout-seconds` / `dock-timeout-seconds` (None: it names none). A watcher uses them to
+    /// tell a rollout that is still waiting from one that was abandoned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sortie_timeout_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dock_timeout_seconds: Option<u64>,
+}
+
+
+/// One drone as the hubs show it at the end of a rollout.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct DeviceRow {
+    pub device: String,
+    /// The generation of the desired state.
+    pub generation: u64,
+    pub desired_release: Option<String>,
+    pub desired_model: Option<String>,
+    pub actual_release: Option<String>,
+    pub actual_model: Option<String>,
+    /// The drone's own phase: converged · pending · settling · self-rollback · refused · fetch-failed …
+    pub state: String,
+    pub reason: Option<String>,
+    /// Unix time of its last report.
+    pub last_seen: f64,
+    pub fetched_from: Option<String>,
+    /// Held by the compatibility gate: the unmet requirements. Such a drone was not written a desired state.
+    #[serde(default)]
+    pub held: Option<String>,
+}
+
+pub fn list_rollouts(fleet: &Fleet) -> Vec<Record> {
+    let mut v: Vec<Record> = std::fs::read_dir(fleet.dir.join("rollouts"))
+        .map(|d| d.filter_map(|e| e.ok()).filter(|e| e.path().extension().is_some_and(|x| x == "json")).filter_map(|e| std::fs::read_to_string(e.path()).ok()).filter_map(|t| serde_json::from_str(&t).ok()).collect())
+        .unwrap_or_default();
+    v.sort_by_key(|r: &Record| r.n);
+    v
+}
+
+pub fn find_twin(given: Option<&Path>) -> PathBuf {
+    if let Some(t) = given {
+        return t.to_path_buf();
+    }
+    if let Ok(t) = std::env::var("RII_TWIN") {
+        return t.into();
+    }
+    std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("twin"))).filter(|p| p.exists()).unwrap_or_else(|| "twin".into())
+}
+
+struct Run<'a> {
+    fleet: &'a Fleet,
+    rec: Record,
+    quiet: bool,
+    /// Send every drone the bytes itself (the old path), instead of the install command.
+    direct: bool,
+    /// The compatibility gate: what the release needs of a device, resolved (code rollouts only).
+    requires: Option<(rii_proto::Requires, BTreeMap<String, &'static str>)>,
+    /// Devices the gate held back, with the exact unmet requirements.
+    held: Vec<(String, String)>,
+}
+
+impl Run<'_> {
+    fn say(&mut self, device: &str, what: impl Into<String>) {
+        self.step(device, "", what);
+    }
+
+    /// A step with its kind; the record so far goes to the disk at once, marked `running`.
+    fn step(&mut self, device: &str, kind: &str, what: impl Into<String>) {
+        let what = what.into();
+        if !self.quiet {
+            println!("{:<10} {what}", if device.is_empty() { "·" } else { device });
+        }
+        self.rec.steps.push(Step { at: now(), device: device.into(), what, kind: kind.into() });
+        let mut live = self.rec.clone();
+        live.verdict = "running".into();
+        let _ = self.write(&live);
+    }
+
+    fn write(&self, rec: &Record) -> Result<()> {
+        let dir = self.fleet.dir.join("rollouts");
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join(format!("{}.json", rec.n));
+        let tmp = path.with_extension("json.part");
+        std::fs::write(&tmp, serde_json::to_string_pretty(rec)?)?;
+        std::fs::rename(tmp, path)?;
+        Ok(())
+    }
+
+    fn save(&mut self) -> Result<()> {
+        self.rec.finished = now();
+        self.write(&self.rec)
+    }
+}
+
+/// One run of the twin in the pre-flight.
+#[derive(Clone, Debug)]
+pub struct Scene {
+    pub seed: u32,
+    /// "canary layout" or the stress wind, e.g. "from NW 5 m/s".
+    pub label: String,
+    pub stress: bool,
+    /// The logic of every drone, e.g. "v3,v2,v2,v2".
+    pub fleet: String,
+    pub wind: [f64; 2],
+    pub gust: f64,
+    /// The drones (1-based) whose numbers are held against the bounds.
+    pub judged: Vec<usize>,
+}
+
+#[derive(Clone, Debug)]
+pub struct SceneResult {
+    pub scene: Scene,
+    /// The worst value of every bounded number over the judged drones.
+    pub numbers: BTreeMap<String, Option<f64>>,
+    /// The first judged drone that is red, with its red checks: "drone 3: return_cost_error = …".
+    pub red: Option<String>,
+}
+
+/// The pre-flight's runs for these seeds: on each, the canary layout (the candidate as drone
+/// `canary`, the baseline on the rest, in the pre-flight's wind), and — with `[preflight.stress]` —
+/// the whole fleet on the candidate under a steady wind from every stress compass point, every drone
+/// judged. None when the project names no candidate logic (a model's or a perception project).
+pub fn preflight_scenes(pf: &Preflight, wind: [f64; 2], gust: f64, seeds: &[u32], canary: usize, fleet_size: usize) -> Option<Vec<Scene>> {
+    let candidate = pf.candidate.clone()?;
+    let baseline = pf.baseline.clone().unwrap_or_else(|| candidate.clone());
+    let layout: Vec<&str> = (1..=fleet_size).map(|i| if i == canary { candidate.as_str() } else { baseline.as_str() }).collect();
+    let all = vec![candidate.as_str(); fleet_size].join(",");
+    let mut v = Vec::new();
+    for &seed in seeds {
+        v.push(Scene { seed, label: "canary layout".into(), stress: false, fleet: layout.join(","), wind, gust, judged: vec![canary] });
+        if let Some(st) = &pf.stress {
+            for (label, w) in st.winds() {
+                v.push(Scene { seed, label, stress: true, fleet: all.clone(), wind: w, gust: st.gust(), judged: (1..=fleet_size).collect() });
+            }
+        }
+    }
+    Some(v)
+}
+
+/// The worst value of every bounded number: the highest under a `max`, the lowest under a `min`.
+fn worst_of<'a>(maps: impl Iterator<Item = &'a BTreeMap<String, Option<f64>>> + Clone, bounds: &BTreeMap<String, Bound>) -> BTreeMap<String, Option<f64>> {
+    bounds
+        .iter()
+        .map(|(k, b)| {
+            let vals = maps.clone().filter_map(|m| m.get(k).copied().flatten());
+            let w = if b.max.is_some() { vals.fold(None, |a: Option<f64>, x| Some(a.map_or(x, |a| a.max(x)))) } else { vals.fold(None, |a: Option<f64>, x| Some(a.map_or(x, |a| a.min(x)))) };
+            (k.clone(), w)
+        })
+        .collect()
+}
+
+/// Flies every scene in the twin, several at a time, and holds the judged drones to the bounds.
+pub fn fly_scenes(twin: &Path, site: &Path, minutes: f64, scenes: &[Scene], bounds: &BTreeMap<String, Bound>, required: &[String]) -> Result<Vec<SceneResult>> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+    let next = AtomicUsize::new(0);
+    let results: Mutex<Vec<Option<Result<SceneResult>>>> = Mutex::new((0..scenes.len()).map(|_| None).collect());
+    let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 8);
+    std::thread::scope(|s| {
+        for w in 0..workers {
+            let (next, results) = (&next, &results);
+            s.spawn(move || {
+                let out = std::env::temp_dir().join(format!("rii-preflight-{}-{w}", std::process::id()));
+                loop {
+                    let i = next.fetch_add(1, Ordering::SeqCst);
+                    let Some(sc) = scenes.get(i) else { break };
+                    let r = fly_one(twin, site, minutes, sc, bounds, required, &out);
+                    results.lock().unwrap()[i] = Some(r);
+                }
+                let _ = std::fs::remove_dir_all(&out);
+            });
+        }
+    });
+    results.into_inner().unwrap().into_iter().map(|r| r.unwrap_or_else(|| Err(anyhow!("a pre-flight run did not finish")))).collect()
+}
+
+fn fly_one(twin: &Path, site: &Path, minutes: f64, sc: &Scene, bounds: &BTreeMap<String, Bound>, required: &[String], out: &Path) -> Result<SceneResult> {
+    let o = std::process::Command::new(twin)
+        .arg("--site")
+        .arg(site)
+        .args(["--fleet", &sc.fleet, "--no-trace", "--out"])
+        .arg(out)
+        .args(["--wind", &format!("{},{}", sc.wind[0], sc.wind[1]), "--gust", &sc.gust.to_string()])
+        .args(["--seed", &sc.seed.to_string(), "--minutes", &minutes.to_string()])
+        .output()
+        .with_context(|| format!("cannot run the twin '{}' (set RII_TWIN)", twin.display()))?;
+    if !o.status.success() {
+        bail!("the twin failed ({}, seed {}): {}", sc.label, sc.seed, String::from_utf8_lossy(&o.stderr).trim());
+    }
+    let summary: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(out.join("summary.json"))?)?;
+    let per_drone: Vec<(usize, BTreeMap<String, Option<f64>>)> = sc.judged.iter().map(|&d| (d, twin_numbers(&summary, d))).collect();
+    let red = per_drone.iter().find_map(|(d, n)| evaluate(n, bounds, required).red.map(|r| format!("drone {d}: {r}")));
+    let numbers = worst_of(per_drone.iter().map(|(_, n)| n), bounds);
+    Ok(SceneResult { scene: sc.clone(), numbers, red })
+}
+
+/// "1-20", "1,4,7" or "5" → the seeds.
+pub fn parse_seeds(s: &str) -> Result<Vec<u32>> {
+    let mut v = Vec::new();
+    for part in s.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        match part.split_once('-') {
+            Some((a, b)) => v.extend(a.trim().parse::<u32>()?..=b.trim().parse::<u32>()?),
+            None => v.push(part.parse()?),
+        }
+    }
+    if v.is_empty() {
+        bail!("no seeds in '{s}'");
+    }
+    Ok(v)
+}
+
+/// The pre-flight of a code rollout: every scene on seeds 1..=N; one red run stops the rollout.
+fn preflight(run: &mut Run, opts: &RolloutOpts, m: &rii_proto::Manifest, scenario: &Scenario, canary: usize, fleet_size: usize) -> Result<bool> {
+    let Some(pf) = &m.preflight else {
+        run.rec.preflight = "not run: the project has no [tool.rii.preflight]".into();
+        run.step("", "preflight.skipped", "pre-flight: skipped, the project has no [tool.rii.preflight]");
+        return Ok(true);
+    };
+    let seeds: Vec<u32> = (1..=pf.seeds.unwrap_or(3).max(1)).collect();
+    let Some(scenes) = preflight_scenes(pf, scenario.wind, scenario.gust, &seeds, canary, fleet_size) else {
+        run.rec.preflight = "not run: [tool.rii.preflight] names no candidate logic".into();
+        run.step("", "preflight.skipped", "pre-flight: not run, the project names no candidate logic for the twin (not a brain)");
+        return Ok(true);
+    };
+    let stress = scenes.iter().filter(|s| s.stress && s.seed == seeds[0]).count();
+    run.step("", "preflight.start", format!("pre-flight in the twin, {} seeds, {} runs:", seeds.len(), scenes.len()));
+    run.say("", format!("  canary layout  fleet {} (the candidate flies as drone {canary}), wind {:?} gust {}", scenes[0].fleet, scenario.wind, scenario.gust));
+    if let Some(st) = &pf.stress {
+        run.say("", format!("  stress         the whole fleet on {} under a steady {} m/s from {stress} compass points, gust {}, every drone judged", pf.candidate.as_deref().unwrap_or("?"), st.speed.unwrap_or(5.0), st.gust()));
+    }
+    let results = fly_scenes(&find_twin(opts.twin.as_deref()), &opts.site, scenario.minutes, &scenes, &m.health, &m.require)?;
+    let worst = worst_of(results.iter().map(|r| &r.numbers), &m.health);
+    run.rec.preflight_checks = rii_proto::check_required(&worst, &m.health, &m.require);
+    let red: Vec<&SceneResult> = results.iter().filter(|r| r.red.is_some()).collect();
+    if let Some(first) = red.first() {
+        let line = format!("seed {}, {}, {}", first.scene.seed, first.scene.label, first.red.as_deref().unwrap_or(""));
+        run.rec.preflight = "red".into();
+        run.rec.reason = Some(format!("pre-flight in the twin, {line}"));
+        run.step("", "preflight.red", format!("pre-flight RED on {} of {} runs — first: {line}", red.len(), results.len()));
+        for seed in &seeds {
+            let labels: Vec<&str> = red.iter().filter(|r| r.scene.seed == *seed).map(|r| r.scene.label.as_str()).collect();
+            if !labels.is_empty() {
+                run.say("", format!("  seed {seed}, red: {}", labels.join(" · ")));
+            }
+        }
+        return Ok(false);
+    }
+    run.rec.preflight = "green".into();
+    let shown: Vec<String> = run.rec.preflight_checks.iter().filter(|c| c.value.is_some()).map(|c| format!("{} {}", c.name, c.value.unwrap())).collect();
+    run.step("", "preflight.green", format!("pre-flight green on all {} runs; worst: {}", results.len(), shown.join(" · ")));
+    Ok(true)
+}
+
+/// Holds a drone's health report to the project's bounds and says what it found in the record: the red
+/// checks, the libraries, the payload's note, and a `health.green` or `health.red` step. Some(why) = red.
+fn judge(run: &mut Run<'_>, d: &Device, wi: usize, report: Result<Health, String>, cfg: &rii_proto::Manifest) -> Option<String> {
+    let (checks, red) = match &report {
+        Ok(h) => {
+            let e = evaluate(&h.numbers, &cfg.health, &cfg.require);
+            (e.checks, e.red)
+        }
+        Err(e) => (vec![], Some(e.clone())),
+    };
+    if wi == 0 && run.rec.canary.as_deref() == Some(d.name.as_str()) {
+        run.rec.canary_checks = checks.clone();
+    }
+    if let Ok(h) = &report {
+        if let Some(libs) = Health::libs_line(&h.versions) {
+            run.step(&d.name, "health.libs", format!("the payload runs on {libs}{}", h.env_prefix.as_deref().map(|p| format!(" ({p})")).unwrap_or_default()));
+        }
+        if let Some(note) = h.note_brief() {
+            run.step(&d.name, "health.note", format!("the payload says: {note}"));
+        }
+    }
+    for c in checks.iter().filter(|c| c.verdict == Verdict::Red) {
+        run.say(&d.name, c.line());
+    }
+    let skipped: Vec<&str> = checks.iter().filter(|c| c.verdict == Verdict::Skipped).map(|c| c.name.as_str()).collect();
+    if !skipped.is_empty() {
+        run.say(&d.name, format!("skipped (the report has no such number): {}", skipped.join(", ")));
+    }
+    if let Some(why) = red {
+        run.step(&d.name, "health.red", format!("health RED — {why}"));
+        return Some(why);
+    }
+    let greens: Vec<String> = checks.iter().filter(|c| c.verdict == Verdict::Green).map(|c| format!("{} {}", c.name, c.value.map(|v| v.to_string()).unwrap_or_default())).collect();
+    run.step(
+        &d.name,
+        "health.green",
+        format!(
+            "health green after sortie {}{}: {}",
+            report.as_ref().map(|h| h.sortie).unwrap_or(0),
+            if report.as_ref().is_ok_and(|h| h.stub) { " (numbers from the stub)" } else { "" },
+            greens.join(" · ")
+        ),
+    );
+    None
+}
+
+/// Waits until the device is on the pad; returns its state at that moment.
+async fn wait_docked(fleet: &Fleet, d: &Device, timeout: u64) -> Result<DeviceState> {
+    let until = Instant::now() + Duration::from_secs(timeout);
+    loop {
+        let s = fleet.state(d).await?;
+        if let Some(e) = &s.error {
+            bail!("{} reports a broken state: {e}", d.name);
+        }
+        if s.docked {
+            return Ok(s);
+        }
+        if Instant::now() > until {
+            bail!("{} did not dock within {timeout} s", d.name);
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+/// Waits for a health report written under the new artifact.
+async fn wait_health(fleet: &Fleet, d: &Device, is_model: bool, id: &str, timeout: u64) -> Result<Health> {
+    let until = Instant::now() + Duration::from_secs(timeout);
+    loop {
+        if let Some(h) = fleet.health(d).await? {
+            let on = if is_model { h.model.as_deref() } else { h.release.as_deref() };
+            if on == Some(id) {
+                return Ok(h);
+            }
+        }
+        if Instant::now() > until {
+            bail!("{} sent no health report under {id} within {timeout} s", d.name);
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+}
+
+pub async fn rollout(fleet: &Fleet, opts: &RolloutOpts) -> Result<Record> {
+    let manifest = read_project(&opts.payload)?;
+    let cfg = manifest.clone();
+    let drones = fleet.drones();
+    if drones.is_empty() {
+        bail!("the fleet has no drones");
+    }
+    let is_model = opts.model.is_some();
+    let (bytes, id, model_name) = match &opts.model {
+        Some(path) => {
+            let b = std::fs::read(path).with_context(|| format!("cannot read the model {}", path.display()))?;
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).ok_or_else(|| anyhow!("the model path has no file name"))?;
+            let id = format!("{}-{name}", hash_id(&b));
+            (b, id, name)
+        }
+        None => {
+            let (b, id) = pack(&opts.payload)?;
+            (b, id, String::new())
+        }
+    };
+    let mut waves = opts.waves.clone().or(cfg.waves.clone()).unwrap_or_else(|| vec![1]);
+    waves.retain(|w| *w > 0);
+    let planned: usize = waves.iter().sum();
+    if planned < drones.len() {
+        waves.push(drones.len() - planned);
+    }
+    let n = list_rollouts(fleet).last().map(|r| r.n + 1).unwrap_or(1);
+    let rec = Record {
+        n,
+        kind: if is_model { "model" } else { "code" }.into(),
+        artifact: id.clone(),
+        project: opts.payload.display().to_string(),
+        started: now(),
+        finished: 0.0,
+        waves: waves.clone(),
+        preflight: String::new(),
+        preflight_checks: vec![],
+        steps: vec![],
+        verdict: "failed".into(),
+        reason: None,
+        canary: None,
+        canary_checks: vec![],
+        devices: vec![],
+        sortie_timeout_seconds: cfg.sortie_timeout_seconds,
+        dock_timeout_seconds: cfg.dock_timeout_seconds,
+    };
+    // What the release needs of a device (code only: a model does not change the environment). A
+    // project that cannot be read for it is an error before anything happens.
+    let requires = if is_model { None } else { Some(rii_proto::facts::requirements(&opts.payload, &cfg.requires.clone().unwrap_or_default(), cfg.environment.as_deref())?) }.filter(|(r, _)| !r.is_empty());
+    let mut run = Run { fleet, rec, quiet: opts.quiet, direct: opts.direct, requires, held: vec![] };
+    run.step("", "rollout.start", format!("rollout {n}: {} {id}, waves {waves:?}", if is_model { "model" } else { "code" }));
+
+    let pf = cfg.preflight.clone().unwrap_or_default();
+    let mut scenario = Scenario {
+        wind: opts.wind.or(pf.wind).unwrap_or([0.0, 0.0]),
+        gust: opts.gust.or(pf.gust).unwrap_or(0.0),
+        seed: 1,
+        minutes: pf.minutes.unwrap_or(30.0),
+        peers: String::new(),
+        // Only a model rollout flies boats. A code rollout keeps the world of its pre-flight (no
+        // boats), so the canary judges the code alone: one thing changes per rollout.
+        light: if is_model { opts.light.clone().or(pf.light).unwrap_or_else(|| "day".into()) } else { String::new() },
+    };
+
+    if is_model {
+        run.rec.preflight = "not run: a model goes straight to the canary, which flies it in the twin".into();
+        run.step("", "preflight.skipped", format!("pre-flight: none for a model; the canary flies it in the twin ({} light)", scenario.light));
+    } else if opts.skip_preflight {
+        run.rec.preflight = "not run: --skip-preflight".into();
+        run.step("", "preflight.skipped", "pre-flight: skipped on request");
+    } else {
+        match preflight(&mut run, opts, &cfg, &scenario, drones[0].index.max(1) as usize, drones.len()) {
+            Ok(true) => {}
+            Ok(false) => {
+                run.rec.verdict = "red-preflight".into();
+                run.step("", "rollout.not_started", "the rollout did not start; no device was touched");
+                run.save()?;
+                return Ok(run.rec);
+            }
+            Err(e) => {
+                // The record must not stay `running`: it says why it stopped.
+                run.rec.verdict = "failed".into();
+                run.rec.reason = Some(format!("{e:#}"));
+                run.step("", "rollout.failed", format!("FAILED — {e:#}"));
+                run.save()?;
+                return Err(e);
+            }
+        }
+    }
+
+    let outcome = waves_loop(&mut run, &drones, &cfg, &waves, is_model, &bytes, &id, &model_name, &mut scenario).await;
+    if let Err(e) = outcome {
+        run.rec.verdict = "failed".into();
+        run.rec.reason = Some(format!("{e:#}"));
+        run.step("", "rollout.failed", format!("FAILED — {e:#}"));
+    }
+    if !opts.direct {
+        snapshot(&mut run, &drones).await;
+    }
+    run.save()?;
+    Ok(run.rec)
+}
+
+/// The artifact to one drone: the install command (it fetches from its hub), or with --direct the bytes.
+async fn deliver(run: &Run<'_>, d: &Device, is_model: bool, bytes: &[u8], id: &str, model_name: &str) -> Result<DeviceState> {
+    if run.direct {
+        if is_model {
+            run.fleet.send_model(d, bytes, model_name).await
+        } else {
+            run.fleet.send_release(d, bytes, id, true).await
+        }
+    } else {
+        run.fleet.install(d, is_model, id).await
+    }
+}
+
+/// Where the drone got the artifact from, when it fetched it: a step of the record.
+fn note_fetch(run: &mut Run<'_>, d: &Device, s: &DeviceState) {
+    if let Some(f) = &s.last_fetch {
+        let skipped = if f.skipped.is_empty() { String::new() } else { format!(" — skipped: {}", f.skipped.join("; ")) };
+        run.step(&d.name, "release.fetch", format!("fetched {} from {} ({} bytes, {} ms){skipped}", f.artifact, f.hub, f.bytes, f.ms));
+    }
+}
+
+/// A drone the rollout may have changed, and what it ran before: the way back for `roll_back`.
+struct Touched<'a> {
+    d: &'a Device,
+    release: Option<String>,
+    model: Option<String>,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn waves_loop(run: &mut Run<'_>, drones: &[&Device], cfg: &rii_proto::Manifest, waves: &[usize], is_model: bool, bytes: &[u8], id: &str, model_name: &str, scenario: &mut Scenario) -> Result<()> {
+    let sortie_timeout = cfg.sortie_timeout_seconds.unwrap_or(90);
+    let mut touched: Vec<Touched> = Vec::new();
+    let done = if run.direct { waves_inner(run, drones, cfg, waves, is_model, bytes, id, model_name, scenario, &mut touched).await } else { waves_pull(run, drones, cfg, waves, is_model, bytes, id, model_name, scenario, &mut touched).await };
+    let Err(e) = done else { return Ok(()) };
+    // An error (a lost connection, a timeout, a refusal) in the middle of the waves must not leave a
+    // mixed fleet behind: every drone the rollout may have changed goes back to what it ran before.
+    if touched.is_empty() {
+        return Err(e);
+    }
+    let why = format!("{e:#}");
+    run.step("", "rollout.error", format!("error in the middle of the rollout — {}; rolling back the {} drone(s) already touched", why.lines().next().unwrap_or(""), touched.len()));
+    let problems = if run.direct { roll_back(run, &touched, is_model, sortie_timeout).await } else { roll_back_pull(run, &touched, is_model, cfg, scenario).await };
+    finish_rolled_back(run, &format!("error: {}", why.lines().next().unwrap_or("")), &problems);
+    Ok(())
+}
+
+/// The verdict after a rollback: `rolled-back` only when every touched drone was seen back on what it
+/// ran before; otherwise `failed`, with the reason naming each drone that is not, and where it is.
+fn finish_rolled_back(run: &mut Run<'_>, reason: &str, problems: &[String]) {
+    if problems.is_empty() {
+        run.rec.verdict = "rolled-back".into();
+        run.rec.reason = Some(reason.to_string());
+        run.step("", "rollout.stopped", "stopped; the rest was not touched");
+    } else {
+        run.rec.verdict = "failed".into();
+        run.rec.reason = Some(format!("{reason} — ROLLBACK INCOMPLETE: {}", problems.join("; ")));
+        run.step("", "rollout.failed", format!("FAILED — the rollback is incomplete, the fleet may be mixed: {}", problems.join("; ")));
+    }
+}
+
+/// The artifact goes to each hub once; the drones fetch it from there. With --direct the hubs only keep
+/// a copy, and every drone is sent the bytes itself.
+async fn store_artifact(run: &mut Run<'_>, is_model: bool, bytes: &[u8], id: &str, model_name: &str) -> Result<()> {
+    let fleet = run.fleet;
+    let hubs: Vec<&Device> = fleet.devices.iter().filter(|d| d.kind == Kind::Hub).collect();
+    if hubs.is_empty() && !run.direct {
+        bail!("the fleet has no hubs for the drones to fetch from; add a hub to the fleet file or roll out with --direct");
+    }
+    let mut stored = 0;
+    for hub in hubs {
+        let r = if is_model { fleet.cache_model(hub, bytes, model_name).await } else { fleet.send_release(hub, bytes, id, false).await };
+        match r {
+            Ok(s) => {
+                stored += 1;
+                let held = s.cache.map(|c| format!(" (it holds {} release(s), {} model(s), {} bytes)", c.releases, c.models, c.bytes)).unwrap_or_default();
+                run.step(&hub.name, "hub.cached", format!("{} stored in the hub's cache{held}", if is_model { "model" } else { "release" }));
+            }
+            Err(e) => run.step(&hub.name, "hub.failed", format!("could not store the {} ({e:#}); going on without this hub", if is_model { "model" } else { "release" })),
+        }
+    }
+    if stored == 0 && !run.direct {
+        bail!("no hub took the artifact, so no drone could fetch it; nothing was touched (or use --direct)");
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn waves_inner<'a>(run: &mut Run<'_>, drones: &[&'a Device], cfg: &rii_proto::Manifest, waves: &[usize], is_model: bool, bytes: &[u8], id: &str, model_name: &str, scenario: &mut Scenario, updated: &mut Vec<Touched<'a>>) -> Result<()> {
+    let fleet = run.fleet;
+    let dock_timeout = cfg.dock_timeout_seconds.unwrap_or(60);
+    let sortie_timeout = cfg.sortie_timeout_seconds.unwrap_or(90);
+    let baseline = cfg.preflight.as_ref().and_then(|p| p.baseline.clone()).unwrap_or_default();
+
+    store_artifact(run, is_model, bytes, id, model_name).await?;
+
+    // The canary is the first drone of the fleet; the pre-flight flew the candidate in its place.
+    let mut queue = drones.iter().copied();
+
+    for (wi, size) in waves.iter().enumerate() {
+        let wave: Vec<&Device> = queue.by_ref().take(*size).collect();
+        if wave.is_empty() {
+            break;
+        }
+        run.step("", "wave.start", format!("wave {} of {}: {}", wi + 1, waves.len(), wave.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(", ")));
+        if wi == 0 {
+            run.rec.canary = wave.first().map(|d| d.name.clone());
+        }
+        for d in &wave {
+            let before = wait_docked(fleet, d, dock_timeout).await?;
+            let t = Touched { d, release: before.release.clone(), model: before.model.clone() };
+            if is_model {
+                // The weather and the light the model is judged in; the peers fly what they fly.
+                scenario.peers = String::new();
+                fleet.put_scenario(d, scenario).await?;
+                // From here on the drone may have changed, even if the answer never arrives.
+                updated.push(t);
+                let s = deliver(run, d, true, bytes, id, model_name).await?;
+                note_fetch(run, d, &s);
+                run.step(&d.name, "device.updated", format!("on the pad → model {id}"));
+            } else {
+                // The stub needs to know what its peers fly: the baseline while it is the canary.
+                scenario.peers = if wi == 0 { baseline.clone() } else { String::new() };
+                fleet.put_scenario(d, scenario).await?;
+                updated.push(t);
+                match deliver(run, d, false, bytes, id, model_name).await {
+                    Ok(s) => {
+                        note_fetch(run, d, &s);
+                        run.step(&d.name, "device.updated", format!("on the pad → release {id} started (environment: {})", s.env.unwrap_or_default()));
+                    }
+                    Err(e) => {
+                        // A refused update is as red as a bad sortie. The agent keeps the old payload
+                        // running when the environment is refused; if it switched anyway, it goes back
+                        // too (rolling back a drone that never left is a no-op).
+                        let why = format!("the update was refused: {e:#}");
+                        run.step(&d.name, "device.refused", format!("update RED — {}", why.lines().next().unwrap_or("")));
+                        for l in why.lines().skip(1) {
+                            run.say(&d.name, format!("  {l}"));
+                        }
+                        let problems = roll_back(run, updated, is_model, sortie_timeout).await;
+                        finish_rolled_back(run, &format!("{} (wave {}): {}", d.name, wi + 1, why.lines().next().unwrap_or("")), &problems);
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        // One sortie of every drone of the wave under the new artifact, then its numbers.
+        for d in &wave {
+            let report = wait_health(fleet, d, is_model, id, sortie_timeout).await.map_err(|e| format!("{e:#}"));
+            if let Some(why) = judge(run, d, wi, report, cfg) {
+                let problems = roll_back(run, updated, is_model, sortie_timeout).await;
+                finish_rolled_back(run, &format!("{} (wave {}): {why}", d.name, wi + 1), &problems);
+                return Ok(());
+            }
+        }
+    }
+    if !is_model {
+        scenario.peers = String::new();
+        for d in drones {
+            fleet.put_scenario(d, scenario).await?;
+        }
+    }
+    run.rec.verdict = "green".into();
+    run.step("", "rollout.green", "rollout green: the whole fleet is on the new artifact");
+    Ok(())
+}
+
+// ───────────────────────── the pull path: waves through the hubs ─────────────────────────
+
+/// How a wait for a drone's report ended.
+enum Reached {
+    /// The drone has acted on the generation and its report is what was waited for.
+    Done(Box<Report>),
+    /// The drone refused the update (its environment could not be prepared).
+    Refused(String),
+    /// The drone switched, judged its own health, and went back by itself.
+    SelfRolledBack(String),
+    /// The drone's own compatibility check refused the record.
+    Held(String),
+    /// Not on the pad (airborne or away) for the whole docking wait: it will do it when it docks.
+    Deferred(String),
+    TimedOut(String),
+}
+
+/// Waits (through the hubs only) until the newest report of `d` says it has acted on `generation` and
+/// `ok` holds for it. A drone that is airborne or silent for `dock_wait` seconds is `Deferred`, not
+/// failed: the desired state stays on the hubs and it makes it so when it docks.
+async fn wait_reached(fleet: &Fleet, d: &Device, generation: u64, timeout: u64, dock_wait: u64, ok: impl Fn(&Report) -> bool) -> Reached {
+    let t0 = Instant::now();
+    let mut docked_and_fresh = false;
+    let mut last = String::from("no report from it yet");
+    loop {
+        if let Some(r) = fleet.report_of(&d.name).await {
+            let fresh = now() - r.at <= fleet.presence_window as f64;
+            docked_and_fresh |= fresh && (r.docked || !r.running);
+            last = format!("its last report says {} (generation {} of {} seen, release {}, {})", r.state, r.generation, r.seen_generation, r.release.as_deref().unwrap_or("—"), if r.docked { "docked" } else { "airborne" });
+            if r.generation >= generation {
+                match r.state.as_str() {
+                    "refused" => return Reached::Refused(r.reason.unwrap_or_default()),
+                    "self-rollback" => return Reached::SelfRolledBack(r.reason.unwrap_or_default()),
+                    "held" => return Reached::Held(r.reason.unwrap_or_default()),
+                    "converged" if ok(&r) => return Reached::Done(Box::new(r)),
+                    _ => {}
+                }
+            }
+        }
+        if !docked_and_fresh && t0.elapsed() >= Duration::from_secs(dock_wait) {
+            return Reached::Deferred(format!("it did not dock within {dock_wait} s ({last})"));
+        }
+        if t0.elapsed() >= Duration::from_secs(timeout) {
+            return Reached::TimedOut(format!("{} did not converge on generation {generation} within {timeout} s — {last}", d.name));
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+/// What a drone runs now, for the way back: its desired state if the hubs hold one (a rollout may not
+/// have reached it yet), else what it reports. Waits a few seconds for the first report; a drone no hub
+/// has heard from cannot be rolled back, so it must not be rolled out to.
+async fn baseline_of(fleet: &Fleet, d: &Device) -> Result<(Option<String>, Option<String>)> {
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        let (des, _) = fleet.desired_of(&d.name).await;
+        let rep = fleet.report_of(&d.name).await;
+        let release = des.as_ref().and_then(|x| x.release.clone()).or_else(|| rep.as_ref().and_then(|r| r.release.clone()));
+        if release.is_some() {
+            let model = des.as_ref().and_then(|x| x.model.clone()).or_else(|| rep.as_ref().and_then(|r| r.model.clone()));
+            return Ok((release, model));
+        }
+        if Instant::now() > until {
+            if rep.is_some() {
+                bail!("{}: it runs no release yet, so there is nothing to roll back to. Put a first release on the fleet (the set-up step: brain v1 on every drone), then roll out. Nothing was touched", d.name);
+            }
+            bail!("{}: no hub knows what it runs (no report, no desired state); is its agent up with --hub, and has it a release? Nothing was touched (or use --direct)", d.name);
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+/// A payload whose health is measured by timing (perception) is checked one device at a time: the
+/// pixi install and the start-up of the next device would otherwise run in the same minutes as the
+/// measurement of the one before, and `model_latency_ms` would go red for a reason that is not the release's.
+fn measures_latency(cfg: &rii_proto::Manifest) -> bool {
+    cfg.require.iter().any(|r| r == "model_latency_ms")
+}
+
+/// The record of what the hubs say about each drone, at the end of a rollout.
+async fn snapshot(run: &mut Run<'_>, drones: &[&Device]) {
+    // The last write of a rollout (the scenario reset) is not waited for, so a drone can still be between seeing
+    // that generation and reporting on it. The record should hold where the drones ended: give every docked drone
+    // a few seconds to report on the generation its hubs hold. A drone that is away stays as it is (pending).
+    let until = Instant::now() + Duration::from_secs(10);
+    let (desired, reports) = loop {
+        let view = run.fleet.pull_view().await;
+        let behind = drones.iter().any(|d| match (view.0.get(&d.name), view.1.get(&d.name)) {
+            (Some(des), Some(rep)) => rep.docked && (rep.generation < des.generation || rep.state == "pending" || rep.state == "settling"),
+            _ => false,
+        });
+        if !behind || Instant::now() > until {
+            break view;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    run.rec.devices = drones
+        .iter()
+        .map(|d| {
+            let (des, rep) = (desired.get(&d.name), reports.get(&d.name));
+            DeviceRow {
+                device: d.name.clone(),
+                generation: des.map(|x| x.generation).unwrap_or(0),
+                desired_release: des.and_then(|x| x.release.clone()),
+                desired_model: des.and_then(|x| x.model.clone()),
+                actual_release: rep.and_then(|r| r.release.clone()),
+                actual_model: rep.and_then(|r| r.model.clone()),
+                state: rep.map(|r| r.state.clone()).unwrap_or_else(|| "no report".into()),
+                reason: rep.and_then(|r| r.reason.clone()),
+                last_seen: rep.map(|r| r.at).unwrap_or(0.0),
+                fetched_from: rep.and_then(|r| r.fetched.as_ref().map(|f| f.hub.clone())),
+                held: run.held.iter().find(|(n, _)| *n == d.name).map(|(_, why)| why.clone()),
+            }
+        })
+        .collect();
+}
+
+/// Writes one drone's desired state to the hubs and notes it in the record.
+#[allow(clippy::too_many_arguments)]
+async fn write_one(run: &mut Run<'_>, d: &Device, release: Option<String>, model: Option<String>, wave: usize, scenario: Option<Scenario>, gate: Option<Gate>, requires: Option<rii_proto::Requires>, note: String) -> Result<Desired> {
+    let want = Desired { device: d.name.clone(), release, model, rollout: run.rec.n, wave: wave as u32, scenario, gate, requires, note, ..Default::default() };
+    let (rec, failed) = run.fleet.write_desired(want).await?;
+    let hubs = run.fleet.hubs().len() - failed.len();
+    let lag = if failed.is_empty() { String::new() } else { format!(" — NOT written to: {}", failed.join("; ")) };
+    run.step(
+        &d.name,
+        "release.desired",
+        format!("desired generation {} written to {hubs} hub(s): release {}, model {}{lag}", rec.generation, rec.release.as_deref().unwrap_or("—"), rec.model.as_deref().unwrap_or("—")),
+    );
+    Ok(rec)
+}
+
+/// The waves, with the desired state on the hubs instead of commands to the drones: for each drone of
+/// a wave write its desired record, then watch its report on the hubs and hold it to the gate. The CLI
+/// opens no connection to a drone. A drone that is away is deferred, not failed (see `wait_reached`).
+#[allow(clippy::too_many_arguments)]
+async fn waves_pull<'a>(run: &mut Run<'_>, all_drones: &[&'a Device], cfg: &rii_proto::Manifest, waves: &[usize], is_model: bool, bytes: &[u8], id: &str, model_name: &str, scenario: &mut Scenario, touched: &mut Vec<Touched<'a>>) -> Result<()> {
+    let fleet = run.fleet;
+    let dock_wait = cfg.dock_timeout_seconds.unwrap_or(60);
+    let sortie_timeout = cfg.sortie_timeout_seconds.unwrap_or(90);
+    let baseline = cfg.preflight.as_ref().and_then(|p| p.baseline.clone()).unwrap_or_default();
+    let gate = Gate { bounds: cfg.health.clone(), require: cfg.require.clone() };
+    let serial = measures_latency(cfg);
+
+    // The compatibility gate, before anything is written (not even the artifact to the hubs): a drone
+    // whose reported facts do not satisfy the release is held and gets no desired state.
+    let eligible = match gate::apply(run, all_drones).await {
+        gate::Outcome::Abort => return Ok(()),
+        gate::Outcome::Go(e) => e,
+    };
+    let drones: &[&'a Device] = &eligible;
+
+    store_artifact(run, is_model, bytes, id, model_name).await?;
+    // Before anything is written: what each drone runs (the way back). A drone nobody knows stops the rollout here.
+    let mut before: BTreeMap<String, (Option<String>, Option<String>)> = BTreeMap::new();
+    for d in drones {
+        before.insert(d.name.clone(), baseline_of(fleet, d).await?);
+    }
+    let kind = if is_model { "model" } else { "code" };
+    let mut deferred: Vec<String> = Vec::new();
+    let mut queue = drones.iter().copied();
+    for (wi, size) in waves.iter().enumerate() {
+        let wave: Vec<&Device> = queue.by_ref().take(*size).collect();
+        if wave.is_empty() {
+            break;
+        }
+        run.step("", "wave.start", format!("wave {} of {}: {}{}", wi + 1, waves.len(), wave.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(", "), if serial { " (one device at a time: its health is a timing)" } else { "" }));
+        if wi == 0 {
+            run.rec.canary = wave.first().map(|d| d.name.clone());
+        }
+        // Without `serial`, the whole wave is written first and then watched; with it, each device is
+        // written and judged before the next one is written.
+        let mut pending: Vec<(&Device, Desired)> = Vec::new();
+        for (k, d) in wave.iter().enumerate() {
+            let (rel0, mod0) = before[&d.name].clone();
+            // The stub needs to know what its peers fly (the baseline, while it is the canary) and the light.
+            scenario.peers = if is_model || wi != 0 { String::new() } else { baseline.clone() };
+            // From the moment the record is written the drone may change; it is in `touched` from then on.
+            let rec = write_one(run, d, if is_model { rel0.clone() } else { Some(id.to_string()) }, if is_model { Some(id.to_string()) } else { mod0.clone() }, wi + 1, Some(scenario.clone()), Some(gate.clone()), run.requires.as_ref().map(|r| r.0.clone()), format!("rollout {}: {kind} {id}", run.rec.n)).await?;
+            touched.push(Touched { d, release: rel0, model: mod0 });
+            pending.push((d, rec));
+            if serial || k + 1 == wave.len() {
+                for (d, rec) in std::mem::take(&mut pending) {
+                    let want = id.to_string();
+                    let reached = wait_reached(fleet, d, rec.generation, sortie_timeout, dock_wait, |r| r.health.as_ref().is_some_and(|h| if is_model { h.model.as_deref() == Some(want.as_str()) } else { h.release.as_deref() == Some(want.as_str()) })).await;
+                    let report = match reached {
+                        Reached::Done(r) => {
+                            if let Some(f) = &r.fetched {
+                                let skipped = if f.skipped.is_empty() { String::new() } else { format!(" — skipped: {}", f.skipped.join("; ")) };
+                                run.step(&d.name, "release.fetch", format!("fetched {} from {} ({} bytes, {} ms){skipped}", f.artifact, f.hub, f.bytes, f.ms));
+                            }
+                            run.step(&d.name, "device.updated", format!("reconciled on the pad → {kind} {id} (generation {})", rec.generation));
+                            Ok(r.health.clone().unwrap_or_default())
+                        }
+                        Reached::Refused(why) => {
+                            run.step(&d.name, "device.refused", format!("update RED — the drone refused it: {}", why.lines().next().unwrap_or("")));
+                            for l in why.lines().skip(1) {
+                                run.say(&d.name, format!("  {l}"));
+                            }
+                            let problems = roll_back_pull(run, touched, is_model, cfg, scenario).await;
+                            finish_rolled_back(run, &format!("{} (wave {}): the update was refused: {}", d.name, wi + 1, why.lines().next().unwrap_or("")), &problems);
+                            return Ok(());
+                        }
+                        Reached::SelfRolledBack(why) => {
+                            run.step(&d.name, "rollback.self", format!("the drone judged itself and went back on its own: {why}"));
+                            Err(why)
+                        }
+                        Reached::TimedOut(why) => Err(why),
+                        Reached::Held(why) => {
+                            // The drone's own check said no although the CLI let it through (its facts changed).
+                            if run.rec.canary.as_deref() == Some(d.name.as_str()) {
+                                bail!("the canary {} is held by its own check: {why}", d.name);
+                            }
+                            run.step(&d.name, "device.held", format!("held: {why}"));
+                            run.held.push((d.name.clone(), why));
+                            continue;
+                        }
+                        Reached::Deferred(why) => {
+                            if wi == 0 && run.rec.canary.as_deref() == Some(d.name.as_str()) {
+                                // The canary is the gate: with no report from it there is nothing to judge.
+                                bail!("the canary {} is not on the pad and gave no report: {why}", d.name);
+                            }
+                            run.step(&d.name, "device.deferred", format!("not gated: {why}; the desired state (generation {}) waits for it on the hubs", rec.generation));
+                            deferred.push(d.name.clone());
+                            continue;
+                        }
+                    };
+                    if let Some(why) = judge(run, d, wi, report, cfg) {
+                        let problems = roll_back_pull(run, touched, is_model, cfg, scenario).await;
+                        finish_rolled_back(run, &format!("{} (wave {}): {why}", d.name, wi + 1), &problems);
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
+    if !is_model {
+        // The canary's peers go back to "the same as me": a record with the scenario alone, nothing else changes.
+        scenario.peers = String::new();
+        for d in drones {
+            let (cur, _) = fleet.desired_of(&d.name).await;
+            let cur = cur.ok_or_else(|| anyhow!("{}: its desired state is gone from the hubs", d.name))?;
+            write_one(run, d, cur.release, cur.model, cur.wave as usize, Some(scenario.clone()), cur.gate, None, format!("rollout {}: scenario reset", run.rec.n)).await?;
+        }
+    }
+    if deferred.is_empty() && run.held.is_empty() {
+        run.rec.verdict = "green".into();
+        run.step("", "rollout.green", "rollout green: the whole fleet is on the new artifact");
+    } else {
+        run.rec.verdict = "partial".into();
+        let mut parts = vec![];
+        if !deferred.is_empty() {
+            parts.push(format!("not gated, converging when they dock: {}", deferred.join(", ")));
+        }
+        if !run.held.is_empty() {
+            parts.push(format!("HELD, will not converge until the device or the release changes: {}", run.held.iter().map(|(d, w)| format!("{d}: {w}")).collect::<Vec<_>>().join(" | ")));
+        }
+        run.rec.reason = Some(format!("every drone that could be reached and may run it is green; {}", parts.join("; ")));
+        run.step("", "rollout.partial", format!("rollout PARTIAL: {}", parts.join("; ")));
+    }
+    Ok(())
+}
+
+/// The way back through the hubs: every touched drone's previous release and model written as a new
+/// desired state (a higher generation), then each drone watched until it reports it. Returns what is
+/// NOT clean; a drone that is away is not a problem, its hubs hold the rollback and it gets it on docking.
+async fn roll_back_pull(run: &mut Run<'_>, touched: &[Touched<'_>], is_model: bool, cfg: &rii_proto::Manifest, scenario: &Scenario) -> Vec<String> {
+    let fleet = run.fleet;
+    let timeout = cfg.sortie_timeout_seconds.unwrap_or(90);
+    let dock_wait = cfg.dock_timeout_seconds.unwrap_or(60).min(timeout);
+    let mut problems: Vec<String> = Vec::new();
+    let mut written: Vec<(&Device, Desired, String)> = Vec::new();
+    // Write them all first, so that the drones go back side by side, then verify one by one.
+    for t in touched {
+        let want = if is_model { &t.model } else { &t.release };
+        // "No model" is a valid previous state of a device: it is asked for by name (NO_MODEL).
+        let model_back = if is_model && t.model.is_none() { Some(rii_proto::NO_MODEL.to_string()) } else { t.model.clone() };
+        let Some(want) = want.clone().or_else(|| model_back.clone().filter(|_| is_model)) else {
+            let m = format!("{}: it had no release before, so there is nothing to go back to", t.d.name);
+            run.step(&t.d.name, "rollback.failed", format!("ROLLBACK FAILED — {m}"));
+            problems.push(m);
+            continue;
+        };
+        let sc = (!is_model).then(|| Scenario { peers: String::new(), ..scenario.clone() });
+        match write_one(run, t.d, t.release.clone(), model_back, 0, sc, None, None, format!("rollback of rollout {}", run.rec.n)).await {
+            Ok(rec) => written.push((t.d, rec, want)),
+            Err(e) => {
+                run.step(&t.d.name, "rollback.failed", format!("ROLLBACK FAILED — {e:#}"));
+                problems.push(format!("{}: the rollback could not be written to any hub ({})", t.d.name, e.to_string().lines().next().unwrap_or("")));
+            }
+        }
+    }
+    for (d, rec, want) in written {
+        let w = want.clone();
+        let reached = wait_reached(fleet, d, rec.generation, timeout, dock_wait, |r| if is_model { if w == rii_proto::NO_MODEL { r.model.is_none() } else { r.model.as_deref() == Some(w.as_str()) } } else { r.release.as_deref() == Some(w.as_str()) && r.health.as_ref().is_some_and(|h| h.release.as_deref() == Some(w.as_str())) }).await;
+        match reached {
+            Reached::Done(r) => {
+                run.step(&d.name, "rollback.done", format!("rolled back → {want} (generation {})", rec.generation));
+                if !is_model {
+                    let h = r.health.unwrap_or_default();
+                    let libs = Health::libs_line(&h.versions).map(|l| format!(", on {l}")).unwrap_or_default();
+                    run.step(&d.name, "rollback.verified", format!("{want} runs again and reports (sortie {}){libs}", h.sortie));
+                }
+            }
+            Reached::Deferred(why) => run.step(&d.name, "rollback.pending", format!("{why}; the rollback (generation {}) waits for it on the hubs and it goes back when it docks", rec.generation)),
+            Reached::Refused(why) | Reached::SelfRolledBack(why) | Reached::TimedOut(why) | Reached::Held(why) => {
+                let seen = match fleet.report_of(&d.name).await {
+                    Some(r) => format!("last seen on release {}, model {}, {}", r.release.as_deref().unwrap_or("none"), r.model.as_deref().unwrap_or("none"), if r.running { "running" } else { "not running" }),
+                    None => "state unknown, no hub has a report".to_string(),
+                };
+                run.step(&d.name, "rollback.failed", format!("ROLLBACK FAILED — {why}"));
+                problems.push(format!("{}: rollback failed ({}); {seen}", d.name, why.lines().next().unwrap_or("")));
+            }
+        }
+    }
+    problems
+}
+
+/// Every touched drone back to what it ran before: "go to release X", which does nothing on a drone
+/// that is already there, so it is safe for a drone the update never reached. A code rollback
+/// restarts the old release, so its first report afterwards is awaited. Returns what is NOT clean,
+/// one sentence per drone with the state it was last seen in; empty means every drone was verified.
+async fn roll_back(run: &mut Run<'_>, touched: &[Touched<'_>], is_model: bool, timeout: u64) -> Vec<String> {
+    let fleet = run.fleet;
+    let mut problems: Vec<String> = Vec::new();
+    let mut back: Vec<(&Device, String)> = Vec::new();
+    for t in touched {
+        let u = t.d;
+        let before = if is_model { &t.model } else { &t.release };
+        let r = match before {
+            Some(to) if is_model => fleet.post(u, &format!("/models/rollback?to={to}")).await.map(|s| (s.model, Some(to.clone()))),
+            Some(to) => fleet.post(u, &format!("/rollback?to={to}")).await.map(|s| (s.release, Some(to.clone()))),
+            // No model before: going back is running without one.
+            None if is_model => fleet.post(u, &format!("/models/rollback?to={}", rii_proto::NO_MODEL)).await.map(|s| (s.model.or_else(|| Some(rii_proto::NO_MODEL.to_string())), Some(rii_proto::NO_MODEL.to_string()))),
+            None => fleet.post(u, "/stop").await.map(|s| (s.release, None)),
+        };
+        match r {
+            Ok((now_on, Some(want))) if now_on.as_deref() == Some(want.as_str()) => {
+                run.step(&u.name, "rollback.done", format!("rolled back → {want}"));
+                back.push((u, want));
+            }
+            Ok((now_on, Some(want))) => {
+                let m = format!("{}: asked to go back to {want} but it reports {}", u.name, now_on.as_deref().unwrap_or("no release"));
+                run.step(&u.name, "rollback.failed", format!("ROLLBACK FAILED — {m}"));
+                problems.push(m);
+            }
+            Ok((_, None)) => run.step(&u.name, "rollback.done", "it had no release before: stopped"),
+            Err(e) => {
+                // Say where the drone is now, if it can be asked.
+                let seen = match fleet.state(u).await {
+                    Ok(s) => format!("last seen on release {}, model {}, {}", s.release.as_deref().unwrap_or("none"), s.model.as_deref().unwrap_or("none"), if s.running { "running" } else { "not running" }),
+                    Err(_) => "state unknown, the device does not answer".to_string(),
+                };
+                run.step(&u.name, "rollback.failed", format!("ROLLBACK FAILED — {e:#}"));
+                problems.push(format!("{}: rollback failed ({}); {seen}", u.name, e.to_string().lines().next().unwrap_or("")));
+            }
+        }
+    }
+    if is_model {
+        return problems;
+    }
+    for (u, prev) in back {
+        match wait_health(fleet, u, false, &prev, timeout).await {
+            Ok(h) => {
+                let libs = Health::libs_line(&h.versions).map(|l| format!(", on {l}")).unwrap_or_default();
+                run.step(&u.name, "rollback.verified", format!("{prev} runs again and reports (sortie {}){libs}", h.sortie));
+            }
+            Err(e) => {
+                run.step(&u.name, "rollback.unverified", format!("no report from {prev} after the rollback: {e:#}"));
+                problems.push(format!("{}: is on {prev} but sent no report after the rollback, so it is NOT verified", u.name));
+            }
+        }
+    }
+    problems
+}
+
+// ───────────────────────── port forwarding ─────────────────────────
+
+/// Listens on 127.0.0.1:`local` and pipes every connection to `remote` (host:port).
+pub async fn forward(local: u16, remote: String) -> Result<()> {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", local)).await.with_context(|| format!("cannot listen on 127.0.0.1:{local}"))?;
+    loop {
+        let (mut inbound, _) = listener.accept().await?;
+        let remote = remote.clone();
+        tokio::spawn(async move {
+            if let Ok(mut out) = tokio::net::TcpStream::connect(&remote).await {
+                let _ = tokio::io::copy_bidirectional(&mut inbound, &mut out).await;
+            }
+        });
+    }
+}

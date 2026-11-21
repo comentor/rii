@@ -1,0 +1,3 @@
+# staged by scripts/fleet-box.sh stage: the brain built on the box (linux-64) and the world file it flies
+bin/
+bc.json

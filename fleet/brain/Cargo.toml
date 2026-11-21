@@ -1,0 +1,28 @@
+[package]
+name = "brain"
+description = "The drone's brain: patrol-core unchanged, gossip over Zenoh, a kinematic body or PX4 over MAVLink; also the hub."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "brain"
+path = "src/main.rs"
+
+[dependencies]
+patrol-core = { path = "../patrol-core" }
+# The site loader, the detector model file and the boat strip: the twin's, not a copy.
+twin = { path = "../twin" }
+# Health report and scenario, the same types rii holds a rollout against.
+rii-proto = { path = "../rii-proto" }
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+clap = { version = "4", features = ["derive", "env"] }
+libc = "0.2"
+# Peer-to-peer gossip; only the TCP and UDP links, no TLS/QUIC/WebSocket.
+zenoh = { version = "1.10.2", default-features = false, features = ["transport_tcp", "transport_udp"] }
+# MAVLink v2, the common dialect, over UDP: the PX4 offboard link.
+mavlink = { version = "0.21.0", default-features = false, features = ["std", "transport-udp", "dialect-common"] }

@@ -1,0 +1,28 @@
+# boat detector — the training / export / benchmark environment on the box (linux-64, NVIDIA GPU).
+# Lives in the repo (detector/box/), is rsynced to box:~/robolab-detector/ by detector/sync.sh and installed there:
+#     cd ~/robolab-detector && pixi install
+# Python, numpy, pillow and ffmpeg from conda-forge; the CUDA stack from PyPI. Everything is on CUDA 13
+# (driver 610 / CUDA 13.3 on the box): torch 2.15 cu132 wheels and onnxruntime-gpu 1.32 both link
+# libcudart.so.13 and share the same nvidia-* wheels. onnxruntime-gpu's TensorRT EP links TensorRT 10
+# (libnvinfer.so.10), so TensorRT is pinned to the 10.x line for CUDA 13 — the newest tensorrt-cu12
+# (11.5) does NOT load into that EP (found the hard way, docs/detector.md).
+# No Ultralytics / YOLOv5/v8 (AGPL) anywhere: the model is our own (detector/model.py), torch is BSD-3,
+# onnx/onnxruntime MIT, TensorRT under NVIDIA's SDK licence.
+# The Gazebo capture does NOT run in this env: it uses the box's apt python3 with the gz-sim8 bindings.
+[workspace]
+name = "robolab-detector"
+channels = ["conda-forge"]
+platforms = ["linux-64"]
+
+[dependencies]
+python = "3.12.*"
+numpy = "*"
+pillow = "*"
+ffmpeg = "*"
+
+[pypi-dependencies]
+torch = "==2.15.*"
+onnx = "*"
+onnxscript = "*"
+onnxruntime-gpu = { version = "==1.32.*", extras = ["cuda", "cudnn"] }
+tensorrt-cu13 = "==10.16.*"

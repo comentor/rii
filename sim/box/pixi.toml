@@ -1,0 +1,22 @@
+[workspace]
+name = "robolab-sim"
+channels = ["robostack-jazzy", "conda-forge"]
+platforms = ["linux-64"]
+
+[dependencies]
+python = "3.12.*"
+ros-jazzy-ros-base = "*"
+ros-jazzy-ros-gz = "*"
+colcon-common-extensions = "*"
+compilers = "*"
+cmake = "*"
+ninja = "*"
+pkg-config = "*"
+make = "*"
+# the viewer on the Mac is rerun 0.42.0: the SDK must stay on the same minor
+rerun-sdk = "0.42.*"
+# JPEG for camera frames in Rerun (rr.Image(...).compress)
+pillow = "*"
+
+[activation]
+scripts = ["env.sh"]

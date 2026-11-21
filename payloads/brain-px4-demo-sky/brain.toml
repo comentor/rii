@@ -1,0 +1,10 @@
+# DEMO PROFILE (E, logic v2, 150 m: too high for the energy model, red on the landing charge). Declared openly, not a hidden change: the real brain, the real PX4, the same fleet policy and the same
+# bounds as the full-length release `brain-px4-high`, but the pad tops the battery up only to 40% (`charge_to`) in 30 s
+# (`charge_s`) and the take-off gap between drones is 30 s (`stagger_s`), so one sortie is a few minutes, not ten.
+# The full-length profile is `brain-px4-high` and is untouched. docs/rii.md, "The demo profile".
+logic = "v2"
+agl = 150
+profile = "demo"
+charge_to = 0.4
+charge_s = 30
+stagger_s = 30

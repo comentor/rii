@@ -1,0 +1,1 @@
+../payloads/perception-boat/app/infer.py

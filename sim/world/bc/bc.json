@@ -1,0 +1,169 @@
+{
+ "schema": "robolab.sim.bay.v1",
+ "generated_by": "sim/world/build_world.py bc",
+ "world": "bc",
+ "frame": {
+  "origin": "south-west corner of the bc world, lat 49.1620 lon -123.9547 (spherical below)",
+  "x": "east",
+  "y": "north",
+  "z": "up",
+  "z0": "sea surface; z = metres above CGVD2013 (~ mean sea level)",
+  "proj": "+proj=tmerc +lat_0=49.162 +lon_0=-123.9547 +k=1 +x_0=0 +y_0=0 +ellps=GRS80 +units=m +no_defs",
+  "datum": "TM centred on the origin = the gz ENU tangent plane at the origin to < 1 mm over the square; NAD83(CSRS) / NAD83 / WGS84 treated as one datum (~1-1.5 m apart here)"
+ },
+ "size_m": 4096.0,
+ "heightmap": {
+  "png": "models/bc_terrain/materials/textures/bc_height.png",
+  "px": 2049,
+  "m_per_px": 2.0,
+  "zmin_m": 0.0,
+  "zmax_m": 65.9951,
+  "sea_floor_m": 0.0,
+  "interpolation": "1 m lidar DTM, tent filter (1 3 3 1 / 8) onto 2 m vertices; water and no data -> 0 (the textured sea); 96 m cosine apron to 0 at the world edge",
+  "terrain_npy": null,
+  "note": "no terrain.npy: baylib decodes this PNG (zmin + q / 65535 * (zmax - zmin), flipped to row 0 = south) - the exact surface Gazebo gets"
+ },
+ "albedo": {
+  "file": "models/bc_terrain/materials/textures/bc_albedo.jpg",
+  "px": 8192,
+  "m_per_px": 0.5,
+  "border": false,
+  "format": "jpg",
+  "sea_rgb": [
+   41.0,
+   52.0,
+   59.0
+  ]
+ },
+ "sea_level_m": 0.0,
+ "spherical": {
+  "lat_deg": 49.162,
+  "lon_deg": -123.9547,
+  "elevation_m": 0.0,
+  "px4_home": true,
+  "note": "the world origin (SW corner). px4_home: scripts/up.sh exports PX4_HOME_LAT/LON/ALT = these three; px4-rc.gzsim (v1.17) passes them to /world/<name>/set_spherical_coordinates, which sets the ORIGIN - never the pad. The SDF carries the same values, so a lost call changes nothing"
+ },
+ "magnetic_field": {
+  "model": "WMM2025 (NOAA NCEI / BGS), via pygeomag 1.1.0",
+  "at": {
+   "lat_deg": 49.18041,
+   "lon_deg": -123.92661,
+   "alt_km": 0.0,
+   "decimal_year": 2026.9
+  },
+  "declination_deg": 15.45,
+  "inclination_deg": 69.6,
+  "total_nT": 53073.7,
+  "horizontal_nT": 18503.5,
+  "north_nT": 17834.6,
+  "east_nT": 4929.9,
+  "down_nT": 49743.8,
+  "enu_tesla": [
+   4.9299e-06,
+   1.7835e-05,
+   -4.9744e-05
+  ],
+  "sdf_enu_tesla": [
+   4.9299e-06,
+   1.7835e-05,
+   -4.9744e-05
+  ]
+ },
+ "pads": [
+  {
+   "name": "beach",
+   "tag_family": "tag36h11",
+   "tag_id": 0,
+   "center_m": [
+    981.5,
+    1606.5
+   ],
+   "top_z_m": 3.643,
+   "bottom_z_m": 2.7162,
+   "size_m": 4.0,
+   "tag_black_m": 2.8800000000000003,
+   "terrain_under_m": [
+    3.216,
+    3.443
+   ],
+   "lidar_under_m": [
+    3.401,
+    3.455
+   ],
+   "site_z_m": 2.3,
+   "lat_deg": 49.176444,
+   "lon_deg": -123.941239
+  },
+  {
+   "name": "hill",
+   "tag_family": "tag36h11",
+   "tag_id": 1,
+   "center_m": [
+    1860.5,
+    2408.5
+   ],
+   "top_z_m": 11.6871,
+   "bottom_z_m": 10.9022,
+   "size_m": 4.0,
+   "tag_black_m": 2.8800000000000003,
+   "terrain_under_m": [
+    11.402,
+    11.487
+   ],
+   "lidar_under_m": [
+    11.442,
+    11.489
+   ],
+   "site_z_m": 10.8,
+   "lat_deg": 49.183654,
+   "lon_deg": -123.92918
+  }
+ ],
+ "spawn": {
+  "pad": "beach",
+  "pose": [
+   981.5,
+   1606.5,
+   3.693,
+   0,
+   0,
+   0
+  ]
+ },
+ "route": {
+  "from_pad": "beach",
+  "to_pad": "hill",
+  "length_m": 1189.9,
+  "terrain_max_m": 12.56,
+  "terrain_min_m": 0.0
+ },
+ "site": {
+  "file": "patrol/site-bc/site.json",
+  "x_m": [
+   900.0,
+   2400.0
+  ],
+  "y_m": [
+   1290.0,
+   2790.0
+  ],
+  "sw_latlon": [
+   49.173599,
+   -123.942357
+  ],
+  "ne_latlon": [
+   49.187082,
+   -123.921777
+  ]
+ },
+ "sources": {
+  "terrain": "NRCan HRDEM, project BC-Vancouver_Island_Sunshine_Coast_2018-1m (LidarBC acquisition 2018-2019)",
+  "terrain_licence": "Open Government Licence - Canada 2.0",
+  "colour": "City of Nanaimo orthophoto 2020 (4 cm), x8 overview (0.32 m)",
+  "colour_licence": "Open Government Licence - Nanaimo",
+  "fill": "Sentinel-2 L2A true colour (visual) S2C_10UDV_20250812_0_L2A",
+  "fill_licence": "Copernicus Sentinel data, free and open (Copernicus legal notice)",
+  "attribution": "Contains information licensed under the Open Government Licence - Canada. Contains information licenced under the Open Government Licence - Nanaimo. Contains modified Copernicus Sentinel data 2025.",
+  "work_json_sha256": "a4215a85c5fc886d260122de88ef8ff3d0f5239fc24c47184685f65a913fe6c7"
+ }
+}

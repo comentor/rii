@@ -1,0 +1,23 @@
+# Box brain DEMO release D, logic v2, 90 m (short sorties: see brain.toml, docs/rii.md "The demo profile").
+# The real brain (fleet/brain, px4 backend) as a release for a box drone. The binary is built on the box and
+# staged into ../brain-px4-common by scripts/fleet-box.sh; the environment is empty on purpose (one binary,
+# nothing to resolve), so the device installs it with `pixi install --locked` and needs no compiler.
+[workspace]
+name = "brain-px4-demo-tall"
+channels = ["conda-forge"]
+platforms = ["linux-64"]
+
+[tool.rii]
+entrypoint = ["/bin/bash", "app/run.sh"]
+stop-timeout-seconds = 20
+waves = [1, 2]
+# demo profile: a sortie is ~3 min, so a wave (wait for the dock + charge + the proving sortie) is ~8 min at most; 900 s leaves slack.
+# must cover waiting for a drone in the air to land AND the sortie that proves the release (rollout 2 of 2026-11-20 ran into 1200 s).
+sortie-timeout-seconds = 900
+dock-timeout-seconds = 900
+policy = "../fleet-policy.toml"
+require = ["min_landing_charge", "return_cost_error", "auction_conflicts"]
+
+[tool.rii.files]
+include = ["brain.toml", "app/run.sh", "app/bin", "app/bc.json"]
+shared = ["../brain-px4-common"]

@@ -1,0 +1,15 @@
+# A payload with a port, to try `rii forward`: a web page served from the device.
+[workspace]
+name = "hello-port"
+channels = ["conda-forge"]
+platforms = ["osx-arm64", "linux-64", "linux-aarch64"]
+
+[tool.rii]
+entrypoint = ["python3", "-u", "-m", "http.server", "9876", "--bind", "127.0.0.1"]
+stop-timeout-seconds = 3
+
+[tool.rii.files]
+include = ["index.html"]
+
+[tool.rii.ports]
+stream = { port = 9876, protocol = "http" }

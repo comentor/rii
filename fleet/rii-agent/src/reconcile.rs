@@ -1,0 +1,469 @@
+//! Pull: desired state on the hubs, a drone that reconciles to it.
+//!
+//! A hub stores two kinds of small records, one file per device, and nothing else:
+//!   `desired/<device>.json`  what the operator wants the device to run (`rii_proto::Desired`)
+//!   `reports/<device>.json`  what the device says it runs and how its health is (`rii_proto::Report`)
+//! `PUT /desired/<device>` keeps the record only if it beats the stored one (`Desired::wins_over`: higher
+//! generation, ties broken the same way on every hub) and answers with the winner. `PUT /reports/<device>`
+//! keeps the newest by `at`. `GET /desired`, `GET /reports` list every record, `GET .../<device>` one.
+//!
+//! A drone runs two loops (every `reconcile_ms`):
+//!   * reconcile: while it may switch (on the pad, or its payload is dead: nothing airborne to interrupt)
+//!     it asks every hub, home first, takes the newest desired record and, for any hub that answered with
+//!     an older one or none, writes the winner back (read repair: this is how a hub that missed a write
+//!     catches up, no hub talks to another). If the record is newer than the last one acted on it
+//!     applies it: scenario first, then fetch + install + switch (the existing paths), then it *settles*:
+//!     waits for the first health report under the new release and holds it to the record's gate. Red,
+//!     or a payload that died, or a start that failed → it goes back to the release it had on its own
+//!     (`rollback.self`) and does not retry that generation; a newer generation is acted on as usual.
+//!   * report: pushes its actual state, the phase and its latest health to every hub. It does not wait
+//!     for the reconcile step, which may spend a minute in `pixi install`.
+//! The step's progress is kept in `reconcile.json` so a restart does not forget what was handled.
+
+use super::*;
+
+const RSTATE: &str = "reconcile.json";
+
+/// Where a drone is with the desired record it has seen. Persisted.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+struct RState {
+    /// The newest desired record seen on any hub.
+    seen: Option<Desired>,
+    /// The generation acted on (switched to, found already true, refused or rolled back).
+    handled: u64,
+    /// `idle` · `fetch-failed` · `settling` · `converged` · `refused` · `self-rollback`
+    phase: String,
+    reason: Option<String>,
+    /// What the device ran before it switched for `attempt` (the way back).
+    attempt: u64,
+    prev_release: Option<String>,
+    prev_model: Option<String>,
+    fetched: Option<FetchInfo>,
+}
+
+pub(super) fn routes() -> Router<App> {
+    Router::new()
+        .route("/desired", get(list_desired))
+        .route("/desired/{device}", get(get_desired).put(put_desired))
+        .route("/reports", get(list_reports))
+        .route("/reports/{device}", get(get_report).put(put_report))
+}
+
+pub(super) fn spawn(rt: &tokio::runtime::Handle, app: &App) {
+    if app.cfg.kind != Kind::Drone || app.cfg.hubs.is_empty() || app.cfg.reconcile_ms == 0 {
+        return;
+    }
+    let every = Duration::from_millis(app.cfg.reconcile_ms);
+    let (a, b) = (app.clone(), app.clone());
+    rt.spawn(async move {
+        loop {
+            reconcile_tick(&a).await;
+            tokio::time::sleep(every).await;
+        }
+    });
+    rt.spawn(async move {
+        loop {
+            push_report(&b).await;
+            tokio::time::sleep(every).await;
+        }
+    });
+}
+
+// ───────────────────────── the hub's store ─────────────────────────
+
+impl App {
+    fn store_dir(&self, what: &str) -> PathBuf {
+        self.cfg.root.join(what)
+    }
+    fn store_get<T: serde::de::DeserializeOwned>(&self, what: &str, device: &str) -> Option<T> {
+        serde_json::from_str(&std::fs::read_to_string(self.store_dir(what).join(format!("{device}.json"))).ok()?).ok()
+    }
+    fn store_all<T: serde::de::DeserializeOwned>(&self, what: &str) -> Vec<T> {
+        let mut v: Vec<(String, T)> = std::fs::read_dir(self.store_dir(what))
+            .map(|d| d.filter_map(|e| e.ok()).filter(|e| e.path().extension().is_some_and(|x| x == "json")).filter_map(|e| Some((e.file_name().to_string_lossy().into_owned(), serde_json::from_str(&std::fs::read_to_string(e.path()).ok()?).ok()?))).collect())
+            .unwrap_or_default();
+        v.sort_by(|a, b| a.0.cmp(&b.0));
+        v.into_iter().map(|(_, t)| t).collect()
+    }
+    fn store_put(&self, what: &str, device: &str, json: &str) -> std::io::Result<()> {
+        let dir = self.store_dir(what);
+        std::fs::create_dir_all(&dir)?;
+        write_atomic(&dir.join(format!("{device}.json")), json.as_bytes())
+    }
+}
+
+fn hub_only(app: &App, device: Option<&str>) -> Result<(), Fail> {
+    if app.cfg.kind != Kind::Hub {
+        return Err(fail(StatusCode::NOT_FOUND, "only a hub keeps desired states and reports"));
+    }
+    if device.is_some_and(|d| !plain_name(d)) {
+        return Err(fail(StatusCode::BAD_REQUEST, "the device must be a plain name"));
+    }
+    Ok(())
+}
+
+async fn put_desired(State(app): State<App>, axum::extract::Path(device): axum::extract::Path<String>, Json(d): Json<Desired>) -> Result<Json<Desired>, Fail> {
+    hub_only(&app, Some(&device))?;
+    if d.device != device {
+        return Err(fail(StatusCode::BAD_REQUEST, format!("the record is for {}, the path says {device}", d.device)));
+    }
+    let (winner, stored) = {
+        let _one = app.store_lock.lock().unwrap();
+        let cur: Option<Desired> = app.store_get("desired", &device);
+        match cur {
+            Some(c) if !d.wins_over(&c) => (c, false),
+            _ => {
+                app.store_put("desired", &device, &serde_json::to_string_pretty(&d).unwrap()).map_err(oops)?;
+                (d, true)
+            }
+        }
+    };
+    if stored {
+        app.event(
+            "info",
+            "release.desired",
+            format!("desired state for {device}: generation {} — release {}, model {} (rollout {}, wave {})", winner.generation, winner.release.as_deref().unwrap_or("—"), winner.model.as_deref().unwrap_or("—"), winner.rollout, winner.wave),
+            serde_json::json!({"device": device, "generation": winner.generation, "release": winner.release, "model": winner.model, "rollout": winner.rollout, "wave": winner.wave}),
+        );
+    }
+    Ok(Json(winner))
+}
+
+async fn get_desired(State(app): State<App>, axum::extract::Path(device): axum::extract::Path<String>) -> Result<Json<Desired>, Fail> {
+    hub_only(&app, Some(&device))?;
+    app.store_get("desired", &device).map(Json).ok_or_else(|| fail(StatusCode::NOT_FOUND, format!("no desired state for {device}")))
+}
+
+async fn list_desired(State(app): State<App>) -> Result<Json<Vec<Desired>>, Fail> {
+    hub_only(&app, None)?;
+    Ok(Json(app.store_all("desired")))
+}
+
+async fn put_report(State(app): State<App>, axum::extract::Path(device): axum::extract::Path<String>, Json(r): Json<Report>) -> Result<Json<Report>, Fail> {
+    hub_only(&app, Some(&device))?;
+    if r.device != device {
+        return Err(fail(StatusCode::BAD_REQUEST, format!("the report is from {}, the path says {device}", r.device)));
+    }
+    let _one = app.store_lock.lock().unwrap();
+    match app.store_get::<Report>("reports", &device) {
+        Some(c) if c.at > r.at => Ok(Json(c)),
+        _ => {
+            app.store_put("reports", &device, &serde_json::to_string_pretty(&r).unwrap()).map_err(oops)?;
+            Ok(Json(r))
+        }
+    }
+}
+
+async fn get_report(State(app): State<App>, axum::extract::Path(device): axum::extract::Path<String>) -> Result<Json<Report>, Fail> {
+    hub_only(&app, Some(&device))?;
+    app.store_get("reports", &device).map(Json).ok_or_else(|| fail(StatusCode::NOT_FOUND, format!("no report from {device}")))
+}
+
+async fn list_reports(State(app): State<App>) -> Result<Json<Vec<Report>>, Fail> {
+    hub_only(&app, None)?;
+    Ok(Json(app.store_all("reports")))
+}
+
+// ───────────────────────── the drone's side ─────────────────────────
+
+impl App {
+    fn rstate(&self) -> RState {
+        std::fs::read_to_string(self.cfg.root.join(RSTATE)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    }
+    fn save_rstate(&self, rs: &RState) {
+        if let Err(e) = write_atomic(&self.cfg.root.join(RSTATE), serde_json::to_string_pretty(rs).unwrap().as_bytes()) {
+            eprintln!("[agent] cannot write {RSTATE}: {e}");
+        }
+    }
+
+    /// The newest desired record any hub holds for this device, asked home hub first. A hub that
+    /// answered with an older record, or with none, is sent the winner (read repair).
+    async fn poll_desired(&self) -> Option<Desired> {
+        let mut answers: Vec<(&HubRef, Option<Desired>)> = Vec::new();
+        for hub in &self.cfg.hubs {
+            let r = self.http.get(format!("{}/desired/{}", hub.url, self.cfg.name)).bearer_auth(&self.cfg.token).timeout(Duration::from_secs(3)).send().await;
+            match r {
+                Ok(r) if r.status().is_success() => {
+                    if let Ok(d) = r.json::<Desired>().await {
+                        answers.push((hub, Some(d)));
+                    }
+                }
+                Ok(r) if r.status() == StatusCode::NOT_FOUND => answers.push((hub, None)),
+                _ => {}
+            }
+        }
+        let winner = Desired::newest(answers.iter().filter_map(|(_, d)| d.clone()))?;
+        for (hub, d) in &answers {
+            if d.as_ref().is_none_or(|d| winner.wins_over(d)) {
+                let put = self.http.put(format!("{}/desired/{}", hub.url, self.cfg.name)).bearer_auth(&self.cfg.token).json(&winner).timeout(Duration::from_secs(3)).send().await;
+                if put.is_ok_and(|r| r.status().is_success()) {
+                    self.say(format!("[agent] desired generation {} carried to {} (it had {})", winner.generation, hub.name, d.as_ref().map(|d| d.generation.to_string()).unwrap_or_else(|| "none".into()))).await;
+                    self.event("info", "release.desired_carried", format!("desired generation {} carried to hub {}", winner.generation, hub.name), serde_json::json!({"hub": hub.name, "generation": winner.generation}));
+                }
+            }
+        }
+        Some(winner)
+    }
+
+    /// The payload's latest health report, when it was written under what runs now.
+    fn current_health(&self, release: Option<&String>) -> Option<Health> {
+        let h: Health = serde_json::from_str(&std::fs::read_to_string(self.work().join("health.json")).ok()?).ok()?;
+        (h.release.is_some() && h.release.as_ref() == release).then_some(h)
+    }
+}
+
+fn goto_failure(f: &Fail) -> &'static str {
+    match f.0 {
+        StatusCode::BAD_GATEWAY | StatusCode::CONFLICT => "transient",
+        StatusCode::UNPROCESSABLE_ENTITY | StatusCode::BAD_REQUEST => "refused",
+        _ => "start-failed",
+    }
+}
+
+/// What this device is (detected once, plus what the operator set).
+async fn my_facts(app: &App) -> rii_proto::Facts {
+    let (pixi, root) = (app.cfg.pixi.clone(), app.cfg.root.clone());
+    tokio::task::spawn_blocking(move || crate::facts::current(&pixi, &root)).await.unwrap_or_default()
+}
+
+/// The report of this device now, from the state and the persisted reconcile progress.
+async fn make_report(app: &App) -> Report {
+    let st = app.state().await;
+    let rs = app.rstate();
+    let seen_gen = rs.seen.as_ref().map(|d| d.generation).unwrap_or(0);
+    let state = if st.error.is_some() {
+        "broken".to_string()
+    } else if rs.seen.is_none() {
+        "idle".to_string()
+    } else if seen_gen > rs.handled && rs.phase != "fetch-failed" {
+        "pending".to_string()
+    } else if rs.phase.is_empty() {
+        "idle".to_string()
+    } else {
+        rs.phase.clone()
+    };
+    Report {
+        device: app.cfg.name.clone(),
+        at: now(),
+        generation: rs.handled,
+        seen_generation: seen_gen,
+        health: app.current_health(st.release.as_ref()),
+        release: st.release,
+        model: st.model,
+        state,
+        reason: rs.reason.clone().or(st.error),
+        docked: st.docked,
+        running: st.running,
+        fetched: rs.fetched,
+        facts: Some(my_facts(app).await),
+    }
+}
+
+async fn push_report(app: &App) {
+    let r = make_report(app).await;
+    for hub in &app.cfg.hubs {
+        let _ = app.http.put(format!("{}/reports/{}", hub.url, app.cfg.name)).bearer_auth(&app.cfg.token).json(&r).timeout(Duration::from_secs(3)).send().await;
+    }
+}
+
+/// One step of reconciling: judge what a switch just did, look for a newer desired state, act on it.
+async fn reconcile_tick(app: &App) {
+    let Ok(_one) = app.reconcile_lock.try_lock() else { return };
+    let mut st = app.state().await;
+    if st.error.is_some() {
+        return;
+    }
+    let mut rs = app.rstate();
+    // A drone may be switched on the pad. A payload that is dead is no longer flying anything either:
+    // the way back from a new release that died must not wait for a pad it will never report.
+    let may_switch = |st: &DeviceState| st.docked || !st.running;
+
+    if rs.phase == "settling" {
+        settle(app, &mut rs, &st).await;
+        app.save_rstate(&rs);
+        st = app.state().await;
+    }
+
+    if !may_switch(&st) {
+        // Airborne: nothing is asked, nothing is fetched, nothing is switched.
+        return;
+    }
+    if let Some(d) = app.poll_desired().await {
+        if rs.seen.as_ref().is_none_or(|s| d.wins_over(s)) {
+            app.say(format!("[agent] desired state, generation {}: release {}, model {} (rollout {}, wave {})", d.generation, d.release.as_deref().unwrap_or("—"), d.model.as_deref().unwrap_or("—"), d.rollout, d.wave)).await;
+            app.event(
+                "info",
+                "release.desired",
+                format!("desired generation {}: release {}, model {} (rollout {}, wave {})", d.generation, d.release.as_deref().unwrap_or("—"), d.model.as_deref().unwrap_or("—"), d.rollout, d.wave),
+                serde_json::json!({"generation": d.generation, "release": d.release, "model": d.model, "rollout": d.rollout, "wave": d.wave}),
+            );
+            rs.seen = Some(d);
+            app.save_rstate(&rs);
+        }
+    }
+    let Some(d) = rs.seen.clone() else { return };
+    if d.generation <= rs.handled {
+        return;
+    }
+    apply(app, &mut rs, &d, &st).await;
+    app.save_rstate(&rs);
+}
+
+/// Makes desired record `d` so.
+async fn apply(app: &App, rs: &mut RState, d: &Desired, st: &DeviceState) {
+    let want_release = d.release.clone().filter(|r| st.release.as_ref() != Some(r));
+    // The compatibility gate, on the device: a record that asks for a release this device cannot run is
+    // refused before anything is fetched or written, whatever the CLI checked (docs/rii.md).
+    if let (Some(req), Some(_)) = (&d.requires, &want_release) {
+        let facts = my_facts(app).await;
+        let unmet = req.unmet(Some(&facts));
+        if !unmet.is_empty() {
+            let why = format!("held: {}", unmet.join("; "));
+            rs.handled = d.generation;
+            rs.phase = "held".into();
+            rs.reason = Some(why.clone());
+            app.say(format!("[agent] generation {}: {why}; nothing was fetched", d.generation)).await;
+            app.event("warn", "device.held", format!("generation {}: {why}", d.generation), serde_json::json!({"generation": d.generation, "release": d.release, "unmet": unmet}));
+            return;
+        }
+    }
+    if let Some(sc) = &d.scenario {
+        let _ = write_atomic(&app.work().join("scenario.json"), serde_json::to_string_pretty(sc).unwrap().as_bytes());
+    }
+    // NO_MODEL asks for "no model at all"; it is already so when the device has none.
+    let want_model = d.model.clone().filter(|m| if m == rii_proto::NO_MODEL { st.model.is_some() } else { st.model.as_ref() != Some(m) });
+    if want_release.is_none() && want_model.is_none() {
+        rs.handled = d.generation;
+        rs.phase = "converged".into();
+        rs.reason = None;
+        // `fetched` stays: it says where the release that is running came from, and nothing was fetched now.
+        app.say(format!("[agent] generation {}: already on the desired release and model", d.generation)).await;
+        app.event("info", "release.reconcile", format!("generation {}: already on the desired state, nothing to do", d.generation), serde_json::json!({"generation": d.generation, "result": "unchanged"}));
+        return;
+    }
+    if rs.attempt != d.generation {
+        // First try for this generation: remember the way back (a retry after a failed fetch keeps it).
+        rs.attempt = d.generation;
+        rs.prev_release = st.release.clone();
+        rs.prev_model = st.model.clone();
+        rs.fetched = None;
+    }
+    app.say(format!("[agent] reconciling to generation {}: release {} → {}, model {} → {}", d.generation, st.release.as_deref().unwrap_or("—"), d.release.as_deref().unwrap_or("—"), st.model.as_deref().unwrap_or("—"), d.model.as_deref().unwrap_or("—"))).await;
+    app.event(
+        "info",
+        "release.reconcile",
+        format!("generation {}: switching to release {}, model {}", d.generation, d.release.as_deref().unwrap_or("(same)"), d.model.as_deref().unwrap_or("(same)")),
+        serde_json::json!({"generation": d.generation, "from_release": st.release, "from_model": st.model, "release": d.release, "model": d.model}),
+    );
+    *app.last_fetch.lock().unwrap() = None;
+    let mut result: Result<(), Fail> = Ok(());
+    if let Some(r) = want_release {
+        let h = app.history("history.json").unwrap_or_default();
+        result = if h.contains(&r) && app.cfg.root.join("releases").join(&r).join("pixi.toml").exists() { do_rollback(app, Some(r)).await } else { do_install(app, "releases", r).await };
+    }
+    if let (Ok(()), Some(m)) = (&result, want_model) {
+        let h = app.history("model-history.json").unwrap_or_default();
+        result = if m == rii_proto::NO_MODEL {
+            do_models_clear(app).await
+        } else if h.contains(&m) { do_models_rollback(app, Some(m)).await } else { do_install(app, "models", m).await };
+    }
+    match result {
+        Ok(()) => {
+            rs.handled = d.generation;
+            rs.phase = "settling".into();
+            rs.reason = None;
+            if let Some(f) = app.last_fetch.lock().unwrap().clone() {
+                rs.fetched = Some(f);
+            }
+        }
+        Err(f) => {
+            let kind = goto_failure(&f);
+            let first = f.1.lines().next().unwrap_or("").to_string();
+            match kind {
+                "transient" => {
+                    // A hub that could not serve, a state that is busy: try again on the next tick.
+                    if rs.reason.as_deref() != Some(first.as_str()) {
+                        app.event("warn", "release.reconcile", format!("generation {}: not done yet, will retry — {first}", d.generation), serde_json::json!({"generation": d.generation, "result": "retry", "why": first}));
+                    }
+                    rs.phase = "fetch-failed".into();
+                    rs.reason = Some(first);
+                }
+                "refused" => {
+                    rs.handled = d.generation;
+                    rs.phase = "refused".into();
+                    rs.reason = Some(f.1.clone());
+                    app.event("error", "release.reconcile", format!("generation {}: refused — {first}", d.generation), serde_json::json!({"generation": d.generation, "result": "refused"}));
+                }
+                _ => {
+                    // activate() has put the previous release back already.
+                    rs.handled = d.generation;
+                    rs.phase = "self-rollback".into();
+                    rs.reason = Some(f.1.clone());
+                    app.event("warn", "rollback.self", format!("generation {}: the new release did not start; the device went back on its own — {first}", d.generation), serde_json::json!({"generation": d.generation, "why": first}));
+                }
+            }
+        }
+    }
+}
+
+/// After a switch: waits for the first health report under the new release and holds it to the gate.
+async fn settle(app: &App, rs: &mut RState, st: &DeviceState) {
+    let Some(d) = rs.seen.clone().filter(|d| d.generation == rs.handled) else {
+        rs.phase = "converged".into();
+        return;
+    };
+    let why = if !st.running && st.docked {
+        return; // stopped on purpose: nothing to judge
+    } else if !st.running {
+        Some(format!("the new payload is not running ({})", app.starts.lock().unwrap().last_exit.clone().unwrap_or_else(|| "it never came up".into())))
+    } else {
+        let Some(h) = app.current_health(st.release.as_ref()) else { return };
+        // A model switch restarts nothing: its report must name the new model.
+        if let Some(m) = &d.model {
+            let want = (m != rii_proto::NO_MODEL).then(|| m.clone());
+            if h.model != want {
+                return;
+            }
+        }
+        match &d.gate {
+            Some(g) => evaluate(&h.numbers, &g.bounds, &g.require).red.map(|r| format!("its health is red under the new release: {r}")),
+            None => None,
+        }
+    };
+    let Some(why) = why else {
+        rs.phase = "converged".into();
+        rs.reason = None;
+        app.event("info", "release.reconcile", format!("generation {}: converged, health is green", d.generation), serde_json::json!({"generation": d.generation, "result": "converged"}));
+        return;
+    };
+    if st.running && !st.docked {
+        return; // red, but in the air: it goes back when it lands
+    }
+    self_rollback(app, rs, &d, &why).await;
+}
+
+/// The device protects itself: back to what it ran before this generation.
+async fn self_rollback(app: &App, rs: &mut RState, d: &Desired, why: &str) {
+    let mut notes: Vec<String> = Vec::new();
+    let st = app.state().await;
+    if let Some(prev) = rs.prev_release.clone().filter(|p| st.release.as_ref() != Some(p)) {
+        if let Err(e) = do_rollback(app, Some(prev.clone())).await {
+            notes.push(format!("could not go back to release {prev}: {}", e.1));
+        }
+    }
+    if let Some(prev) = rs.prev_model.clone().filter(|p| st.model.as_ref() != Some(p)) {
+        if let Err(e) = do_models_rollback(app, Some(prev.clone())).await {
+            notes.push(format!("could not go back to model {prev}: {}", e.1));
+        }
+    } else if rs.prev_model.is_none() && st.model.is_some() && d.model.is_some() {
+        // No model before: going back means running without one.
+        if let Err(e) = do_models_clear(app).await {
+            notes.push(format!("could not go back to no model: {}", e.1));
+        }
+    }
+    rs.phase = "self-rollback".into();
+    let reason = format!("{why}; back on release {}{}", rs.prev_release.as_deref().unwrap_or("—"), if notes.is_empty() { String::new() } else { format!(" ({})", notes.join("; ")) });
+    app.say(format!("[agent] generation {}: {reason}", d.generation)).await;
+    app.event("warn", "rollback.self", format!("generation {}: {reason}", d.generation), serde_json::json!({"generation": d.generation, "why": why, "to_release": rs.prev_release, "to_model": rs.prev_model}));
+    rs.reason = Some(reason);
+}

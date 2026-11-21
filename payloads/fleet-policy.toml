@@ -1,0 +1,53 @@
+# What counts as healthy, and how a release is tried in the twin before it flies — ONE place for
+# every project of the fleet. A project points here from its pixi.toml:
+#     [tool.rii]
+#     policy = "../fleet-policy.toml"
+# Only the operator's side reads it (rii, the twin's report); the agent on a device never does.
+# A key may be set here or in the project, never in both: rii refuses a project that does both.
+
+# One number of the health report -> the bound it must hold. A number the payload does not report
+# is shown as "skipped", never as green (a brain reports no golden_match, perception no landings).
+[health]
+# ── the brain (numbers from the twin, through brain-stub) ──
+min_landing_charge = { min = 0.18 }   # the brain's reserve is 0.20; two points of tolerance
+airborne_min = { min = 1 }            # the bay is never left without a drone in the air
+auction_conflicts = { max = 0 }       # seconds when two drones owned one sector
+# HONEST NOTE: this bound does not gate anything today. The age is measured over the last 1800 s, so it can never
+# exceed 1800, and on the Nanaimo site a 30-minute run reaches that ceiling for the starting logic (v1, steady
+# 5 m/s from NE) and gets close for v2 (1591 s worst in 80 runs). No value below 1800 separates a good brain from
+# a bad one on a run this short; 1550 and 1700 were tried and both failed v1. The number is still reported.
+# To make it a real gate: judge it on runs of 60 minutes or more, or measure it over a longer window.
+sector_age_p95 = { max = 1800 }
+# Fact minus forecast of the charge for the way home, worst return of the sortie, share of the
+# battery. v2 in wind (-4,-3) and (4,3), gust 1.5, 30 min: worst 0.018 in 320 drone-runs; v3 up to 0.037.
+# 0.025 keeps v2 with ~0.007 to spare (7 s of flight). Holds for 30-min sorties only.
+# Re-measured on the default site (Nanaimo, 84 m, 200 m swath) with the full pre-flight, seeds 1-20 (180 runs
+# each; `rii preflight payloads/brain-vN --seeds 1-20`): v2 worst-of-stress 0.0001-0.0097 (every seed green),
+# v3 worst-of-stress 0.067-0.118 (every seed red); the bound sits 2.6x above v2's worst and 2.7x below v3's best,
+# so it is unchanged. (A model canary on a v1 fleet is a different matter: v1 on drone 4 reaches 0.03 there.)
+return_cost_error = { max = 0.025 }
+false_alarms = { max = 2 }            # per sortie, from the twin's boat detector (model rollouts)
+# ── perception (payloads/perception-*: measured by the process itself, in its own environment) ──
+golden_match = { min = 1 }            # every golden case within golden.json's atol
+model_latency_ms = { max = 50 }       # p95 of one single-input inference
+
+# The pre-flight in the twin, for a project that names its candidate logic in
+# [tool.rii.preflight] (candidate, baseline). A model rollout has none: its canary flies the model.
+[preflight]
+wind = [-4.0, -3.0]                   # m/s east, north: where the air moves
+gust = 1.5
+seeds = 3                             # seeds 1..N; one red seed stops the rollout
+minutes = 30
+light = "evening"                     # a model rollout's canary flies the model over boats in this light
+
+# On every seed, besides the canary layout above: the WHOLE fleet on the candidate, under a steady
+# wind from each of `headings` compass points, every drone judged, the worst value counts. For both
+# hubs the farthest sector lies to the south-east (bearing 117° from the beach, 139° from the hill),
+# so the point "from NW" makes the way home from both a headwind; the other points are there because
+# the auction spreads the drones over the sectors differently in every wind.
+# v3 (no wind in its way-home cost) is red on every one of seeds 1-60; v2 and v1 green on every one
+# (docs/patrol-design.md, "Stress scenario").
+[preflight.stress]
+speed = 5.0                           # m/s
+headings = 8                          # N, NE, E, … every 45°
+gust = 0.5

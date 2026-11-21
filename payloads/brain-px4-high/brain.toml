@@ -1,0 +1,4 @@
+# Box brain release B: the same brain, cruise 75 m above the ground. The one visible difference.
+# (90 m was tried first: the canary was green, d3 landed with 0.176 against the 0.18 bound and the fleet rolled back.)
+logic = "v2"
+agl = 75

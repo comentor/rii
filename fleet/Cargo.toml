@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+members = ["patrol-core", "twin", "rii-proto", "rii-agent", "rii", "brain", "rii-ui"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+toml = "0.8"
+anyhow = "1"
+tokio = { version = "1", features = ["full"] }
+sha2 = "0.10"
+tar = { version = "0.4", default-features = false }
+
+[profile.release]
+opt-level = 3
+debug = false

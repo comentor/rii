@@ -1,0 +1,8 @@
+__pycache__/
+.pixi/
+.rii-seen.json
+detector/live/boats_layout.json
+fleet/target*/
+fleet/target/
+out/
+rollouts/

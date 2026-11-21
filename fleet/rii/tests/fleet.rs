@@ -1,0 +1,311 @@
+//! The fleet end to end, on real agents: each one listens on its own localhost port and keeps its
+//! releases in a temporary folder. The payload is a shell script that reports health like a brain
+//! would: the landing charge comes from the release, the false alarms from the current model.
+
+use rii::{rollout, Device, Fleet, RolloutOpts};
+use rii_agent::{find_pixi, serve, AgentCfg};
+use rii_proto::{pack, Kind};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tempfile::TempDir;
+
+const TOKEN: &str = "test-token-123";
+
+const PAYLOAD: &str = r#"#!/bin/sh
+while true; do
+  MODEL=$(tr -d '[]"' < "$RII_ROOT/model-history.json" 2>/dev/null | awk -F, '{print $NF}')
+  if [ -n "$MODEL" ]; then MJ="\"$MODEL\""; FA=$(cat "$RII_ROOT/models/$MODEL"); else MJ=null; FA=null; fi
+  printf '{"release":"%s","model":%s,"sortie":1,"at":0,"numbers":{"min_landing_charge":%s,"false_alarms":%s}}' \
+    "$RII_RELEASE" "$MJ" "$(cat charge.txt)" "$FA" > "$RII_WORK/health.json.tmp"
+  mv "$RII_WORK/health.json.tmp" "$RII_WORK/health.json"
+  sleep 0.2
+done
+"#;
+
+/// A project whose payload lands with the given charge.
+fn project(dir: &Path, name: &str, charge: &str) -> PathBuf {
+    let p = dir.join(name);
+    std::fs::create_dir_all(&p).unwrap();
+    std::fs::write(
+        p.join("pixi.toml"),
+        r#"[tool.rii]
+entrypoint = ["sh", "run.sh"]
+stop-timeout-seconds = 2
+waves = [1, 2]
+sortie-timeout-seconds = 20
+dock-timeout-seconds = 10
+[tool.rii.files]
+include = ["run.sh", "charge.txt"]
+[tool.rii.health]
+min_landing_charge = { min = 0.18 }
+false_alarms = { max = 2 }
+"#,
+    )
+    .unwrap();
+    std::fs::write(p.join("run.sh"), PAYLOAD).unwrap();
+    std::fs::write(p.join("charge.txt"), charge).unwrap();
+    p
+}
+
+async fn agent(dir: &Path, name: &str, kind: Kind, index: u32) -> Device {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let cfg = AgentCfg { name: name.into(), kind, root: dir.join(name), token: TOKEN.into(), index, keep: 3, pixi: find_pixi(None), hubs: vec![], reconcile_ms: 0 };
+    tokio::spawn(async move { serve(listener, cfg).await.unwrap() });
+    Device { name: name.into(), url, kind, index }
+}
+
+/// One hub and `drones` drones, every drone already flying the `good` project.
+async fn fleet(tmp: &TempDir, drones: u32) -> (Fleet, PathBuf, String) {
+    let mut devices = vec![agent(tmp.path(), "hub", Kind::Hub, 0).await];
+    for i in 1..=drones {
+        devices.push(agent(tmp.path(), &format!("d{i}"), Kind::Drone, i).await);
+    }
+    let fleet = Fleet::new(tmp.path().to_path_buf(), devices, TOKEN.into());
+    let good = project(tmp.path(), "good", "0.25");
+    let (bytes, id) = pack(&good).unwrap();
+    for d in fleet.drones() {
+        fleet.send_release(d, &bytes, &id, true).await.unwrap();
+    }
+    (fleet, good, id)
+}
+
+fn opts(payload: PathBuf, model: Option<PathBuf>) -> RolloutOpts {
+    RolloutOpts { payload, waves: None, model, wind: None, gust: None, light: None, skip_preflight: true, twin: None, site: "unused".into(), quiet: true, direct: true }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_without_the_token_gets_401() {
+    let tmp = TempDir::new().unwrap();
+    let d = agent(tmp.path(), "d1", Kind::Drone, 1).await;
+    let http = reqwest::Client::new();
+    for path in ["/state", "/health", "/logs", "/events", "/system"] {
+        assert_eq!(http.get(format!("{}{path}", d.url)).send().await.unwrap().status(), 401, "{path} without a token");
+    }
+    assert_eq!(http.post(format!("{}/runs", d.url)).body("x").send().await.unwrap().status(), 401);
+    assert_eq!(http.get(format!("{}/state", d.url)).bearer_auth("wrong-token").send().await.unwrap().status(), 401);
+    assert_eq!(http.get(format!("{}/state", d.url)).bearer_auth(TOKEN).send().await.unwrap().status(), 200);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_system_report_tells_the_host_the_release_and_the_payload_as_they_are() {
+    let tmp = TempDir::new().unwrap();
+    let (fleet, _, first) = fleet(&tmp, 1).await;
+    let d1 = fleet.device("d1").unwrap();
+    let r = fleet.system(d1, true).await.unwrap();
+    assert_eq!((r.device.as_str(), r.agent.kind.as_str(), r.agent.index, r.proto), ("d1", "drone", 1, rii_proto::system::SYSTEM_PROTO));
+    // The host as the system names it (this test machine), never empty where it can be read.
+    assert!(r.host.hostname.is_some() && r.host.kernel_name.is_some() && r.host.kernel_release.is_some() && r.host.arch.is_some());
+    assert!(r.host.os_name.is_some() && r.host.uptime_s.is_some());
+    assert!(r.cpu.cores_logical.is_some_and(|n| n > 0) && r.memory.total_bytes.is_some_and(|m| m > 1 << 20));
+    assert!(r.disk.as_ref().is_some_and(|d| d.available_bytes > 0));
+    assert!(!r.gpu_source.is_empty(), "how the GPUs were looked for is always said");
+    // The release and the payload: no pixi.lock, so no environment and no package list (null, not []).
+    assert_eq!(r.runtime.release.as_deref(), Some(first.as_str()));
+    assert!(r.runtime.env_note.as_deref().is_some_and(|n| n.starts_with("skipped")));
+    assert_eq!((r.runtime.lock_sha256.as_ref(), r.runtime.packages.as_ref(), r.runtime.package_count), (None, None, None));
+    assert!(r.runtime.releases_bytes.is_some_and(|b| b > 0) && r.runtime.releases_kept == 1);
+    assert!(r.process.running && r.process.pid.is_some_and(|p| p > 0));
+    assert_eq!(r.process.command.as_deref(), Some(&["sh".to_string(), "run.sh".to_string()][..]));
+    assert!(r.process.rss_bytes.is_some_and(|b| b > 0), "the payload's memory, from ps");
+    assert_eq!((r.process.starts, r.process.restarts, r.process.last_exit.as_ref()), (1, 0, None));
+    assert!(r.ports.is_empty() && r.vehicle.is_none());
+
+    // A new release: one more start, the old payload's end, the release before it named.
+    let (bytes, second) = pack(&project(tmp.path(), "next", "0.30")).unwrap();
+    fleet.send_release(d1, &bytes, &second, true).await.unwrap();
+    // The payload's vehicle facts, when it writes them, come as a block of their own.
+    std::fs::write(tmp.path().join("d1/work/vehicle.json"), r#"{"simulated": true, "source": "twin", "airframe": "x500", "gps": {"fix": null}}"#).unwrap();
+    let r = fleet.system(d1, false).await.unwrap();
+    assert_eq!((r.runtime.release.as_deref(), r.runtime.previous_release.as_deref()), (Some(second.as_str()), Some(first.as_str())));
+    assert_eq!((r.process.starts, r.process.restarts), (2, 1));
+    assert!(r.process.last_exit.as_deref().is_some_and(|e| e.contains("signal")), "{:?}", r.process.last_exit);
+    let v = r.vehicle.unwrap();
+    assert_eq!((v.simulated, v.source.as_deref(), v.report["airframe"].as_str()), (Some(true), Some("twin"), Some("x500")));
+    assert!(v.report["gps"]["fix"].is_null(), "an unknown stays null");
+    // Stopped: no pid, no process numbers.
+    fleet.post(d1, "/stop").await.unwrap();
+    let r = fleet.system(d1, false).await.unwrap();
+    assert_eq!((r.process.running, r.process.pid, r.process.rss_bytes, r.process.uptime_s), (false, None, None, None));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rollback_returns_the_previous_release() {
+    let tmp = TempDir::new().unwrap();
+    let (fleet, _, first) = fleet(&tmp, 1).await;
+    let d1 = fleet.device("d1").unwrap();
+    let (bytes, second) = pack(&project(tmp.path(), "next", "0.30")).unwrap();
+    let s = fleet.send_release(d1, &bytes, &second, true).await.unwrap();
+    assert_eq!(s.release.as_deref(), Some(second.as_str()));
+    assert_eq!(s.previous_release.as_deref(), Some(first.as_str()));
+
+    let s = fleet.post(d1, "/rollback").await.unwrap();
+    assert_eq!(s.release.as_deref(), Some(first.as_str()), "the previous hash is current again");
+    assert!(s.running, "and its payload is running");
+    assert!(s.releases.contains(&second), "the rolled-back release stays on the disk");
+    // Nothing older is left: a second rollback is refused, not guessed.
+    assert!(fleet.post(d1, "/rollback").await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_rolls_back_without_touching_the_code() {
+    let tmp = TempDir::new().unwrap();
+    let (fleet, _, code) = fleet(&tmp, 1).await;
+    let d1 = fleet.device("d1").unwrap();
+    let m1 = fleet.send_model(d1, b"0", "boat.onnx").await.unwrap().model.unwrap();
+    let s = fleet.send_model(d1, b"7", "boat.onnx").await.unwrap();
+    assert_ne!(s.model.as_deref(), Some(m1.as_str()));
+    assert_eq!(s.release.as_deref(), Some(code.as_str()), "a new model is not a new code release");
+
+    let s = fleet.post(d1, "/models/rollback").await.unwrap();
+    assert_eq!(s.model.as_deref(), Some(m1.as_str()));
+    assert_eq!(s.release.as_deref(), Some(code.as_str()));
+    assert_eq!(s.previous_release, None, "the code history did not move");
+    assert!(s.running);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_red_canary_is_rolled_back_and_the_second_wave_never_starts() {
+    let tmp = TempDir::new().unwrap();
+    let (fleet, _, good) = fleet(&tmp, 3).await;
+    let bad_dir = project(tmp.path(), "bad", "0.10");
+    let bad = pack(&bad_dir).unwrap().1;
+
+    let rec = rollout(&fleet, &opts(bad_dir, None)).await.unwrap();
+    assert_eq!(rec.verdict, "rolled-back");
+    assert_eq!(rec.canary.as_deref(), Some("d1"));
+    let why = rec.reason.unwrap();
+    assert!(why.contains("min_landing_charge") && why.contains("0.1") && why.contains("0.18"), "the report names the check, the number and the bound: {why}");
+
+    let d1 = fleet.state(fleet.device("d1").unwrap()).await.unwrap();
+    assert_eq!(d1.release.as_deref(), Some(good.as_str()), "the canary is back on the old release");
+    for name in ["d2", "d3"] {
+        let s = fleet.state(fleet.device(name).unwrap()).await.unwrap();
+        assert_eq!(s.release.as_deref(), Some(good.as_str()));
+        assert!(!s.releases.contains(&bad), "{name} never received the bad release");
+    }
+    assert!(tmp.path().join("rollouts/1.json").exists(), "the rollout is on record");
+
+    // The record says what every step was, for a program as well as for a person.
+    let on_disk: rii::Record = serde_json::from_str(&std::fs::read_to_string(tmp.path().join("rollouts/1.json")).unwrap()).unwrap();
+    assert_eq!(on_disk.verdict, "rolled-back", "the final record replaces the live one");
+    assert!(on_disk.project.ends_with("bad"), "{}", on_disk.project);
+    let kinds: Vec<(&str, &str)> = on_disk.steps.iter().filter(|s| !s.kind.is_empty()).map(|s| (s.device.as_str(), s.kind.as_str())).collect();
+    for want in [("", "rollout.start"), ("", "wave.start"), ("d1", "device.updated"), ("d1", "health.red"), ("d1", "rollback.done"), ("d1", "rollback.verified"), ("", "rollout.stopped")] {
+        assert!(kinds.contains(&want), "{want:?} in {kinds:?}");
+    }
+
+    // The canary's agent tells the same story in its own events (docs/telemetry.md).
+    let d1 = fleet.device("d1").unwrap();
+    // The agent's health watcher polls every 500 ms, so `health.report` can trail what the CLI saw: wait for it, do not race it.
+    let (events, kinds) = {
+        let mut got = (Vec::new(), Vec::new());
+        for _ in 0..50 {
+            let body = reqwest::Client::new().get(format!("{}/events?follow=false&tail=256", d1.url)).bearer_auth(TOKEN).send().await.unwrap().text().await.unwrap();
+            let events: Vec<rii_proto::FleetEvent> = body.lines().filter_map(|l| l.strip_prefix("data:")).map(|l| serde_json::from_str(l.trim()).unwrap()).collect();
+            let kinds: Vec<String> = events.iter().map(|e| e.kind.clone()).collect();
+            let done = ["release.started", "rollback.release", "health.report"].iter().all(|w| kinds.iter().any(|k| k == w));
+            got = (events, kinds);
+            if done { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+        got
+    };
+    for want in ["release.started", "rollback.release", "health.report"] {
+        assert!(kinds.iter().any(|k| k == want), "{want} in {kinds:?}");
+    }
+    assert!(events.iter().all(|e| e.device == "d1" && e.proto == 1));
+    let back = events.iter().find(|e| e.kind == "rollback.release").unwrap();
+    assert_eq!((back.data["from"].as_str(), back.data["to"].as_str()), (Some(bad.as_str()), Some(good.as_str())));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_green_rollout_reaches_every_drone_and_the_hub_only_caches() {
+    let tmp = TempDir::new().unwrap();
+    let (fleet, _, _) = fleet(&tmp, 3).await;
+    let next_dir = project(tmp.path(), "next", "0.30");
+    let next = pack(&next_dir).unwrap().1;
+
+    let rec = rollout(&fleet, &opts(next_dir, None)).await.unwrap();
+    assert_eq!(rec.verdict, "green", "{:?}", rec.reason);
+    assert_eq!(rec.waves, vec![1, 2]);
+    for d in fleet.drones() {
+        assert_eq!(fleet.state(d).await.unwrap().release.as_deref(), Some(next.as_str()));
+    }
+    let hub = fleet.state(fleet.device("hub").unwrap()).await.unwrap();
+    assert!(hub.releases.contains(&next) && hub.release.is_none() && !hub.running, "the hub stores the release and runs nothing");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bad_model_is_rolled_back_on_the_canary_only() {
+    let tmp = TempDir::new().unwrap();
+    let (fleet, good_dir, code) = fleet(&tmp, 3).await;
+    let ok = tmp.path().join("boat-ok.onnx");
+    let bad = tmp.path().join("boat-bad.onnx");
+    std::fs::write(&ok, "0").unwrap();
+    std::fs::write(&bad, "7").unwrap();
+
+    let rec = rollout(&fleet, &opts(good_dir.clone(), Some(ok))).await.unwrap();
+    assert_eq!(rec.verdict, "green", "{:?}", rec.reason);
+    let first = rec.artifact;
+
+    let rec = rollout(&fleet, &opts(good_dir, Some(bad))).await.unwrap();
+    assert_eq!(rec.verdict, "rolled-back");
+    assert!(rec.reason.unwrap().contains("false_alarms"));
+    for d in fleet.drones() {
+        let s = fleet.state(d).await.unwrap();
+        assert_eq!(s.model.as_deref(), Some(first.as_str()), "{} flies the good model", d.name);
+        assert_eq!(s.release.as_deref(), Some(code.as_str()), "{} kept its code release", d.name);
+    }
+}
+
+/// The light the last rollout put into a drone's scenario (what brain-stub reads).
+fn light_of(tmp: &TempDir, drone: &str) -> String {
+    let t = std::fs::read_to_string(tmp.path().join(drone).join("work/scenario.json")).unwrap();
+    serde_json::from_str::<rii_proto::Scenario>(&t).unwrap().light
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_model_rollout_flies_boats_a_code_rollout_keeps_the_preflight_world() {
+    let tmp = TempDir::new().unwrap();
+    let (fleet, good_dir, _) = fleet(&tmp, 2).await;
+    let model = tmp.path().join("boat.toml");
+    std::fs::write(&model, "0").unwrap();
+
+    let rec = rollout(&fleet, &RolloutOpts { light: Some("evening".into()), ..opts(good_dir, Some(model)) }).await.unwrap();
+    assert_eq!(rec.verdict, "green", "{:?}", rec.reason);
+    assert_eq!(light_of(&tmp, "d1"), "evening", "the model is judged in the light asked for");
+
+    let next_dir = project(tmp.path(), "next", "0.30");
+    let rec = rollout(&fleet, &RolloutOpts { light: Some("evening".into()), ..opts(next_dir, None) }).await.unwrap();
+    assert_eq!(rec.verdict, "green", "{:?}", rec.reason);
+    for d in ["d1", "d2"] {
+        assert_eq!(light_of(&tmp, d), "", "{d}: a code rollout sends no light, so no boats fly");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flying_drone_is_not_updated_until_it_docks() {
+    let tmp = TempDir::new().unwrap();
+    let (fleet, _, good) = fleet(&tmp, 1).await;
+    let d1 = fleet.device("d1").unwrap().clone();
+    fleet.post(&d1, "/dock?docked=false").await.unwrap();
+    let next_dir = project(tmp.path(), "next", "0.30");
+    let next = pack(&next_dir).unwrap().1;
+
+    let o = opts(next_dir, None);
+    let task = async { rollout(&fleet, &o).await.unwrap() };
+    let watch = async {
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let s = fleet.state(&d1).await.unwrap();
+        assert_eq!(s.release.as_deref(), Some(good.as_str()), "still on the old release while in the air");
+        // Meanwhile the record is on the disk already, live: a watcher sees the rollout as it goes.
+        let live: rii::Record = serde_json::from_str(&std::fs::read_to_string(tmp.path().join("rollouts/1.json")).unwrap()).unwrap();
+        assert_eq!(live.verdict, "running");
+        assert!(live.steps.iter().any(|s| s.kind == "wave.start"), "{:?}", live.steps);
+        fleet.post(&d1, "/dock?docked=true").await.unwrap();
+    };
+    let (rec, _) = tokio::join!(task, watch);
+    assert_eq!(rec.verdict, "green", "{:?}", rec.reason);
+    assert_eq!(fleet.state(&d1).await.unwrap().release.as_deref(), Some(next.as_str()));
+}

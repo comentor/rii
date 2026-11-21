@@ -1,0 +1,152 @@
+//! The rollouts as rii writes them: `rollouts/<n>.json`, rewritten after every step while the
+//! rollout goes (verdict `running`). Every new step becomes a line of the logs (`rollout.*`), every
+//! change of a record goes to the rollout panel. It does not matter who started the rollout: the
+//! page's terminal, a shell or the demo script.
+
+use crate::bus::{entry, Bus};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+/// The level of a rollout step, by its kind.
+pub fn step_level(kind: &str) -> &'static str {
+    match kind {
+        "health.red" | "device.refused" | "rollback.failed" | "rollout.failed" | "preflight.red" | "rollback.unverified" | "rollout.held" => "error",
+        "rollback.done" | "rollout.stopped" | "rollout.not_started" | "hub.failed" | "health.note" | "device.held" => "warn",
+        "" => "debug",
+        _ => "info",
+    }
+}
+
+/// What the rollout panel and the logs say for the verdict.
+pub fn verdict_word(v: &str) -> String {
+    v.to_uppercase()
+}
+
+#[derive(Default)]
+pub struct Watch {
+    /// n → (modified, steps already logged, verdict)
+    known: BTreeMap<u32, (SystemTime, usize, String)>,
+    primed: bool,
+}
+
+impl Watch {
+    /// One look at the folder: what changed goes to the bus. The first look only fills the history
+    /// (old steps are not replayed into the logs).
+    pub fn scan(&mut self, dir: &Path, bus: &Bus) {
+        let mut files: Vec<(u32, PathBuf, SystemTime)> = std::fs::read_dir(dir)
+            .map(|d| {
+                d.filter_map(|e| e.ok())
+                    .filter_map(|e| {
+                        let p = e.path();
+                        let n: u32 = p.file_stem()?.to_str()?.parse().ok()?;
+                        (p.extension()? == "json").then_some(())?;
+                        Some((n, p.clone(), e.metadata().ok()?.modified().ok()?))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        files.sort_by_key(|f| f.0);
+        // A wiped folder (a fresh local fleet) starts the history again.
+        if self.known.keys().any(|n| !files.iter().any(|f| f.0 == *n)) {
+            self.known.clear();
+            bus.rollouts_reset();
+        }
+        for (n, path, mtime) in files {
+            if self.known.get(&n).is_some_and(|k| k.0 == mtime) {
+                continue;
+            }
+            let Some(rec) = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { continue };
+            let steps = rec["steps"].as_array().cloned().unwrap_or_default();
+            let verdict = rec["verdict"].as_str().unwrap_or("").to_string();
+            let (logged, was) = self.known.get(&n).map(|k| (k.1, k.2.clone())).unwrap_or((if self.primed { 0 } else { steps.len() }, if self.primed { String::new() } else { verdict.clone() }));
+            for s in steps.iter().skip(logged) {
+                let kind = s["kind"].as_str().unwrap_or("");
+                let dev = s["device"].as_str().filter(|d| !d.is_empty()).unwrap_or("fleet");
+                let mut e = entry(s["at"].as_f64().unwrap_or(0.0), dev, step_level(kind), &format!("rollout.{}", if kind.is_empty() { "detail" } else { kind }), s["what"].as_str().unwrap_or("").to_string(), "rollout");
+                e["rollout"] = n.into();
+                bus.log(e);
+            }
+            if verdict != was && verdict != "running" && !verdict.is_empty() {
+                let reason = rec["reason"].as_str().map(|r| format!(" — {r}")).unwrap_or_default();
+                let level = match verdict.as_str() {
+                    "green" => "info",
+                    "partial" => "warn",
+                    _ => "error",
+                };
+                let mut e = entry(rec["finished"].as_f64().unwrap_or(0.0), "fleet", level, "rollout.verdict", format!("rollout {n} → {}{reason}", verdict_word(&verdict)), "rollout");
+                e["rollout"] = n.into();
+                bus.log(e);
+            }
+            self.known.insert(n, (mtime, steps.len(), verdict));
+            bus.rollout(n, rec);
+        }
+        self.primed = true;
+    }
+}
+
+pub fn spawn(bus: Arc<Bus>, dir: PathBuf) {
+    tokio::spawn(async move {
+        let mut w = Watch::default();
+        loop {
+            w.scan(&dir, &bus);
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn write(dir: &Path, n: u32, verdict: &str, steps: &[(&str, &str, &str)]) {
+        let steps: Vec<Value> = steps.iter().enumerate().map(|(i, (d, k, w))| json!({"at": i as f64, "device": d, "kind": k, "what": w})).collect();
+        let rec = json!({"n": n, "kind": "code", "verdict": verdict, "steps": steps, "reason": if verdict == "rolled-back" { json!("d1 (wave 1): return_cost_error = 0.05, must be ≤ 0.025") } else { Value::Null }, "finished": 9.0});
+        std::fs::write(dir.join(format!("{n}.json")), rec.to_string()).unwrap();
+        // The watcher tells a rewrite by its time: make every write a new one.
+        std::thread::sleep(Duration::from_millis(15));
+    }
+
+    fn kinds(bus: &Bus) -> Vec<String> {
+        bus.read(|s| s.logs.iter().map(|e| format!("{}:{}", e["device"].as_str().unwrap(), e["kind"].as_str().unwrap())).collect())
+    }
+
+    #[test]
+    fn the_gate_steps_have_their_own_levels() {
+        assert_eq!(step_level("device.held"), "warn");
+        assert_eq!(step_level("rollout.held"), "error");
+        assert_eq!(step_level("rollout.requires"), "info");
+    }
+
+    #[test]
+    fn new_steps_of_a_live_rollout_become_log_lines_once_and_the_verdict_closes_it() {
+        let dir = std::env::temp_dir().join(format!("rii-ui-rollouts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bus = Bus::new(json!({}));
+        let mut w = Watch::default();
+        write(&dir, 1, "green", &[("", "rollout.start", "rollout 1"), ("", "rollout.green", "green")]);
+        w.scan(&dir, &bus);
+        assert!(kinds(&bus).is_empty(), "the history before the page started is not replayed into the logs");
+        assert_eq!(bus.read(|s| s.rollouts.len()), 1);
+
+        write(&dir, 2, "running", &[("", "rollout.start", "rollout 2"), ("", "wave.start", "wave 1 of 2: d1")]);
+        w.scan(&dir, &bus);
+        write(&dir, 2, "rolled-back", &[("", "rollout.start", "rollout 2"), ("", "wave.start", "wave 1 of 2: d1"), ("d1", "health.red", "health RED"), ("d1", "rollback.done", "rolled back")]);
+        w.scan(&dir, &bus);
+        w.scan(&dir, &bus);
+        assert_eq!(kinds(&bus), ["fleet:rollout.rollout.start", "fleet:rollout.wave.start", "d1:rollout.health.red", "d1:rollout.rollback.done", "fleet:rollout.verdict"]);
+        let last = bus.read(|s| s.logs.back().cloned().unwrap());
+        assert_eq!(last["text"], "rollout 2 → ROLLED-BACK — d1 (wave 1): return_cost_error = 0.05, must be ≤ 0.025");
+        assert_eq!(last["level"], "error");
+
+        // A fresh fleet wipes the folder: the history starts again.
+        std::fs::remove_dir_all(&dir).unwrap();
+        w.scan(&dir, &bus);
+        assert_eq!(bus.read(|s| s.rollouts.len()), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

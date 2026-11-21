@@ -1,0 +1,32 @@
+# Perception release with the REAL boat detector : the CenterNet-style network trained in the
+# simulator on the bc harbour (detector/, docs/detector.md) instead of the stand-in model of
+# payloads/perception. The same environment as perception-ort132 (python 3.13, numpy,
+# onnxruntime 1.32; pixi.lock copied from it unchanged). The app files are links:
+#     app/infer.py                  the runtime (frame in -> boxes out, --health); detector/infer.py links here
+#     app/boat-good.onnx            -> payloads/models/boat-good.onnx
+#     app/boat-good.golden.npz      -> payloads/models/boat-good.golden.npz (4 frames + expected outputs)
+# The health check runs on the CPU execution provider (DETECTOR_PROVIDERS=cuda,cpu or trt,cuda,cpu on a
+# device with a GPU build of onnxruntime) and reports golden_match, golden_max_err and model_latency_ms.
+[workspace]
+name = "perception"
+channels = ["conda-forge"]
+platforms = ["osx-arm64", "linux-64"]
+
+[dependencies]
+python = "3.13.*"
+numpy = "*"
+onnxruntime = "1.32.*"
+
+[tool.rii]
+entrypoint = ["python", "-u", "app/infer.py", "--health", "app/boat-good.golden.npz"]
+stop-timeout-seconds = 5
+waves = [1, 3]
+sortie-timeout-seconds = 60
+dock-timeout-seconds = 30
+policy = "../fleet-policy.toml"
+require = ["golden_match", "model_latency_ms"]
+
+[tool.rii.files]
+include = ["app/infer.py", "app/boat-good.onnx", "app/boat-good.golden.npz"]
+# The app files are symlinks on purpose (one copy of the runtime and of the weights in the repo).
+shared = ["../models"]

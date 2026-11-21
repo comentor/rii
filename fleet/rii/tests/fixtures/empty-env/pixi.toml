@@ -1,0 +1,22 @@
+# A release with a pixi environment that holds no packages: the agent's whole environment path
+# (pixi install --locked into the release's own folder, the recorded activation, the rollback that
+# calls no pixi) runs in the tests in a blink and with no network. The payload is a shell script
+# (tests/env.rs writes run.sh and charge.txt beside this file).
+[workspace]
+name = "empty-env"
+channels = ["conda-forge"]
+platforms = ["osx-arm64", "linux-64"]
+
+# The release manifest: what the device runs, and how the operator rolls it out.
+[tool.rii]
+entrypoint = ["sh", "run.sh"]
+stop-timeout-seconds = 2
+waves = [1, 2]
+sortie-timeout-seconds = 20
+dock-timeout-seconds = 10
+
+[tool.rii.files]
+include = ["run.sh", "charge.txt"]
+
+[tool.rii.health]
+min_landing_charge = { min = 0.18 }

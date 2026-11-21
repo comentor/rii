@@ -1,0 +1,4 @@
+# What brain-stub flies in the twin for this release.
+logic = "v3"
+sortie_seconds = 2.0
+charge_seconds = 2.0

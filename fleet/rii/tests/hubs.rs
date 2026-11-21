@@ -1,0 +1,498 @@
+//! Rollouts go through the hubs: the CLI uploads an artifact once to each hub and writes a desired state
+//! per drone; the drone asks its hubs, fetches the bytes from its home hub (hash-checked, the other hub as
+//! a fallback), switches on the pad, judges its own health and reports back. Real agents on localhost;
+//! every drone sits behind a recording proxy, so a test can say what the CLI actually sent it (nothing).
+
+use axum::body::Bytes;
+use axum::extract::{Request, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::Router;
+use rii::{rollout, Device, Fleet, RolloutOpts};
+use rii_agent::{find_pixi, serve, AgentCfg, HubRef};
+use rii_proto::{hash_id, pack, Kind};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use tempfile::TempDir;
+use tokio::task::JoinHandle;
+
+const TOKEN: &str = "test-token-123";
+
+const PAYLOAD: &str = r#"#!/bin/sh
+while true; do
+  C=$(cat charge.txt); if [ -f "charge-$RII_NAME.txt" ]; then C=$(cat "charge-$RII_NAME.txt"); fi
+  printf '{"release":"%s","model":null,"sortie":1,"at":0,"numbers":{"min_landing_charge":%s,"model_latency_ms":1}}' "$RII_RELEASE" "$C" > "$RII_WORK/health.json.tmp"
+  mv "$RII_WORK/health.json.tmp" "$RII_WORK/health.json"
+  sleep 0.2
+done
+"#;
+
+fn project(dir: &Path, name: &str, charge: &str) -> PathBuf {
+    project_with(dir, name, charge, &[], false)
+}
+
+/// A release whose payload lands with `charge` (a drone named in `picky` lands with its own charge
+/// instead). `timed`: the project also requires `model_latency_ms`, like perception (checked one device at a time).
+fn project_with(dir: &Path, name: &str, charge: &str, picky: &[(&str, &str)], timed: bool) -> PathBuf {
+    let p = dir.join(name);
+    std::fs::create_dir_all(&p).unwrap();
+    let mut files = vec!["run.sh".to_string(), "charge.txt".to_string()];
+    for (drone, c) in picky {
+        std::fs::write(p.join(format!("charge-{drone}.txt")), c).unwrap();
+        files.push(format!("charge-{drone}.txt"));
+    }
+    let (req, bound) = if timed { (r#", "model_latency_ms""#, "model_latency_ms = { max = 50 }\n") } else { ("", "") };
+    std::fs::write(
+        p.join("pixi.toml"),
+        format!(
+            r#"[tool.rii]
+entrypoint = ["sh", "run.sh"]
+stop-timeout-seconds = 2
+waves = [1, 1]
+sortie-timeout-seconds = 10
+dock-timeout-seconds = 5
+require = ["min_landing_charge"{req}]
+[tool.rii.files]
+include = {files:?}
+[tool.rii.health]
+min_landing_charge = {{ min = 0.18 }}
+{bound}"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(p.join("run.sh"), PAYLOAD).unwrap();
+    std::fs::write(p.join("charge.txt"), charge).unwrap();
+    p
+}
+
+fn opts(payload: PathBuf, direct: bool) -> RolloutOpts {
+    RolloutOpts { payload, waves: None, model: None, wind: None, gust: None, light: None, skip_preflight: true, twin: None, site: "unused".into(), quiet: true, direct }
+}
+
+type Log = Arc<Mutex<Vec<(String, usize)>>>;
+
+/// Forwards everything to `target` and notes `METHOD path?query` and the size of each request's body.
+async fn proxy(target: String, log: Log) -> String {
+    #[derive(Clone)]
+    struct P {
+        target: String,
+        log: Log,
+        http: reqwest::Client,
+    }
+    async fn go(State(p): State<P>, req: Request) -> Response {
+        let (parts, body) = req.into_parts();
+        let body: Bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+        let pq = parts.uri.path_and_query().map(|x| x.to_string()).unwrap_or_default();
+        p.log.lock().unwrap().push((format!("{} {pq}", parts.method), body.len()));
+        let mut r = p.http.request(parts.method, format!("{}{pq}", p.target)).body(body.to_vec());
+        for name in ["authorization", "content-type"] {
+            if let Some(v) = parts.headers.get(name) {
+                r = r.header(name, v);
+            }
+        }
+        match r.send().await {
+            Ok(resp) => (StatusCode::from_u16(resp.status().as_u16()).unwrap(), resp.bytes().await.unwrap_or_default()).into_response(),
+            Err(e) => (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
+        }
+    }
+    let app = Router::new().fallback(go).with_state(P { target, log, http: reqwest::Client::new() });
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    url
+}
+
+struct Hub {
+    dev: Device,
+    root: PathBuf,
+    task: JoinHandle<()>,
+}
+
+async fn hub(dir: &Path, name: &str) -> Hub {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    let root = dir.join(name);
+    let cfg = AgentCfg { name: name.into(), kind: Kind::Hub, root: root.clone(), token: TOKEN.into(), index: 0, keep: 3, pixi: find_pixi(None), hubs: vec![], reconcile_ms: 0 };
+    let task = tokio::spawn(async move { serve(l, cfg).await.unwrap() });
+    Hub { dev: Device { name: name.into(), url, kind: Kind::Hub, index: 0 }, root, task }
+}
+
+struct Drone {
+    dev: Device, // the CLI's view: the proxy
+    root: PathBuf,
+    log: Log,
+}
+
+async fn drone(dir: &Path, name: &str, index: u32, hubs: &[&Hub]) -> Drone {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let real = format!("http://{}", l.local_addr().unwrap());
+    let root = dir.join(name);
+    let hubs = hubs.iter().map(|h| HubRef { name: h.dev.name.clone(), url: h.dev.url.clone() }).collect();
+    let cfg = AgentCfg { name: name.into(), kind: Kind::Drone, root: root.clone(), token: TOKEN.into(), index, keep: 3, pixi: find_pixi(None), hubs, reconcile_ms: 100 };
+    tokio::spawn(async move { serve(l, cfg).await.unwrap() });
+    let log: Log = Arc::default();
+    let url = proxy(real, log.clone()).await;
+    Drone { dev: Device { name: name.into(), url, kind: Kind::Drone, index }, root, log }
+}
+
+/// Two hubs and `n` drones (odd drones have hub-a as their home hub, even ones hub-b), all flying `good`
+/// already, and all reporting to the hubs every 100 ms.
+struct World {
+    tmp: TempDir,
+    fleet: Fleet,
+    hubs: [Hub; 2],
+    drones: Vec<Drone>,
+    good: String,
+}
+
+async fn world() -> World {
+    world_n(2).await
+}
+
+async fn world_n(n: u32) -> World {
+    let tmp = TempDir::new().unwrap();
+    let (a, b) = (hub(tmp.path(), "hub-a").await, hub(tmp.path(), "hub-b").await);
+    let mut drones = vec![];
+    for i in 1..=n {
+        let order = if i % 2 == 1 { [&a, &b] } else { [&b, &a] };
+        drones.push(drone(tmp.path(), &format!("d{i}"), i, &order).await);
+    }
+    let mut devices = vec![a.dev.clone(), b.dev.clone()];
+    devices.extend(drones.iter().map(|d| d.dev.clone()));
+    let fleet = Fleet::new(tmp.path().to_path_buf(), devices, TOKEN.into());
+    let (bytes, good) = pack(&project(tmp.path(), "good", "0.25")).unwrap();
+    for d in &drones {
+        fleet.send_release(&d.dev, &bytes, &good, true).await.unwrap();
+        d.log.lock().unwrap().clear();
+    }
+    let w = World { tmp, fleet, hubs: [a, b], drones, good };
+    // Wait until the hubs know every drone runs `good` (the agents report on their own).
+    for d in &w.drones {
+        let want = Some(w.good.clone());
+        until(&format!("a report of {} on the good release", d.dev.name), || async { w.fleet.report_of(&d.dev.name).await.is_some_and(|r| r.release == want) }).await;
+    }
+    w
+}
+
+async fn until<F: FnMut() -> Fut, Fut: std::future::Future<Output = bool>>(what: &str, mut f: F) {
+    for _ in 0..150 {
+        if f().await {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("timed out waiting for: {what}");
+}
+
+/// What a drone's disk says it runs: the last release of its history (no agent asked).
+fn on_disk(d: &Drone) -> Option<String> {
+    serde_json::from_str::<Vec<String>>(&std::fs::read_to_string(d.root.join("history.json")).ok()?).ok()?.last().cloned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pull_rollout_reaches_the_drones_through_the_hubs_and_the_cli_opens_no_connection_to_a_drone() {
+    let w = world().await;
+    let next = project(w.tmp.path(), "next", "0.30");
+    let (bytes, id) = pack(&next).unwrap();
+    let rec = rollout(&w.fleet, &opts(next, false)).await.unwrap();
+    assert_eq!(rec.verdict, "green", "{:?}", rec.reason);
+    // The recording proxies sit in front of the drones' agents: not one request came from the CLI.
+    for d in &w.drones {
+        let seen = d.log.lock().unwrap().clone();
+        assert!(seen.is_empty(), "the CLI talked to {}: {seen:?}", d.dev.name);
+        assert!(!d.root.join("cache").exists(), "only hubs keep a cache");
+        assert_eq!(on_disk(d).as_deref(), Some(id.as_str()), "{} runs the new release", d.dev.name);
+    }
+    // Each drone fetched from its own home hub, and the record says so.
+    let fetch = |dev: &str| rec.steps.iter().find(|s| s.kind == "release.fetch" && s.device == dev).map(|s| s.what.clone()).unwrap_or_default();
+    assert!(fetch("d1").contains("from hub-a") && fetch("d1").contains(&format!("{} bytes", bytes.len())), "{}", fetch("d1"));
+    assert!(fetch("d2").contains("from hub-b"), "{}", fetch("d2"));
+    // The record ends with what the hubs say per drone: desired against actual, the generation, where it fetched from.
+    assert_eq!(rec.devices.len(), 2);
+    for row in &rec.devices {
+        assert_eq!((row.desired_release.as_deref(), row.actual_release.as_deref(), row.state.as_str()), (Some(id.as_str()), Some(id.as_str()), "converged"), "{row:?}");
+        assert!(row.generation >= 2 && row.last_seen > 0.0 && row.fetched_from.is_some(), "{row:?}");
+    }
+    // Both hubs hold the desired state of both drones (the CLI wrote to every hub), and the new release.
+    for h in &w.hubs {
+        let c = w.fleet.state(&h.dev).await.unwrap().cache.expect("a hub reports its cache");
+        assert_eq!((c.releases, c.models, c.bytes), (1, 0, bytes.len() as u64), "{}", h.dev.name);
+        for d in &w.drones {
+            let hub_only = Fleet::new(w.tmp.path().to_path_buf(), vec![h.dev.clone()], TOKEN.into());
+            let held = hub_only.desired_of(&d.dev.name).await.0.unwrap_or_else(|| panic!("{} has no desired state for {}", h.dev.name, d.dev.name));
+            assert_eq!((held.release.as_deref(), held.rollout), (Some(id.as_str()), 1));
+        }
+    }
+    // Reads through the hubs only: `status_pull` never asks a drone either.
+    let rows = w.fleet.status_pull().await;
+    assert!(rows.iter().filter(|r| r.device.kind == Kind::Drone).all(|r| r.presence == "Online" && r.report.as_ref().is_some_and(|x| x.release.as_deref() == Some(id.as_str()))));
+    for d in &w.drones {
+        assert!(d.log.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bytes_that_do_not_hash_to_the_release_id_are_refused_and_the_other_hub_serves() {
+    let w = world().await;
+    let (bytes, id) = pack(&project(w.tmp.path(), "next", "0.30")).unwrap();
+    for h in &w.hubs {
+        w.fleet.send_release(&h.dev, &bytes, &id, false).await.unwrap();
+    }
+    // The home hub of d1 now serves something else under that id.
+    std::fs::write(w.hubs[0].root.join("cache/releases").join(&id), b"not the archive").unwrap();
+    let s = w.fleet.install(&w.drones[0].dev, false, &id).await.unwrap();
+    let f = s.last_fetch.expect("it fetched");
+    assert_eq!(f.hub, "hub-b");
+    assert!(f.skipped.iter().any(|x| x.starts_with("hub-a") && x.contains("REFUSED")), "{:?}", f.skipped);
+    assert_eq!(s.release.as_deref(), Some(id.as_str()));
+    // Both hubs bad: nothing is installed, the drone keeps flying what it flew.
+    std::fs::write(w.hubs[1].root.join("cache/releases").join(&id), b"nor this").unwrap();
+    let before = w.fleet.state(&w.drones[1].dev).await.unwrap().release;
+    let e = format!("{:#}", w.fleet.install(&w.drones[1].dev, false, &id).await.unwrap_err());
+    assert!(e.contains("REFUSED") && e.contains("hub-b") && e.contains("hub-a"), "{e}");
+    assert_eq!(w.fleet.state(&w.drones[1].dev).await.unwrap().release, before);
+    assert_eq!(before.as_deref(), Some(w.good.as_str()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn when_the_home_hub_is_down_the_other_hub_serves() {
+    let w = world().await;
+    let (bytes, id) = pack(&project(w.tmp.path(), "next", "0.30")).unwrap();
+    for h in &w.hubs {
+        w.fleet.send_release(&h.dev, &bytes, &id, false).await.unwrap();
+    }
+    w.hubs[0].task.abort();
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let s = w.fleet.install(&w.drones[0].dev, false, &id).await.unwrap();
+    let f = s.last_fetch.unwrap();
+    assert_eq!(f.hub, "hub-b");
+    assert!(f.skipped.iter().any(|x| x.starts_with("hub-a") && x.contains("not reachable")), "{:?}", f.skipped);
+    assert_eq!(s.release.as_deref(), Some(id.as_str()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drone_in_flight_does_not_fetch() {
+    let w = world().await;
+    let (bytes, id) = pack(&project(w.tmp.path(), "next", "0.30")).unwrap();
+    w.fleet.send_release(&w.hubs[0].dev, &bytes, &id, false).await.unwrap();
+    std::fs::write(w.drones[0].root.join("work/docked"), "0").unwrap(); // the payload says: in the air
+    let e = format!("{:#}", w.fleet.install(&w.drones[0].dev, false, &id).await.unwrap_err());
+    assert!(e.contains("not docked"), "{e}");
+    assert!(!w.drones[0].root.join("releases").join(&id).exists(), "nothing was downloaded or unpacked");
+    assert!(w.drones[0].log.lock().unwrap().iter().all(|(r, _)| r.starts_with("POST /install") || r.starts_with("GET /state")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_goes_through_the_hubs_too_and_a_hub_does_not_make_it_current() {
+    let w = world().await;
+    let bytes = b"0.5".to_vec();
+    let id = format!("{}-m.toml", hash_id(&bytes));
+    for h in &w.hubs {
+        let s = w.fleet.cache_model(&h.dev, &bytes, "m.toml").await.unwrap();
+        assert_eq!(s.model, None, "a hub only keeps the file");
+        assert_eq!(s.cache.unwrap().models, 1);
+    }
+    let s = w.fleet.install(&w.drones[1].dev, true, &id).await.unwrap();
+    assert_eq!((s.model.as_deref(), s.last_fetch.map(|f| f.hub)), (Some(id.as_str()), Some("hub-b".into())));
+    assert_eq!(std::fs::read(w.drones[1].root.join("models").join(&id)).unwrap(), bytes);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fleet_without_hubs_needs_direct_and_says_so() {
+    let tmp = TempDir::new().unwrap();
+    let d = drone(tmp.path(), "d1", 1, &[]).await;
+    let fleet = Fleet::new(tmp.path().to_path_buf(), vec![d.dev.clone()], TOKEN.into());
+    let p = project(tmp.path(), "p", "0.25");
+    let rec = rollout(&fleet, &opts(p.clone(), false)).await.unwrap();
+    assert_eq!(rec.verdict, "failed");
+    assert!(rec.reason.as_deref().unwrap_or("").contains("--direct"), "{:?}", rec.reason);
+    assert!(d.log.lock().unwrap().iter().all(|(r, _)| !r.starts_with("POST")), "nothing was changed");
+    let rec = rollout(&fleet, &opts(p, true)).await.unwrap();
+    assert_eq!(rec.verdict, "green", "{:?}", rec.reason);
+    // And a drone with no hub configured refuses an install command with a clear reason.
+    let e = format!("{:#}", fleet.install(&d.dev, false, "0123456789abcdef").await.unwrap_err());
+    assert!(e.contains("--hub"), "{e}");
+}
+
+// ───────────────────────── pull: the drone decides, the hubs remember ─────────────────────────
+
+/// `release`'s archive on both hubs, as the CLI would put it there.
+async fn stock(w: &World, dir: PathBuf) -> (String, Vec<u8>) {
+    let (bytes, id) = pack(&dir).unwrap();
+    for h in &w.hubs {
+        w.fleet.send_release(&h.dev, &bytes, &id, false).await.unwrap();
+    }
+    (id, bytes)
+}
+
+/// A fleet handle that knows only the hubs: all the CLI would still be able to do once the drones are away.
+fn hubs_only(w: &World) -> Fleet {
+    Fleet::new(w.tmp.path().to_path_buf(), w.hubs.iter().map(|h| h.dev.clone()).collect(), TOKEN.into())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drone_that_was_away_converges_when_it_docks_and_the_cli_is_gone() {
+    let w = world().await;
+    let next = project(w.tmp.path(), "next", "0.30");
+    let id = pack(&next).unwrap().1;
+    // d2 is in the air (its payload says so) while the rollout runs.
+    std::fs::write(w.drones[1].root.join("work/docked"), "0").unwrap();
+    let rec = rollout(&w.fleet, &opts(next, false)).await.unwrap();
+    assert_eq!(rec.verdict, "partial", "{:?}", rec.reason);
+    assert!(rec.reason.as_deref().unwrap_or("").contains("d2"), "{:?}", rec.reason);
+    assert!(rec.steps.iter().any(|s| s.kind == "device.deferred" && s.device == "d2"), "{:?}", rec.steps);
+    assert_eq!(on_disk(&w.drones[0]).as_deref(), Some(id.as_str()), "the canary was gated and went");
+    assert_eq!(on_disk(&w.drones[1]).as_deref(), Some(w.good.as_str()), "the drone in the air was not touched");
+    let held = w.fleet.desired_of("d2").await.0.unwrap();
+    assert_eq!(held.release.as_deref(), Some(id.as_str()), "but the hubs hold what it is to run");
+
+    // The CLI is gone: from here only the drone and the hubs act.
+    let reader = hubs_only(&w);
+    std::fs::write(w.drones[1].root.join("work/docked"), "1").unwrap(); // it docks
+    until("d2 to reconcile on its own", || async { reader.report_of("d2").await.is_some_and(|r| r.state == "converged" && r.release.as_deref() == Some(id.as_str()) && r.health.is_some()) }).await;
+    assert_eq!(on_disk(&w.drones[1]).as_deref(), Some(id.as_str()));
+    let r = reader.report_of("d2").await.unwrap();
+    assert_eq!((r.generation, r.fetched.map(|f| f.hub)), (held.generation, Some("hub-b".into())), "it fetched from its home hub");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drone_that_shows_up_after_a_rollback_gets_the_rolled_back_state() {
+    let w = world_n(3).await;
+    // d3 lands with too little charge on the new release; d2 is away while the second wave runs.
+    let bad = project_with(w.tmp.path(), "next", "0.30", &[("d3", "0.05")], false);
+    let bad_id = pack(&bad).unwrap().1;
+    std::fs::write(w.drones[1].root.join("work/docked"), "0").unwrap();
+    let rec = rollout(&w.fleet, &RolloutOpts { waves: Some(vec![1, 2]), ..opts(bad, false) }).await.unwrap();
+    assert_eq!(rec.verdict, "rolled-back", "{:?}", rec.reason);
+    assert!(rec.reason.as_deref().unwrap_or("").contains("d3") && rec.reason.as_deref().unwrap_or("").contains("min_landing_charge"), "{:?}", rec.reason);
+    assert!(rec.steps.iter().any(|s| s.kind == "rollback.self" && s.device == "d3"), "the drone judged itself first: {:?}", rec.steps);
+    assert!(rec.steps.iter().any(|s| s.kind == "rollback.pending" && s.device == "d2"), "{:?}", rec.steps);
+    // The hubs now hold the rolled-back state for every touched drone, at a higher generation.
+    for d in ["d1", "d2", "d3"] {
+        let h = w.fleet.desired_of(d).await.0.unwrap();
+        assert_eq!(h.release.as_deref(), Some(w.good.as_str()), "{d}");
+        assert!(h.note.starts_with("rollback of rollout 1"), "{d}: {}", h.note);
+    }
+    assert_eq!(on_disk(&w.drones[0]).as_deref(), Some(w.good.as_str()));
+    assert_eq!(on_disk(&w.drones[2]).as_deref(), Some(w.good.as_str()));
+    // d2 lands now: it gets the rolled-back state, and never fetches the bad release at all.
+    std::fs::write(w.drones[1].root.join("work/docked"), "1").unwrap();
+    let reader = hubs_only(&w);
+    let rb = w.fleet.desired_of("d2").await.0.unwrap().generation;
+    until("d2 to take the rolled-back state", || async { reader.report_of("d2").await.is_some_and(|r| r.generation >= rb && r.state == "converged") }).await;
+    assert_eq!(on_disk(&w.drones[1]).as_deref(), Some(w.good.as_str()));
+    assert!(!w.drones[1].root.join("releases").join(&bad_id).exists(), "d2 never fetched the release that was rolled back");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hub_that_missed_a_write_catches_up_through_the_drones() {
+    let w = world().await;
+    let (id, _) = stock(&w, project(w.tmp.path(), "next", "0.30")).await;
+    // The CLI could reach hub-a only.
+    let only_a = Fleet::new(w.tmp.path().to_path_buf(), vec![w.hubs[0].dev.clone()], TOKEN.into());
+    let (rec, _) = only_a.write_desired(rii_proto::Desired { device: "d1".into(), release: Some(id.clone()), note: "by hand".into(), ..Default::default() }).await.unwrap();
+    let on_b = Fleet::new(w.tmp.path().to_path_buf(), vec![w.hubs[1].dev.clone()], TOKEN.into());
+    // hub-b has nothing for d1 yet — until a drone that asks both hubs carries it across.
+    until("hub-b to hold the record", || async { on_b.desired_of("d1").await.0.is_some_and(|d| d.generation == rec.generation) }).await;
+    until("d1 to converge", || async { w.fleet.report_of("d1").await.is_some_and(|r| r.state == "converged" && r.release.as_deref() == Some(id.as_str())) }).await;
+    // And the order of writes does not matter: an older record never replaces a newer one on a hub.
+    let older = rii_proto::Desired { generation: rec.generation - 1, ..rec.clone() };
+    let r = reqwest::Client::new().put(format!("{}/desired/d1", w.hubs[1].dev.url)).bearer_auth(TOKEN).json(&older).send().await.unwrap();
+    assert_eq!(r.json::<rii_proto::Desired>().await.unwrap().generation, rec.generation);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_release_that_fails_its_health_check_is_rolled_back_by_the_drone_itself() {
+    let w = world().await;
+    let (bad, _) = stock(&w, project(w.tmp.path(), "bad", "0.05")).await;
+    let gate = rii_proto::Gate { bounds: [("min_landing_charge".to_string(), rii_proto::Bound { min: Some(0.18), max: None })].into(), require: vec!["min_landing_charge".into()] };
+    // No rollout, no CLI loop: one desired state with a gate, written straight to the hubs.
+    let (rec, _) = w.fleet.write_desired(rii_proto::Desired { device: "d1".into(), release: Some(bad.clone()), gate: Some(gate), note: "by hand".into(), ..Default::default() }).await.unwrap();
+    until("d1 to switch, judge itself and go back", || async { w.fleet.report_of("d1").await.is_some_and(|r| r.generation == rec.generation && r.state == "self-rollback") }).await;
+    let r = w.fleet.report_of("d1").await.unwrap();
+    assert_eq!(r.release.as_deref(), Some(w.good.as_str()), "the drone is back on what it ran");
+    assert!(r.reason.as_deref().unwrap_or("").contains("min_landing_charge") && r.reason.as_deref().unwrap_or("").contains("0.05"), "{:?}", r.reason);
+    // The hub shows desired ≠ actual, with the reason; the drone does not try that generation again.
+    let held = w.fleet.desired_of("d1").await.0.unwrap();
+    assert_eq!(held.release.as_deref(), Some(bad.as_str()));
+    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+    let r = w.fleet.report_of("d1").await.unwrap();
+    assert_eq!((r.release.as_deref(), r.state.as_str()), (Some(w.good.as_str()), "self-rollback"));
+    assert_eq!(w.fleet.pull_view().await.1["d1"].generation, rec.generation);
+    // Its events say so.
+    let body = reqwest::Client::new().get(format!("{}/events?follow=false&tail=256", "http://".to_string() + &w.drones[0].dev.url.trim_start_matches("http://"))).bearer_auth(TOKEN).send().await.unwrap().text().await.unwrap();
+    for want in ["release.desired", "release.reconcile", "release.fetch", "rollback.self"] {
+        assert!(body.contains(&format!("\"kind\":\"{want}\"")), "{want} in the events of d1:\n{body}");
+    }
+    // A newer desired state is acted on as usual: the good release written back converges.
+    let (back, _) = w.fleet.write_desired(rii_proto::Desired { device: "d1".into(), release: Some(w.good.clone()), ..Default::default() }).await.unwrap();
+    until("d1 to take the newer record", || async { w.fleet.report_of("d1").await.is_some_and(|r| r.generation == back.generation && r.state == "converged") }).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_release_that_does_not_start_is_rolled_back_by_the_drone_itself() {
+    let w = world().await;
+    let broken = project(w.tmp.path(), "nostart", "0.25");
+    let toml = std::fs::read_to_string(broken.join("pixi.toml")).unwrap().replace(r#"entrypoint = ["sh", "run.sh"]"#, r#"entrypoint = ["/no/such/binary"]"#);
+    std::fs::write(broken.join("pixi.toml"), toml).unwrap();
+    let (id, _) = stock(&w, broken).await;
+    let (rec, _) = w.fleet.write_desired(rii_proto::Desired { device: "d2".into(), release: Some(id), ..Default::default() }).await.unwrap();
+    until("d2 to say it went back", || async { w.fleet.report_of("d2").await.is_some_and(|r| r.generation == rec.generation && r.state == "self-rollback") }).await;
+    let r = w.fleet.report_of("d2").await.unwrap();
+    assert_eq!(r.release.as_deref(), Some(w.good.as_str()));
+    assert!(r.running && r.reason.as_deref().unwrap_or("").contains("could not be started"), "{r:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drone_in_the_air_does_not_switch_to_a_desired_state() {
+    let w = world().await;
+    let (id, _) = stock(&w, project(w.tmp.path(), "next", "0.30")).await;
+    std::fs::write(w.drones[0].root.join("work/docked"), "0").unwrap();
+    let (rec, _) = w.fleet.write_desired(rii_proto::Desired { device: "d1".into(), release: Some(id.clone()), ..Default::default() }).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
+    assert_eq!(on_disk(&w.drones[0]).as_deref(), Some(w.good.as_str()));
+    assert!(!w.drones[0].root.join("releases").join(&id).exists(), "nothing was fetched either");
+    let r = w.fleet.report_of("d1").await.unwrap();
+    assert_eq!((r.generation, r.docked), (0, false), "it reports, and has not acted on generation {}", rec.generation);
+    std::fs::write(w.drones[0].root.join("work/docked"), "1").unwrap();
+    until("d1 to switch on the pad", || async { w.fleet.report_of("d1").await.is_some_and(|r| r.generation == rec.generation && r.state == "converged") }).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn if_the_cli_dies_mid_rollout_the_fleet_stays_where_the_hubs_say() {
+    let w = world_n(3).await;
+    let next = project(w.tmp.path(), "next", "0.30");
+    let id = pack(&next).unwrap().1;
+    // The rollout runs as a task of its own; the "laptop" dies the moment the canary's record is on the hubs.
+    let fleet = Arc::new(Fleet::new(w.tmp.path().to_path_buf(), w.fleet.devices.clone(), TOKEN.into()));
+    let f = fleet.clone();
+    let task = tokio::spawn(async move { rollout(&f, &RolloutOpts { waves: Some(vec![1, 2]), ..opts(next, false) }).await });
+    let reader = hubs_only(&w);
+    until("the canary's desired state", || async { reader.desired_of("d1").await.0.is_some_and(|d| d.release.as_deref() == Some(id.as_str())) }).await;
+    task.abort();
+    let _ = task.await;
+    drop(fleet);
+    // Whatever the hubs say is the truth the drones converge on; the unwritten drones stay as they were.
+    until("the canary to converge", || async { reader.report_of("d1").await.is_some_and(|r| r.state == "converged" && r.release.as_deref() == Some(id.as_str())) }).await;
+    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+    let (desired, reports) = reader.pull_view().await;
+    for d in ["d1", "d2", "d3"] {
+        let want = desired.get(d).and_then(|x| x.release.clone()).unwrap_or(w.good.clone());
+        assert_eq!(reports[d].release.as_ref(), Some(&want), "{d} is where the hubs say it should be");
+    }
+    assert_eq!(desired["d1"].release.as_deref(), Some(id.as_str()));
+    assert!(!desired.contains_key("d2") && !desired.contains_key("d3"), "wave 2 was never written: {desired:?}");
+    let rec: rii::Record = serde_json::from_str(&std::fs::read_to_string(w.tmp.path().join("rollouts/1.json")).unwrap()).unwrap();
+    assert_eq!(rec.verdict, "running", "the record stays as the dead CLI left it: a rollout that never finished");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_payload_that_is_timed_is_checked_one_device_at_a_time() {
+    let w = world_n(3).await;
+    let next = project_with(w.tmp.path(), "next", "0.30", &[], true);
+    let rec = rollout(&w.fleet, &RolloutOpts { waves: Some(vec![1, 2]), ..opts(next, false) }).await.unwrap();
+    assert_eq!(rec.verdict, "green", "{:?}", rec.reason);
+    // In the second wave d3 is not written before d2 is judged.
+    let order: Vec<(&str, &str)> = rec.steps.iter().filter(|s| (s.kind == "release.desired" || s.kind == "health.green") && s.device != "d1").map(|s| (s.device.as_str(), s.kind.as_str())).collect();
+    assert_eq!(&order[..3], &[("d2", "release.desired"), ("d2", "health.green"), ("d3", "release.desired")], "{order:?}");
+}

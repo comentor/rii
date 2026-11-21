@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+# The real brains flying real PX4 SITL drones on the box over the bc (Nanaimo) world. Run it on the Mac.
+# docs/brain.md ("On the box").
+#
+#   swarm-box.sh up [--drones 2,3,4] [--hubs] [--no-sync]   sync the repo to box:~/robolab-brain, build the brain
+#                                                             there, start one brain per drone (+ the two hubs)
+#   swarm-box.sh down                                         stop every process this script started on the box
+#   swarm-box.sh status                                       processes, the last state line of every drone
+#   swarm-box.sh take N | release N                           a Zenoh stand-in for a pilot's mode switch (d N)
+#   swarm-box.sh ui                                           print the commands for the mission-control UI here
+#   swarm-box.sh logs [N]                                     tail a brain's log (default: all)
+#
+# The PX4 instances (and Gazebo) are NOT started here: sim/box/scripts/up.sh and add_vehicle.sh own them.
+# Drone N = PX4 instance N-1, MAV_SYS_ID N, its onboard MAVLink link at UDP 14540+N-1. Drone 1 is a person's
+# (QGroundControl + joystick): it is only started when you list it in --drones.
+# Zenoh: peers, no broker. Brains listen on tcp/0.0.0.0:775N (hubs 7741 beach, 7742 hill) and connect to each
+# other on 127.0.0.1; the Mac connects to them over the tailnet (`swarm-box.sh ui`).
+# Optional, "with the simulator" path. Env: BOX (required: user@host, no default)  BOX_DIR (robolab-brain)  PIXI (~/.pixi/bin/pixi on the box)
+set -euo pipefail
+BOX=${BOX:?set BOX=user@host (or an ssh alias) of the Linux machine that runs the simulator (no default)}
+BOX_DIR=${BOX_DIR:-robolab-brain}
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+
+# ── on the box ────────────────────────────────────────────────────────────────────────────────────
+if [ "${1:-}" = "--on-box" ]; then
+  shift
+  cd "$HOME/$BOX_DIR"
+  OUT=$PWD/out/swarm-box
+  PIXI=${PIXI:-$HOME/.pixi/bin/pixi}
+  BIN=$PWD/fleet/target/release/brain
+  mkdir -p "$OUT"
+  cmd=$1; shift
+  stop_all() {
+    if [ -f "$OUT/pids" ]; then
+      # TERM: a brain lands nothing and flies nothing on its own after this; PX4 then runs its offboard-loss failsafe
+      while read -r pid; do kill "$pid" 2>/dev/null || true; done < "$OUT/pids"
+      sleep 1
+      while read -r pid; do kill -9 "$pid" 2>/dev/null || true; done < "$OUT/pids"
+      rm -f "$OUT/pids"
+    fi
+  }
+  case "$cmd" in
+    build)
+      free -m | awk 'NR==2 {print "MemAvailable MB:", $7}'
+      "$PIXI" run --frozen cargo build --release -j8 --manifest-path fleet/Cargo.toml -p brain ;;
+    up)
+      DRONES=$1 HUBS=$2
+      [ -x "$BIN" ] || { echo "no brain binary: swarm-box.sh up builds it" >&2; exit 1; }
+      stop_all
+      rm -rf "$OUT"/d[0-9]* "$OUT"/*.log   # a new run starts with clean state and logs
+      ALL=$(echo "$DRONES" | tr ',' ' ')
+      EPOCH=$(date +%s)
+      # every other process's endpoint, on this machine
+      peers() { # peers <own port>
+        local own=$1 p out=""
+        for p in $PORTS; do [ "$p" = "$own" ] || out="$out${out:+,}tcp/127.0.0.1:$p"; done
+        echo "$out"
+      }
+      PORTS=""
+      [ "$HUBS" = 1 ] && PORTS="7741 7742"
+      for d in $ALL; do PORTS="$PORTS 775$d"; done
+      common=(--site patrol/site-bc --epoch "$EPOCH" --time-scale 1)
+      if [ "$HUBS" = 1 ]; then
+        for h in beach:7741 hill:7742; do
+          name=${h%%:*}; port=${h##*:}
+          setsid nohup "$BIN" --role hub --hub "$name" "${common[@]}" --listen "tcp/0.0.0.0:$port" --connect "$(peers "$port")" \
+            > "$OUT/hub-$name.log" 2>&1 < /dev/null &
+          echo $! >> "$OUT/pids"
+        done
+      fi
+      for d in $ALL; do
+        port=775$d
+        BRAIN_PX4_TRACE=1 setsid nohup "$BIN" --role drone --id "$d" --logic v2 --backend px4 "${common[@]}" \
+          --bay sim/world/bc/bc.json --work "$OUT/d$d" --fresh \
+          --listen "tcp/0.0.0.0:$port" --connect "$(peers "$port")" \
+          > "$OUT/d$d.log" 2>&1 < /dev/null &
+        echo $! >> "$OUT/pids"
+      done
+      sleep 3
+      echo "started: drones $DRONES$([ "$HUBS" = 1 ] && echo ' + hubs beach, hill'); logs in $OUT/"
+      ;;
+    down) stop_all; echo "swarm stopped" ;;
+    status)
+      [ -f "$OUT/pids" ] && while read -r pid; do kill -0 "$pid" 2>/dev/null && echo "alive $pid $(tr '\0' ' ' < /proc/$pid/cmdline | cut -c1-120)" || echo "DEAD  $pid"; done < "$OUT/pids" || echo "nothing started"
+      for f in "$OUT"/d*/state.jsonl; do [ -f "$f" ] && echo "$(basename "$(dirname "$f")"): $(tail -n1 "$f")"; done
+      free -m | awk 'NR==2 {print "MemAvailable MB:", $7}' ;;
+    take|release)
+      H=false; [ "$cmd" = take ] && H=true
+      "$BIN" --role control --id "$1" --human "$H" --site patrol/site-bc --listen "tcp/0.0.0.0:7790" --connect "tcp/127.0.0.1:775$1" ;;
+    logs)
+      if [ -n "${1:-}" ]; then tail -n 40 -F "$OUT/d$1.log"; else tail -n 5 -F "$OUT"/*.log; fi ;;
+  esac
+  exit 0
+fi
+
+# ── on the Mac ────────────────────────────────────────────────────────────────────────────────────
+DRONES=2,3,4 HUBS=1 SYNC=1
+cmd=${1:-}; [ $# -gt 0 ] && shift
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --drones) DRONES=$2; shift ;;
+    --hubs) HUBS=1 ;;
+    --no-hubs) HUBS=0 ;;
+    --no-sync) SYNC=0 ;;
+    *) ARG=$1 ;;
+  esac
+  shift
+done
+on_box() { ssh "$BOX" "BOX_DIR=$BOX_DIR bash \$HOME/$BOX_DIR/scripts/swarm-box.sh --on-box $*"; }
+sync_up() {
+  ssh "$BOX" "mkdir -p $BOX_DIR/patrol $BOX_DIR/sim/world/bc"
+  (cd "$HERE" && rsync -a --exclude target --exclude .pixi fleet pixi.toml pixi.lock fleet.toml scripts payloads "$BOX:$BOX_DIR/" \
+    && rsync -a patrol/site-bc "$BOX:$BOX_DIR/patrol/" \
+    && rsync -a sim/world/bc/bc.json "$BOX:$BOX_DIR/sim/world/bc/")
+}
+box_ip() { ssh "$BOX" "tailscale ip -4 | head -n1"; }
+
+case "$cmd" in
+  up)
+    cd "$HERE"
+    if [ "$SYNC" = 1 ]; then sync_up; fi
+    on_box build
+    on_box up "$DRONES" "$HUBS" ;;
+  down) on_box down ;;
+  status) on_box status ;;
+  take|release) on_box "$cmd" "${ARG:?which drone}" ;;
+  logs) on_box logs "${ARG:-}" ;;
+  ui)
+    IP=$(box_ip)
+    EP=""; for p in 7751 7752 7753 7754 7741 7742; do EP="$EP --zenoh-connect tcp/$IP:$p"; done
+    cat <<EOF
+On the Mac (repo root; builds rii-ui with the zenoh feature; the UI reads the bc site from RII_SITE):
+  pixi run cargo build --release --manifest-path fleet/Cargo.toml -p rii-ui --features zenoh
+  RII_SITE=patrol/site-bc fleet/target/release/rii-ui --root . --zenoh --no-fleet --open$EP
+  (or: RII_SITE=patrol/site-bc pixi run ui --zenoh --no-open -- $EP --no-fleet)
+Listening only (no UI):
+  fleet/target/release/brain --role watch --site patrol/site-bc --connect tcp/$IP:7752,tcp/$IP:7753,tcp/$IP:7754
+EOF
+    ;;
+  *) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

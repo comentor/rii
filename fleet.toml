@@ -1,0 +1,38 @@
+# The fleet on this machine: 2 hubs + 4 drones, every agent on localhost.
+# For the box the same file with tailnet addresses (http://box:77xx) — nothing else changes.
+token_env = "RII_TOKEN"          # the token itself never lives in a file of the repo
+presence_window_seconds = 30      # silent for less than this = Stale, longer = Offline
+
+[[device]]
+name = "hub-beach"
+kind = "hub"
+url = "http://127.0.0.1:7701"
+
+[[device]]
+name = "hub-hill"
+kind = "hub"
+url = "http://127.0.0.1:7702"
+
+[[device]]
+name = "d1"
+kind = "drone"
+index = 1
+url = "http://127.0.0.1:7711"
+
+[[device]]
+name = "d2"
+kind = "drone"
+index = 2
+url = "http://127.0.0.1:7712"
+
+[[device]]
+name = "d3"
+kind = "drone"
+index = 3
+url = "http://127.0.0.1:7713"
+
+[[device]]
+name = "d4"
+kind = "drone"
+index = 4
+url = "http://127.0.0.1:7714"

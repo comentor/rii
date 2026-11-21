@@ -1,0 +1,192 @@
+//! The boat detector seam. Today the only detector is the twin's emulation: the model file gives
+//! a chance per pass and a false-alarm rate per km, boats come from the same seeded world as the
+//! twin's. A real detector (an ONNX network on the camera frames) implements [`Detector`] too.
+
+use patrol_core::Site;
+use std::path::PathBuf;
+use std::time::Instant;
+use twin::detector::LightParams;
+use twin::world::{draw_boats, look, Boat, Look, Rng, BOAT_SALT};
+use twin::{Detector as Model, Light};
+
+/// One camera look per decision step.
+pub trait Detector: Send {
+    /// The model's name (`boat-good`, …), for telemetry.
+    fn name(&self) -> &str;
+    /// The drone stands at (x, y) after moving `step_m`; `looking`: the camera sees the ground from
+    /// patrol height; `busy`: the drone circles over an earlier alarm and raises no new one.
+    fn look(&mut self, now: f64, x: f64, y: f64, step_m: f64, looking: bool, busy: bool) -> Look;
+    /// The 95th percentile of the time one look took, ms (None before the first look).
+    fn latency_ms_p95(&self) -> Option<f64>;
+    /// Forget the latencies (a new sortie).
+    fn reset_latency(&mut self);
+}
+
+/// The twin's detector for one drone. Boats are drawn exactly as the twin draws them for the same
+/// seed, one batch for every `window_s` of sim time (batch 0 = the twin's boats); the alarms are
+/// drawn from this drone's own stream.
+pub struct Emulated {
+    name: String,
+    lp: LightParams,
+    site: std::sync::Arc<Site>,
+    seed: u64,
+    boats_n: u32,
+    dwell_s: f64,
+    window_s: f64,
+    window: Option<i64>,
+    boats: Vec<Boat>,
+    rng: Rng,
+    r2: f64,
+    lat_ms: Vec<f64>,
+}
+
+impl Emulated {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(model: &Model, light: Light, site: std::sync::Arc<Site>, seed: u64, id: u8, swath: f64, window_s: f64) -> Emulated {
+        Emulated {
+            name: model.name.clone(),
+            lp: model.under(light),
+            site,
+            seed,
+            boats_n: 8,
+            dwell_s: 900.0,
+            window_s: window_s.max(1.0),
+            window: None,
+            boats: vec![],
+            rng: Rng(seed ^ BOAT_SALT ^ ((id as u64) << 40) ^ 0x5EED_0F_A1A2),
+            r2: (swath / 2.0).powi(2),
+            lat_ms: vec![],
+        }
+    }
+
+    fn boats_for(&mut self, now: f64) {
+        let w = (now / self.window_s).floor() as i64;
+        if self.window == Some(w) {
+            return;
+        }
+        let mut rng = Rng(self.seed ^ BOAT_SALT ^ (w as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        if w == 0 {
+            rng = Rng(self.seed ^ BOAT_SALT);
+        }
+        let mut b = draw_boats(&self.site, self.boats_n, self.dwell_s, self.window_s, 1, &mut rng);
+        let off = w as f64 * self.window_s;
+        for x in b.iter_mut() {
+            x.from += off;
+            x.until += off;
+        }
+        self.boats = b;
+        self.window = Some(w);
+    }
+
+    pub fn boats(&self) -> &[Boat] {
+        &self.boats
+    }
+}
+
+impl Detector for Emulated {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn look(&mut self, now: f64, x: f64, y: f64, step_m: f64, looking: bool, busy: bool) -> Look {
+        let t0 = Instant::now();
+        self.boats_for(now);
+        let lp = self.lp;
+        let out = look(&lp, &mut self.boats, 0, x, y, step_m, looking, busy, self.r2, now, &mut self.rng);
+        if looking {
+            self.lat_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+        out
+    }
+    fn latency_ms_p95(&self) -> Option<f64> {
+        if self.lat_ms.is_empty() {
+            return None;
+        }
+        let mut v = self.lat_ms.clone();
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        Some(v[((v.len() as f64 * 0.95) as usize).min(v.len() - 1)])
+    }
+    fn reset_latency(&mut self) {
+        self.lat_ms.clear();
+    }
+}
+
+/// Where the current model comes from.
+#[derive(Clone, Debug)]
+pub enum ModelSource {
+    None,
+    /// One model file (a manual run).
+    File(PathBuf),
+    /// The rii agent's root: `model-history.json` names the current model, `models/<id>` holds it.
+    RiiRoot(PathBuf),
+}
+
+impl ModelSource {
+    /// The id and the parsed model that are current now. The id is what health.json reports.
+    pub fn current(&self) -> Result<Option<(String, Model)>, String> {
+        let (id, path) = match self {
+            ModelSource::None => return Ok(None),
+            ModelSource::File(p) => (p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), p.clone()),
+            ModelSource::RiiRoot(root) => {
+                let Ok(text) = std::fs::read_to_string(root.join("model-history.json")) else { return Ok(None) };
+                let h: Vec<String> = serde_json::from_str(&text).map_err(|e| format!("model-history.json: {e}"))?;
+                let Some(id) = h.last().cloned() else { return Ok(None) };
+                let p = root.join("models").join(&id);
+                (id, p)
+            }
+        };
+        Model::load(&path).map(|m| Some((id, m)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    fn site() -> std::sync::Arc<Site> {
+        twin::load_site(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../patrol/site-bc")).unwrap()
+    }
+
+    fn model(day: (f64, f64)) -> Model {
+        Model {
+            schema: twin::detector::SCHEMA.into(),
+            name: "m".into(),
+            day: LightParams { p_detect: day.0, false_per_km: day.1 },
+            evening: LightParams { p_detect: day.0, false_per_km: day.1 },
+        }
+    }
+
+    #[test]
+    fn the_first_window_has_the_twins_boats() {
+        let s = site();
+        let mut d = Emulated::new(&model((1.0, 0.0)), Light::Day, s.clone(), 7, 1, 150.0, 1800.0);
+        d.boats_for(10.0);
+        let mine: Vec<(f64, f64, f64)> = d.boats().iter().map(|b| (b.x, b.y, b.from)).collect();
+        let twins = draw_boats(&s, 8, 900.0, 1800.0, 4, &mut Rng(7 ^ BOAT_SALT));
+        assert_eq!(mine, twins.iter().map(|b| (b.x, b.y, b.from)).collect::<Vec<_>>());
+        d.boats_for(1900.0);
+        assert!(d.all_turn_up_after(1800.0));
+    }
+
+    impl Emulated {
+        fn all_turn_up_after(&self, t: f64) -> bool {
+            self.boats.iter().all(|b| b.from >= t)
+        }
+    }
+
+    #[test]
+    fn a_perfect_camera_finds_a_boat_it_passes_and_a_blind_one_raises_false_alarms() {
+        let s = site();
+        let mut d = Emulated::new(&model((1.0, 0.0)), Light::Day, s.clone(), 7, 1, 150.0, 1800.0);
+        d.boats_for(0.0);
+        let b = d.boats()[0].clone();
+        let at = b.from + 1.0;
+        let seen = d.look(at, b.x + 10.0, b.y, 10.0, true, false);
+        assert_eq!(seen.alarm, Some(((b.x, b.y), true)));
+        assert!(d.latency_ms_p95().unwrap() < 50.0);
+        let mut blind = Emulated::new(&model((0.0, 1000.0)), Light::Day, s, 7, 1, 150.0, 1800.0);
+        let seen = blind.look(1.0, 0.0, 0.0, 100.0, true, false);
+        assert_eq!(seen.alarm, Some(((0.0, 0.0), false)), "100 m at 1000 per km is an alarm for sure");
+        assert_eq!(blind.look(2.0, 0.0, 0.0, 100.0, false, false).alarm, None, "a camera not looking raises nothing");
+    }
+}
