@@ -3,7 +3,7 @@
 //! Pure and deterministic: no clock, no threads, no network, no randomness. The caller owns time
 //! and transport and calls [`Brain::step`] with the current time, the drone's own state and the
 //! fleet messages that arrived since the last call. The twin runs four of these in one process on
-//! simulated time; the real brain wraps the same type with Zenoh (fleet) and ROS 2 (autopilot).
+//! simulated time; the real brain wraps the same type with Zenoh (fleet) and MAVLink (autopilot).
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -149,13 +149,19 @@ impl Site {
         p95
     }
 
-    /// Calls `f` for every cell whose centre lies within `radius` of (x, y).
+    /// Calls `f` for every cell whose centre lies within `radius` of (x, y). A point that is not a finite
+    /// number sees no cell; one far outside the site (or a huge radius) is handled without overflow.
     pub fn for_disc(&self, x: f64, y: f64, radius: f64, mut f: impl FnMut(usize)) {
-        let k = (radius / self.cell_m).ceil() as isize + 1;
+        if !(x.is_finite() && y.is_finite()) {
+            return;
+        }
+        // Float-to-int casts saturate, so a coordinate or radius far out of range turns into isize::MAX or MIN;
+        // the sums saturate with it instead of overflowing (a panic in a debug build, a wrapped range in release).
+        let k = ((radius / self.cell_m).ceil() as isize).saturating_add(1);
         let c0 = (x / self.cell_m).floor() as isize;
         let r0 = (y / self.cell_m).floor() as isize;
-        for r in (r0 - k).max(0)..=(r0 + k).min(self.rows as isize - 1) {
-            for c in (c0 - k).max(0)..=(c0 + k).min(self.cols as isize - 1) {
+        for r in r0.saturating_sub(k).max(0)..=r0.saturating_add(k).min(self.rows as isize - 1) {
+            for c in c0.saturating_sub(k).max(0)..=c0.saturating_add(k).min(self.cols as isize - 1) {
                 let i = r as usize * self.cols + c as usize;
                 let (cx, cy) = self.center(i);
                 if (cx - x).powi(2) + (cy - y).powi(2) <= radius * radius {
@@ -1235,6 +1241,34 @@ mod tests {
         let mut v = vec![3.0, f64::NAN, 1.0, 2.0];
         v.sort_by(|a, b| float_order(*a, *b));
         assert_eq!(v.iter().filter(|x| x.is_finite()).copied().collect::<Vec<_>>(), vec![1.0, 2.0, 3.0]);
+    }
+
+    /// A position far outside the site, or one that is not a number, or a huge radius, must not overflow the cell
+    /// range (a panic in a debug build); and an ordinary disc still holds exactly the cells whose centre is inside it.
+    #[test]
+    fn a_disc_far_outside_the_site_or_not_a_number_touches_nothing_and_does_not_overflow() {
+        let site = tiny_site();
+        let count = |x: f64, y: f64, r: f64| {
+            let mut n = 0;
+            site.for_disc(x, y, r, |_| n += 1);
+            n
+        };
+        for far in [1e300, -1e300, 1e19, -1e19, f64::MAX, f64::MIN, f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+            assert_eq!(count(far, 100.0, 40.0), 0, "x = {far}");
+            assert_eq!(count(100.0, far, 40.0), 0, "y = {far}");
+        }
+        assert_eq!(count(100.0, 100.0, f64::NAN), 0);
+        assert_eq!(count(100.0, 100.0, -5.0), 0);
+        assert_eq!(count(100.0, 100.0, 1e300), 64, "a radius that covers the site holds every cell");
+        assert_eq!(count(100.0, 100.0, f64::INFINITY), 64);
+        // The ordinary case, against a brute-force count over every cell.
+        for (x, y, r) in [(100.0, 100.0, 40.0), (0.0, 0.0, 50.0), (239.0, 17.0, 95.0), (-20.0, 130.0, 60.0)] {
+            let brute = (0..64).filter(|&i| {
+                let (cx, cy) = site.center(i);
+                (cx - x).powi(2) + (cy - y).powi(2) <= r * r
+            });
+            assert_eq!(count(x, y, r), brute.count(), "({x}, {y}) r {r}");
+        }
     }
 
     /// A drone whose own battery reads NaN (a broken sensor) flies on with others in the air: the departure order, which
