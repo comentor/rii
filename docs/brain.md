@@ -355,7 +355,7 @@ reach the laptop over the private network from each brain's listener:
 
 ```bash
 scripts/swarm-box.sh ui    # prints these with the box's VPN address
-pixi run cargo build --release --manifest-path fleet/Cargo.toml -p rii-ui --features zenoh
+pixi run cargo build --release --manifest-path fleet/Cargo.toml -p rii -p rii-ui --features rii-ui/zenoh
 RII_SITE=patrol/site-bc fleet/target/release/rii-ui --root . --zenoh --no-fleet --open \
   --zenoh-connect tcp/<box-ip>:7752 --zenoh-connect tcp/<box-ip>:7753 --zenoh-connect tcp/<box-ip>:7754 \
   --zenoh-connect tcp/<box-ip>:7741 --zenoh-connect tcp/<box-ip>:7742
