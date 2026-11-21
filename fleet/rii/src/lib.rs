@@ -709,6 +709,24 @@ async fn wait_health(fleet: &Fleet, d: &Device, is_model: bool, id: &str, timeou
     }
 }
 
+/// The sizes of the waves: what the operator asked for (`--waves`), else the manifest's, else a canary
+/// of one. Drones that the sizes do not cover form a last wave. A size of 0 is refused: dropping it
+/// quietly turned `--waves 0` into ONE wave over the whole fleet, the canary gone without a word.
+pub fn plan_waves(asked: Option<&[usize]>, manifest: Option<&[usize]>, drones: usize) -> Result<Vec<usize>> {
+    let mut waves = asked.or(manifest).map(<[usize]>::to_vec).unwrap_or_else(|| vec![1]);
+    if waves.is_empty() {
+        bail!("no waves: name the size of at least the first one, e.g. --waves 1,3 (the canary, then the rest)");
+    }
+    if waves.contains(&0) {
+        bail!("a wave of 0 drones is not a wave ({waves:?}): every size must be at least 1, e.g. --waves 1,3 (the canary, then the rest)");
+    }
+    let planned: usize = waves.iter().sum();
+    if planned < drones {
+        waves.push(drones - planned);
+    }
+    Ok(waves)
+}
+
 pub async fn rollout(fleet: &Fleet, opts: &RolloutOpts) -> Result<Record> {
     let manifest = read_project(&opts.payload)?;
     let cfg = manifest.clone();
@@ -729,12 +747,7 @@ pub async fn rollout(fleet: &Fleet, opts: &RolloutOpts) -> Result<Record> {
             (b, id, String::new())
         }
     };
-    let mut waves = opts.waves.clone().or(cfg.waves.clone()).unwrap_or_else(|| vec![1]);
-    waves.retain(|w| *w > 0);
-    let planned: usize = waves.iter().sum();
-    if planned < drones.len() {
-        waves.push(drones.len() - planned);
-    }
+    let waves = plan_waves(opts.waves.as_deref(), cfg.waves.as_deref(), drones.len())?;
     let n = list_rollouts(fleet).last().map(|r| r.n + 1).unwrap_or(1);
     let rec = Record {
         n,
@@ -1368,5 +1381,24 @@ pub async fn forward(local: u16, remote: String) -> Result<()> {
                 let _ = tokio::io::copy_bidirectional(&mut inbound, &mut out).await;
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wave_of_zero_drones_is_refused_not_dropped() {
+        assert_eq!(plan_waves(None, None, 4).unwrap(), vec![1, 3], "no sizes: a canary, then the rest");
+        assert_eq!(plan_waves(Some(&[1, 2]), Some(&[2, 2]), 4).unwrap(), vec![1, 2, 1], "the operator's sizes win; the rest form a last wave");
+        assert_eq!(plan_waves(None, Some(&[1, 3]), 4).unwrap(), vec![1, 3]);
+        assert_eq!(plan_waves(Some(&[5]), None, 4).unwrap(), vec![5], "more than the fleet is fine");
+        for bad in [&[0usize][..], &[1, 0, 3], &[0, 4]] {
+            let e = plan_waves(Some(bad), None, 4).unwrap_err().to_string();
+            assert!(e.contains("0 drones is not a wave"), "{e}");
+        }
+        assert!(plan_waves(None, Some(&[0]), 4).is_err(), "a manifest with a zero is refused the same way");
+        assert!(plan_waves(Some(&[]), None, 4).unwrap_err().to_string().contains("no waves"));
     }
 }
