@@ -462,6 +462,12 @@ lock stays as it is). `libs.sh` uses the box's `python3` 3.12 with `pip install 
 Python; it needs the internet and about 1 GB, and it does nothing when the folder is complete (delete the folder to get newer
 versions). Without it `perceive.py` stops with a message that names `live/libs.sh`.
 
+The node also needs `~/robolab-detector/live/boats_layout.json`, which is NOT in the repository (it holds absolute paths of the
+machine that made it). Make it once on the box, after the training scenes exist (`~/robolab-detector/scenes/*/*/scene.json`,
+from a capture run) and `world/bc` is there (`detector/sync.sh` pushes it):
+`cd ~/robolab-detector && .pixi/envs/default/bin/python live/make_layout.py`. `install.sh` says so when the file is missing,
+and `perceive.py` stops with the same hint.
+
 **Commands.** On the box (`ssh $BOX`):
 
 ```

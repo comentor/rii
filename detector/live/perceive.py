@@ -231,7 +231,11 @@ class Truth:
     """The real boats: layout positions, movers refreshed from gz pose/info."""
 
     def __init__(self):
-        lay = json.load(open(g.LAYOUT))["boats"]
+        try:
+            lay = json.load(open(g.LAYOUT))["boats"]
+        except FileNotFoundError:
+            sys.exit("%s is missing. It is not in the repository (it holds paths of the machine that made it): make it once on this "
+                     "machine with live/make_layout.py, after the training scenes exist (docs/detector.md, \"Live\")" % g.LAYOUT)
         self.boats = {b["name"]: {"x": b["x"], "y": b["y"], "L": b["length_m"], "variant": b["variant"]} for b in lay}
         self.pose_t = 0.0
 
