@@ -13,6 +13,12 @@ const LOGS_IN_SNAPSHOT: usize = 2000;
 const TERM_KEPT: usize = 4000;
 const TRAIL_KEPT: usize = 300;
 const MARKS_KEPT: usize = 40;
+/// The jobs of the terminal the snapshot carries (the newest; one that still runs is never dropped).
+const JOBS_KEPT: usize = 200;
+/// The devices telemetry and trails are kept for. The name comes from the publisher (the Zenoh plane has no
+/// authentication), so the maps are bounded: a device past the limit is ignored, one already known goes on.
+pub const DEVICES_KEPT: usize = 64;
+const DEVICE_NAME_MAX: usize = 64;
 
 pub fn now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
@@ -76,9 +82,18 @@ impl Bus {
         f(&self.store.lock().unwrap())
     }
 
-    pub fn telemetry(&self, v: Value) {
+    /// The newest frame of a device. `rx` is added: when it arrived, by this machine's clock, so that the page can tell
+    /// a drone that went quiet from one that is flying (the publisher's own `t` may be on another clock).
+    pub fn telemetry(&self, mut v: Value) {
         let Some(dev) = v["device"].as_str().map(str::to_string) else { return };
+        if dev.is_empty() || dev.len() > DEVICE_NAME_MAX {
+            return;
+        }
         let mut s = self.store.lock().unwrap();
+        if !s.telemetry.contains_key(&dev) && s.telemetry.len() >= DEVICES_KEPT {
+            return;
+        }
+        v["rx"] = json!(now());
         if let (Some(x), Some(y)) = (v["pos_m"][0].as_f64(), v["pos_m"][1].as_f64()) {
             if v["kind"] == "drone" {
                 let clock = v["sim_t"].as_f64().or(v["t"].as_f64()).unwrap_or(0.0);
@@ -137,6 +152,11 @@ impl Bus {
         let mut s = self.store.lock().unwrap();
         self.send("job", &v);
         s.jobs.insert(id, v);
+        // Only the newest are kept; the oldest one that is no longer running goes first.
+        while s.jobs.len() > JOBS_KEPT {
+            let Some(old) = s.jobs.iter().find(|(_, j)| j["state"] != "running").map(|(k, _)| *k) else { break };
+            s.jobs.remove(&old);
+        }
     }
 
     /// Merges these fields into the header.
@@ -220,6 +240,37 @@ mod tests {
         let next: Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
         assert_eq!((next["t"].as_str(), next["d"]["text"].as_str()), (Some("log"), Some("after")));
         assert!(rx.try_recv().is_err(), "nothing else");
+    }
+
+    #[test]
+    fn telemetry_is_bounded_by_the_devices_and_stamped_with_its_arrival() {
+        let bus = Bus::new(json!({}));
+        let frame = |d: &str| json!({"device": d, "kind": "drone", "t": 1.0, "pos_m": [1.0, 2.0, 3.0]});
+        for i in 0..DEVICES_KEPT + 20 {
+            bus.telemetry(frame(&format!("x{i}")));
+        }
+        assert_eq!((bus.read(|s| s.telemetry.len()), bus.read(|s| s.trails.len())), (DEVICES_KEPT, DEVICES_KEPT), "a publisher cannot grow the maps without bound");
+        bus.telemetry(frame("x0"));
+        assert_eq!(bus.read(|s| s.trails["x0"].len()), 2, "a device already known goes on");
+        bus.telemetry(frame(""));
+        bus.telemetry(frame(&"n".repeat(DEVICE_NAME_MAX + 1)));
+        bus.telemetry(json!([1, 2, 3]));
+        assert_eq!(bus.read(|s| s.telemetry.len()), DEVICES_KEPT, "an empty, a huge or no name is ignored");
+        let rx = bus.read(|s| s.telemetry["x0"]["rx"].as_f64()).unwrap();
+        assert!((now() - rx).abs() < 5.0, "rx is the arrival time, by this machine's clock");
+    }
+
+    #[test]
+    fn only_the_newest_jobs_are_kept_and_one_that_runs_is_never_dropped() {
+        let bus = Bus::new(json!({}));
+        bus.job(1, json!({"id": 1, "state": "running"}));
+        for id in 2..=(JOBS_KEPT as u64 + 50) {
+            bus.job(id, json!({"id": id, "state": "exited"}));
+        }
+        let ids: Vec<u64> = bus.read(|s| s.jobs.keys().copied().collect());
+        assert_eq!(ids.len(), JOBS_KEPT);
+        assert!(ids.contains(&1) && ids.contains(&(JOBS_KEPT as u64 + 50)), "the running one and the newest stay");
+        assert!(!ids.contains(&2), "the oldest finished one went");
     }
 
     #[test]
