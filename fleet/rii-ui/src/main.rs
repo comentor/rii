@@ -256,12 +256,12 @@ async fn run(a: Args) -> Result<()> {
         bail!("--zenoh needs a build with the zenoh feature: cargo build --release -p rii-ui --features zenoh");
     }
 
-    let port = a.listen.port();
-    let hosts = vec![format!("127.0.0.1:{port}"), format!("localhost:{port}"), format!("[::1]:{port}")];
-    let state = AppState { bus: bus.clone(), term, replay: replay_ctl, site: Arc::new(site_json), ortho, web_dir: a.web_dir.clone(), hosts: Arc::new(hosts), fleet: fleet_ref };
-    let app = router(state);
     let listener = tokio::net::TcpListener::bind(a.listen).await.with_context(|| format!("cannot listen on {}", a.listen))?;
-    let url = format!("http://{}", a.listen);
+    // The Host names come from the address actually bound (a port of 0 is whatever the system gave).
+    let bound = listener.local_addr().context("the address of the listener")?;
+    let state = AppState { bus: bus.clone(), term, replay: replay_ctl, site: Arc::new(site_json), ortho, web_dir: a.web_dir.clone(), hosts: Arc::new(allowed_hosts(bound)), fleet: fleet_ref };
+    let app = router(state);
+    let url = format!("http://{bound}");
     println!("rii-ui: {url}  (fleet: {}, flight: {flight})", if fleet_on { "agents" } else { "off" });
     if a.open {
         let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
@@ -269,6 +269,18 @@ async fn run(a: Args) -> Result<()> {
     }
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+/// The `Host` values this server answers to (DNS-rebinding guard): the loopback names on the bound port, and the bound
+/// address itself (`--listen 127.0.0.2:7800` is a loopback address too, and the page is then opened at that one).
+fn allowed_hosts(bound: SocketAddr) -> Vec<String> {
+    let port = bound.port();
+    let mut hosts = vec![format!("127.0.0.1:{port}"), format!("localhost:{port}"), format!("[::1]:{port}")];
+    let own = bound.to_string();
+    if !hosts.contains(&own) {
+        hosts.push(own);
+    }
+    hosts
 }
 
 fn router(state: AppState) -> Router {
@@ -458,9 +470,13 @@ mod tests {
     use tower::ServiceExt;
 
     fn app() -> Router {
+        app_for(vec!["127.0.0.1:7800".into()])
+    }
+
+    fn app_for(hosts: Vec<String>) -> Router {
         let bus = Arc::new(Bus::new(json!({})));
         let term = Arc::new(term::Term::new(term::TermCfg { rii: PathBuf::from("/nonexistent/rii"), root: PathBuf::from("/"), profile: term::Profile::Local, env: vec![], nodes: vec!["d1".into()], box_script: PathBuf::from("/nonexistent/fleet-box.sh"), ssh: PathBuf::from("/nonexistent/ssh"), host: String::new() }, bus.clone()));
-        router(AppState { bus, term, replay: None, site: Arc::new("{}".into()), ortho: None, web_dir: None, hosts: Arc::new(vec!["127.0.0.1:7800".into()]), fleet: None })
+        router(AppState { bus, term, replay: None, site: Arc::new("{}".into()), ortho: None, web_dir: None, hosts: Arc::new(hosts), fleet: None })
     }
 
     async fn status(req: axum::http::Request<Body>) -> StatusCode {
@@ -504,5 +520,23 @@ mod tests {
             assert!(h("content-security-policy").contains("script-src 'self'") && h("content-security-policy").starts_with("default-src 'self'"), "{path}");
             assert!(h("content-security-policy").contains("frame-ancestors 'none'") && h("x-frame-options") == "DENY", "{path}: no other page may frame this one");
         }
+    }
+
+    #[tokio::test]
+    async fn the_host_names_follow_the_address_that_is_bound() {
+        // any loopback address, and a port of 0 (the system picks one): the page still answers on what is bound
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bound = l.local_addr().unwrap();
+        assert_ne!(bound.port(), 0);
+        let hosts = allowed_hosts(bound);
+        assert_eq!(hosts, [format!("127.0.0.1:{}", bound.port()), format!("localhost:{}", bound.port()), format!("[::1]:{}", bound.port())]);
+        let other: SocketAddr = "127.0.0.2:7801".parse().unwrap();
+        let hosts = allowed_hosts(other);
+        assert!(hosts.contains(&"127.0.0.2:7801".to_string()) && hosts.contains(&"localhost:7801".to_string()), "{hosts:?}");
+        let get = |host: &str| axum::http::Request::get("/api/state").header("host", host).body(Body::empty()).unwrap();
+        assert_eq!(app_for(hosts.clone()).oneshot(get("127.0.0.2:7801")).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(app_for(hosts).oneshot(get("127.0.0.2:7800")).await.unwrap().status(), StatusCode::FORBIDDEN, "another port is another site");
+        let v6 = allowed_hosts("[::1]:7802".parse().unwrap());
+        assert_eq!(v6.iter().filter(|h| *h == "[::1]:7802").count(), 1, "no duplicate: {v6:?}");
     }
 }
