@@ -328,7 +328,7 @@ pub fn words(line: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-fn inside(root: &Path, given: &str) -> Result<PathBuf, String> {
+pub(crate) fn inside(root: &Path, given: &str) -> Result<PathBuf, String> {
     let p = Path::new(given);
     if given.starts_with('~') || p.is_absolute() || p.components().any(|c| !matches!(c, Component::Normal(_) | Component::CurDir)) {
         return Err(format!("'{given}': give a path inside the repository, relative to its root (like payloads/brain-v2)"));
