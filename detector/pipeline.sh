@@ -21,6 +21,7 @@ STEPS=${STEPS:-16000}
 PIXI=${PIXI:-$HOME/.pixi/bin/pixi}
 SCENES=scenes
 order=(scenes capture label train eval export demo)
+case " ${order[*]} " in *" $FROM "*) ;; *) echo "FROM=$FROM is not a step (one of: ${order[*]})" >&2; exit 2 ;; esac   # a typo used to skip every step and print "done"
 started=0
 log() { echo "[$(date +%H:%M:%S)] $*"; }
 mem_ok() {  # mem_ok <what> [its cap, MB]: available must stay >= 5 GB after the step takes its cap
