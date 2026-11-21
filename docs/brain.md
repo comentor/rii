@@ -117,6 +117,17 @@ The envelope:
   `Inbound` takes a message only if it is newer than the last one from that sender, renumbers
   `msg.seq` so it only grows across boots, and drops messages from another process with its own name.
 - Times inside (`t`, claim times, `leave_by`, `since`) are sim seconds on the sender's clock.
+- **What the gate holds a sender to.** The Zenoh plane has no authentication (see `--zenoh-open`), so `Inbound` only
+  keeps a sender to what a drone or a hub can be; it is not a defence against a hostile peer on a network you opened. A
+  drone speaks for itself only: `msg.from` must be the drone in the device name (`d3` sends `from: 3`), and a `hub` part
+  must come from a `hub-…` device (and, in a drone, from the hub of that name). No process relays another's state — every
+  one gossips its own, and a restarted process is heard again from its next message — so no honest message is dropped
+  by this. Every number must be finite and in range (times within 1e9 s, coordinates within 1e6 m, charge within
+  −1..2), `boot` may not lie more than ten minutes ahead of this machine's clock, and a process's `epoch` does not
+  change within a boot (a restart is a new boot). The gate keeps the order of at most 512 senders. The drops are
+  counted (`Inbound::dropped`: `invalid`, `foreign`) and the process says so on stderr, at most once in ten seconds.
+  Left open: a forger that uses a real device's name with a plausible `boot` ahead of the real one still outranks it
+  until the real one restarts.
 
 **Liveness.** patrol-core's `peer_timeout` is 5 sim s. A peer not heard for 5 s is dropped
 (`link.peer_lost`, naming the sector it held); its sector becomes free and is auctioned again the next time

@@ -236,7 +236,10 @@ impl DroneCore {
                 msgs.push(m);
             }
             if let Some(h) = e.hub {
-                self.hubs.insert(h.hub, (h, now));
+                // Only the hub itself speaks for its pads: a hub part under any other device name is not taken.
+                if self.site.hubs.iter().any(|s| s.id == h.hub && hub_name(&s.name) == e.device) {
+                    self.hubs.insert(h.hub, (h, now));
+                }
             }
         }
         let timeout = p.peer_timeout;
