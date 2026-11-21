@@ -132,8 +132,8 @@ case "$cmd" in
     IP=$(box_ip)
     EP=""; for p in 7751 7752 7753 7754 7741 7742; do EP="$EP --zenoh-connect tcp/$IP:$p"; done
     cat <<EOF
-On the Mac (repo root; builds rii-ui with the zenoh feature; the UI reads the bc site from RII_SITE):
-  pixi run cargo build --release --manifest-path fleet/Cargo.toml -p rii-ui --features zenoh
+On the Mac (repo root; builds the rii CLI, which the page's terminal runs, and rii-ui with the zenoh feature; the UI reads the bc site from RII_SITE):
+  pixi run cargo build --release --manifest-path fleet/Cargo.toml -p rii -p rii-ui --features rii-ui/zenoh
   RII_SITE=patrol/site-bc fleet/target/release/rii-ui --root . --zenoh --no-fleet --open$EP
   (or: RII_SITE=patrol/site-bc pixi run ui --zenoh --no-open -- $EP --no-fleet)
 Listening only (no UI):

@@ -52,13 +52,17 @@ running() { # every agent of the last start still alive
   [ "$n" -gt 0 ]
 }
 
-if [ "$FRESH" = 1 ] || ! running; then
+NO_FLEET=0   # `-- ... --no-fleet` (a page that only reads a remote swarm over Zenoh, e.g. swarm-box.sh ui): no local fleet is wanted
+for a in ${EXTRA[@]+"${EXTRA[@]}"}; do if [ "$a" = --no-fleet ]; then NO_FLEET=1; fi; done
+if [ "$NO_FLEET" = 1 ]; then
+  build
+elif [ "$FRESH" = 1 ] || ! running; then
   up # builds, starts 2 hubs + 4 drones, makes out/rii/token
 else
   build
   echo "the local fleet is running (pixi run ui --fresh for a clean one)"
 fi
-export RII_TOKEN="$(cat "$STATE/token")"
+[ "$NO_FLEET" = 1 ] || export RII_TOKEN="$(cat "$STATE/token")"
 
 ARGS=(--root "$ROOT" --listen "127.0.0.1:${RII_UI_PORT:-7800}")
 if [ "$ZENOH" = 1 ]; then
