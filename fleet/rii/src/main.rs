@@ -169,6 +169,21 @@ fn env_column(s: &DeviceState) -> String {
     }
 }
 
+/// What `rii rollout` exits with for a verdict (docs/interfaces.md). Every non-green verdict used to be 3, so a script
+/// could not tell a red pre-flight (nothing was touched) from a rolled-back rollout from a fleet that may be mixed.
+/// 1 is an error (rii could not do it) and 2 is the argument parser's: neither is a verdict.
+fn verdict_exit_code(verdict: &str) -> i32 {
+    match verdict {
+        "green" => 0,
+        "red-preflight" => 3,
+        "rolled-back" => 4,
+        "held" => 5,
+        "partial" => 6,
+        // `failed`, and anything a newer rii may add: not success, and the fleet may be mixed.
+        _ => 7,
+    }
+}
+
 #[tokio::main]
 async fn main() {
     if let Err(e) = real_main().await {
@@ -460,8 +475,9 @@ async fn real_main() -> Result<()> {
             let rec = rollout(&fleet, &RolloutOpts { payload: project, waves, model, wind, gust, light, skip_preflight, twin, site, quiet: false, direct }).await?;
             println!("rollout {} → {}{}", rec.n, rec.verdict.to_uppercase(), rec.reason.as_ref().map(|r| format!(" — {r}")).unwrap_or_default());
             println!("saved to {}", fleet.dir.join("rollouts").join(format!("{}.json", rec.n)).display());
-            if rec.verdict != "green" {
-                std::process::exit(3);
+            let code = verdict_exit_code(&rec.verdict);
+            if code != 0 {
+                std::process::exit(code);
             }
         }
         Cmd::System { node, packages, diff, json } => {
@@ -552,6 +568,19 @@ fn human_bytes(b: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_way_a_rollout_can_end_has_its_own_exit_code() {
+        let codes: Vec<(&str, i32)> = ["green", "red-preflight", "held", "rolled-back", "partial", "failed"].iter().map(|v| (*v, verdict_exit_code(v))).collect();
+        assert_eq!(codes[0], ("green", 0));
+        let mut seen = std::collections::BTreeSet::new();
+        for (v, c) in &codes {
+            assert!(seen.insert(*c), "{v} shares its exit code {c} with another verdict: {codes:?}");
+        }
+        // 1 is an error (rii could not do it), 2 is the argument parser's: neither is a verdict.
+        assert!(codes.iter().all(|(_, c)| *c == 0 || *c >= 3), "{codes:?}");
+        assert!(verdict_exit_code("a verdict from a newer rii") >= 3, "an unknown verdict is never success");
+    }
 
     #[test]
     fn a_lock_hash_that_is_not_ascii_does_not_panic_the_table() {
