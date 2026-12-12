@@ -243,7 +243,11 @@ impl Fleet {
                     }
                     taken += 1;
                 }
-                Ok(r) => failed.push(format!("{}: {}", hub.name, r.status())),
+                Ok(r) => {
+                    let status = r.status();
+                    let said = r.text().await.unwrap_or_default();
+                    failed.push(if said.trim().is_empty() { format!("{}: {status}", hub.name) } else { format!("{}: {status} — {}", hub.name, said.trim()) });
+                }
                 Err(e) => failed.push(format!("{}: not reachable ({})", hub.name, e.without_url())),
             }
         }

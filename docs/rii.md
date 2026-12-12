@@ -318,7 +318,11 @@ back on health (the way back of a way back would be the bad release). A separate
 reporting (so a long `pixi install` does not make the drone look lost). State survives a restart in
 `<root>/reconcile.json`. A `reconcile.json` that cannot be read is an error state like a broken `history.json`: the drone
 reports `broken` (with the file's name as the reason), reconciles nothing and leaves the file alone until the operator repairs or removes it
-(a missing file is a new device). The way back (the release and model it ran before) is written to `reconcile.json` before the switch, not after it:
+(a missing file is a new device). A hub treats its own record files the same way: a `desired/<device>.json` or `reports/<device>.json` that cannot be
+read is not "no record". The hub answers `500` with the file's name, emits `state.corrupt`, refuses (`409`) a desired record that would be
+written over it, and leaves the file for the operator (a broken report is the exception: the next report from the device replaces it, and
+the event says so); a list leaves the file out and says so; a drone whose hub answers like this reports `pending` with the hub's words as the
+reason. The way back (the release and model it ran before) is written to `reconcile.json` before the switch, not after it:
 an agent that dies between the switch and its record wakes up on a release nobody judged, sees the unfinished switch, and judges that
 release against the gate like any other (red → back to the release it had), instead of calling it "already on the desired state".
 

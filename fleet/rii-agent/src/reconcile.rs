@@ -89,20 +89,54 @@ impl App {
     fn store_dir(&self, what: &str) -> PathBuf {
         self.cfg.root.join(what)
     }
-    fn store_get<T: serde::de::DeserializeOwned>(&self, what: &str, device: &str) -> Option<T> {
-        serde_json::from_str(&std::fs::read_to_string(self.store_dir(what).join(format!("{device}.json"))).ok()?).ok()
+    /// The record of a device. `Ok(None)` only when there is no file. A file that cannot be read or parsed is an
+    /// error that names it, never "none": a hub that took a broken record for an absent one would answer its
+    /// drones "nothing desired" and let the next PUT write over what the operator wrote.
+    fn store_get<T: serde::de::DeserializeOwned>(&self, what: &str, device: &str) -> Result<Option<T>, String> {
+        read_record(&self.store_dir(what).join(format!("{device}.json")), what)
     }
-    fn store_all<T: serde::de::DeserializeOwned>(&self, what: &str) -> Vec<T> {
-        let mut v: Vec<(String, T)> = std::fs::read_dir(self.store_dir(what))
-            .map(|d| d.filter_map(|e| e.ok()).filter(|e| e.path().extension().is_some_and(|x| x == "json")).filter_map(|e| Some((e.file_name().to_string_lossy().into_owned(), serde_json::from_str(&std::fs::read_to_string(e.path()).ok()?).ok()?))).collect())
-            .unwrap_or_default();
-        v.sort_by(|a, b| a.0.cmp(&b.0));
-        v.into_iter().map(|(_, t)| t).collect()
+    /// Every record that can be read, by file name, and one line for each file that cannot.
+    fn store_all<T: serde::de::DeserializeOwned>(&self, what: &str) -> (Vec<T>, Vec<String>) {
+        let dir = self.store_dir(what);
+        let mut names: Vec<std::path::PathBuf> = match std::fs::read_dir(&dir) {
+            Ok(d) => d.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
+            Err(e) => return (vec![], vec![format!("{what}/ cannot be listed: {e}")]),
+        };
+        names.sort();
+        let (mut records, mut broken) = (vec![], vec![]);
+        for p in names {
+            match read_record(&p, what) {
+                Ok(Some(t)) => records.push(t),
+                Ok(None) => {}
+                Err(e) => broken.push(e),
+            }
+        }
+        (records, broken)
+    }
+    /// Says that a record of the store cannot be read: in the log and as an event, once per problem (the
+    /// callers are asked again every few seconds by every drone). The file is not touched.
+    async fn store_broken(&self, problem: &str) {
+        if self.fetch_said.lock().unwrap().insert(format!("store|{problem}")) {
+            self.say(format!("[agent] STORE BROKEN: {problem}")).await;
+            self.event("error", "state.corrupt", format!("the hub's store is broken: {problem}"), serde_json::json!({"error": problem}));
+        }
     }
     fn store_put(&self, what: &str, device: &str, json: &str) -> std::io::Result<()> {
         let dir = self.store_dir(what);
         std::fs::create_dir_all(&dir)?;
         write_atomic(&dir.join(format!("{device}.json")), json.as_bytes())
+    }
+}
+
+/// One record file. `what` is the store's directory (`desired`, `reports`), the name in the message is
+/// relative to the hub's root: where the file is on the hub is the operator's business, not the caller's.
+fn read_record<T: serde::de::DeserializeOwned>(path: &std::path::Path, what: &str) -> Result<Option<T>, String> {
+    let name = format!("{what}/{}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+    match std::fs::read_to_string(path) {
+        Ok(t) => serde_json::from_str(&t).map(Some).map_err(|e| format!("{name} is corrupt ({e})")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{name} cannot be read: {e}")),
     }
 }
 
@@ -122,15 +156,23 @@ async fn put_desired(State(app): State<App>, axum::extract::Path(device): axum::
         return Err(fail(StatusCode::BAD_REQUEST, format!("the record is for {}, the path says {device}", d.device)));
     }
     d.check_proto().map_err(|e| fail(StatusCode::BAD_REQUEST, e))?;
-    let (winner, stored) = {
+    let kept = {
         let _one = app.store_lock.lock().unwrap();
-        let cur: Option<Desired> = app.store_get("desired", &device);
-        match cur {
-            Some(c) if !d.wins_over(&c) => (c, false),
-            _ => {
+        match app.store_get::<Desired>("desired", &device) {
+            Err(e) => Err(e),
+            Ok(Some(c)) if !d.wins_over(&c) => Ok((c, false)),
+            Ok(_) => {
                 app.store_put("desired", &device, &serde_json::to_string_pretty(&d).unwrap()).map_err(oops)?;
-                (d, true)
+                Ok((d, true))
             }
+        }
+    };
+    // What is stored but cannot be read is something the operator wrote: it is not written over.
+    let (winner, stored) = match kept {
+        Ok(k) => k,
+        Err(e) => {
+            app.store_broken(&e).await;
+            return Err(fail(StatusCode::CONFLICT, format!("{e}; this hub stores nothing over it (repair or remove the file on the hub)")));
         }
     };
     if stored {
@@ -146,12 +188,25 @@ async fn put_desired(State(app): State<App>, axum::extract::Path(device): axum::
 
 async fn get_desired(State(app): State<App>, axum::extract::Path(device): axum::extract::Path<String>) -> Result<Json<Desired>, Fail> {
     hub_only(&app, Some(&device))?;
-    app.store_get("desired", &device).map(Json).ok_or_else(|| fail(StatusCode::NOT_FOUND, format!("no desired state for {device}")))
+    match app.store_get::<Desired>("desired", &device) {
+        Ok(Some(d)) => Ok(Json(d)),
+        Ok(None) => Err(fail(StatusCode::NOT_FOUND, format!("no desired state for {device}"))),
+        Err(e) => {
+            app.store_broken(&e).await;
+            Err(oops(e))
+        }
+    }
 }
 
+/// Every record that can be read. One file that cannot be must not hide the others from the operator, so it is
+/// left out of the list, and said (log, event) every time it is a new problem.
 async fn list_desired(State(app): State<App>) -> Result<Json<Vec<Desired>>, Fail> {
     hub_only(&app, None)?;
-    Ok(Json(app.store_all("desired")))
+    let (records, broken) = app.store_all::<Desired>("desired");
+    for e in &broken {
+        app.store_broken(&format!("{e}; left out of the list")).await;
+    }
+    Ok(Json(records))
 }
 
 async fn put_report(State(app): State<App>, axum::extract::Path(device): axum::extract::Path<String>, Json(r): Json<Report>) -> Result<Json<Report>, Fail> {
@@ -160,24 +215,47 @@ async fn put_report(State(app): State<App>, axum::extract::Path(device): axum::e
         return Err(fail(StatusCode::BAD_REQUEST, format!("the report is from {}, the path says {device}", r.device)));
     }
     r.check_proto().map_err(|e| fail(StatusCode::BAD_REQUEST, e))?;
-    let _one = app.store_lock.lock().unwrap();
-    match app.store_get::<Report>("reports", &device) {
-        Some(c) if c.at > r.at => Ok(Json(c)),
-        _ => {
-            app.store_put("reports", &device, &serde_json::to_string_pretty(&r).unwrap()).map_err(oops)?;
-            Ok(Json(r))
+    // A report is what the device says now, and it says it again every few seconds: unlike a desired record
+    // nobody wrote it by hand, so a broken one is replaced by the next (and said, so it is not silent).
+    let (winner, was_broken) = {
+        let _one = app.store_lock.lock().unwrap();
+        let (cur, was_broken) = match app.store_get::<Report>("reports", &device) {
+            Ok(c) => (c, None),
+            Err(e) => (None, Some(e)),
+        };
+        match cur {
+            Some(c) if c.at > r.at => (c, was_broken),
+            _ => {
+                app.store_put("reports", &device, &serde_json::to_string_pretty(&r).unwrap()).map_err(oops)?;
+                (r, was_broken)
+            }
         }
+    };
+    if let Some(e) = was_broken {
+        app.store_broken(&format!("{e}; replaced by the report just received")).await;
     }
+    Ok(Json(winner))
 }
 
 async fn get_report(State(app): State<App>, axum::extract::Path(device): axum::extract::Path<String>) -> Result<Json<Report>, Fail> {
     hub_only(&app, Some(&device))?;
-    app.store_get("reports", &device).map(Json).ok_or_else(|| fail(StatusCode::NOT_FOUND, format!("no report from {device}")))
+    match app.store_get::<Report>("reports", &device) {
+        Ok(Some(r)) => Ok(Json(r)),
+        Ok(None) => Err(fail(StatusCode::NOT_FOUND, format!("no report from {device}"))),
+        Err(e) => {
+            app.store_broken(&e).await;
+            Err(oops(e))
+        }
+    }
 }
 
 async fn list_reports(State(app): State<App>) -> Result<Json<Vec<Report>>, Fail> {
     hub_only(&app, None)?;
-    Ok(Json(app.store_all("reports")))
+    let (records, broken) = app.store_all::<Report>("reports");
+    for e in &broken {
+        app.store_broken(&format!("{e}; left out of the list")).await;
+    }
+    Ok(Json(records))
 }
 
 // ───────────────────────── the drone's side ─────────────────────────
@@ -221,6 +299,13 @@ impl App {
                     }
                 }
                 Ok(r) if r.status() == StatusCode::NOT_FOUND => answers.push((hub, None)),
+                // A hub that is up and says it cannot serve the record (its file is broken) is not a hub with no
+                // record: it is not sent the winner (read repair would be refused), and the drone says why.
+                Ok(r) if r.status().is_server_error() => {
+                    let status = r.status();
+                    let said = r.text().await.unwrap_or_default();
+                    unreadable = Some(format!("hub {} cannot serve the desired record ({status}): {}", hub.name, said.trim()));
+                }
                 _ => {}
             }
         }

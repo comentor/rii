@@ -561,6 +561,78 @@ async fn a_reconcile_file_that_cannot_be_read_is_an_error_state_not_a_fresh_star
     assert_eq!(on_disk(&w.drones[0]).as_deref(), Some(id.as_str()));
 }
 
+/// The text of a hub's events (what `GET /events` keeps), for a test to look in.
+async fn events_of(hub: &Hub) -> String {
+    reqwest::Client::new().get(format!("{}/events?follow=false&tail=256", hub.dev.url)).bearer_auth(TOKEN).send().await.unwrap().text().await.unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_desired_record_on_a_hub_that_cannot_be_read_is_an_error_not_an_absent_record() {
+    let w = world().await;
+    for d in ["d1", "d2"] {
+        w.fleet.write_desired(rii_proto::Desired { device: d.into(), release: Some(w.good.clone()), note: "by hand".into(), ..Default::default() }).await.unwrap();
+    }
+    // hub-a's file for d1 is cut (a full disk, a bad write): half a record.
+    let file = w.hubs[0].root.join("desired/d1.json");
+    let whole = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, &whole[..whole.len() / 2]).unwrap();
+    let cut = std::fs::read_to_string(&file).unwrap();
+    let http = reqwest::Client::new();
+    let hub_a = |path: &str| format!("{}{path}", w.hubs[0].dev.url);
+
+    // Asked for it, the hub says it cannot read it: not "there is none".
+    let get = http.get(hub_a("/desired/d1")).bearer_auth(TOKEN).send().await.unwrap();
+    assert_eq!(get.status(), 500, "a record that cannot be read is not a 404");
+    let said = get.text().await.unwrap();
+    assert!(said.contains("desired/d1.json") && said.contains("corrupt"), "{said}");
+
+    // A newer record is not written over it: the file is the operator's to repair or remove.
+    let newer = rii_proto::Desired { proto: rii_proto::RECORD_PROTO, device: "d1".into(), release: Some(w.good.clone()), generation: 99, set_at: 1.0, ..Default::default() };
+    let put = http.put(hub_a("/desired/d1")).bearer_auth(TOKEN).json(&newer).send().await.unwrap();
+    assert_eq!(put.status(), 409, "{}", put.text().await.unwrap_or_default());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), cut, "the broken file is left for the operator, not overwritten");
+
+    // The CLI writes to the hub that can: the other one takes it, and the one that refused says why.
+    let (_, failed) = w.fleet.write_desired(rii_proto::Desired { device: "d1".into(), release: Some(w.good.clone()), note: "again".into(), ..Default::default() }).await.unwrap();
+    assert!(failed.iter().any(|f| f.starts_with("hub-a") && f.contains("desired/d1.json")), "{failed:?}");
+
+    // The list has what can be read, and the hub says what it left out.
+    let list: Vec<rii_proto::Desired> = http.get(hub_a("/desired")).bearer_auth(TOKEN).send().await.unwrap().json().await.unwrap();
+    assert_eq!(list.iter().map(|d| d.device.as_str()).collect::<Vec<_>>(), ["d2"]);
+    let events = events_of(&w.hubs[0]).await;
+    assert!(events.contains("state.corrupt") && events.contains("desired/d1.json"), "the hub says it in its events: {events}");
+
+    // The drone (its home hub is hub-a) does not take the silence for "nothing desired": it says what the hub told it.
+    until("d1 to say what hub-a holds", || async { w.fleet.report_of("d1").await.is_some_and(|r| r.reason.as_deref().unwrap_or("").contains("hub-a") && r.reason.as_deref().unwrap_or("").contains("desired/d1.json")) }).await;
+
+    // Removing the file is the repair: the hub has no record for d1, and takes the next one.
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(http.get(hub_a("/desired/d1")).bearer_auth(TOKEN).send().await.unwrap().status(), 404);
+    let put = http.put(hub_a("/desired/d1")).bearer_auth(TOKEN).json(&newer).send().await.unwrap();
+    assert!(put.status().is_success(), "{}", put.status());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_report_on_a_hub_that_cannot_be_read_is_said_and_then_replaced_by_the_next_one() {
+    let tmp = TempDir::new().unwrap();
+    let hub = hub(tmp.path(), "hub-x").await;
+    std::fs::create_dir_all(hub.root.join("reports")).unwrap();
+    std::fs::write(hub.root.join("reports/d9.json"), "{\"device\": \"d9\", \"at\"").unwrap();
+    let http = reqwest::Client::new();
+    let get = http.get(format!("{}/reports/d9", hub.dev.url)).bearer_auth(TOKEN).send().await.unwrap();
+    assert_eq!(get.status(), 500, "a report that cannot be read is not a 404");
+    assert!(get.text().await.unwrap().contains("reports/d9.json"));
+    // A report is what the device says now, and it says it again every few seconds: the next one replaces
+    // the broken file, and the hub says that it did.
+    let report = rii_proto::Report { proto: rii_proto::RECORD_PROTO, device: "d9".into(), at: 5.0, state: "idle".into(), ..Default::default() };
+    let put = http.put(format!("{}/reports/d9", hub.dev.url)).bearer_auth(TOKEN).json(&report).send().await.unwrap();
+    assert!(put.status().is_success(), "{}", put.status());
+    let got: rii_proto::Report = http.get(format!("{}/reports/d9", hub.dev.url)).bearer_auth(TOKEN).send().await.unwrap().json().await.unwrap();
+    assert_eq!(got, report);
+    let events = events_of(&hub).await;
+    assert!(events.contains("state.corrupt") && events.contains("reports/d9.json"), "{events}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_record_tells_the_drone_how_long_to_wait_for_its_first_report() {
     let w = world().await;
