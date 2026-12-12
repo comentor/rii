@@ -582,6 +582,17 @@ mod tests {
         assert!(verdict_exit_code("a verdict from a newer rii") >= 3, "an unknown verdict is never success");
     }
 
+    /// The README tells a script what to expect; it said "3 on anything but green" long after the codes were split.
+    #[test]
+    fn the_readme_gives_the_exit_code_of_every_verdict() {
+        let readme = include_str!("../../../README.md");
+        for v in ["green", "red-preflight", "rolled-back", "held", "partial", "failed"] {
+            let claim = format!("`{}` {v}", verdict_exit_code(v));
+            assert!(readme.contains(&claim), "the README does not say {claim}");
+        }
+        assert!(!readme.contains("exits with 3 on anything"), "the README still claims every non-green verdict is 3");
+    }
+
     #[test]
     fn a_lock_hash_that_is_not_ascii_does_not_panic_the_table() {
         assert_eq!(lock_prefix("0123456789abcdef"), "0123456789ab");
