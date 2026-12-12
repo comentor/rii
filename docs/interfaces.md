@@ -202,9 +202,12 @@ token), `--replay DIR` (another twin run; default `out/ui/twin`, made once), `--
 the release's own `sortie-timeout-seconds` + `dock-timeout-seconds` (+120 s; the record carries them) or 3000 s, never while the
 rii this page started still runs, and `run`/`rollout`/`preflight` accept only `payloads/brain-px4*`. `--repo DIR` is where rii runs
 and `payloads/` is (default `--root`); `--root` is the fleet's folder (fleet file, `rollouts/`). The live row's last chosen model and
-light are kept in the browser and corrected by the reply to `live status`; with light `evening` the map photo is dimmed. A canary
-badge and a drone's red health chips are shown only while nothing newer landed on it (a `rii run` of this page that ended 0 after the
-rollout began, or its release id seen to change after the rollout ended).
+light are kept in the browser and corrected by the reply to `live status`; with light `evening` the map photo is dimmed. A drone's card
+wears a `CANARY` badge only while it is the canary of a rollout that is still running; a finished, rolled-back or interrupted rollout
+leaves no badge (the rollout panel keeps that record). The badge and a drone's red health chips are shown only while nothing newer
+landed on it (a `rii run` of this page that ended 0 after the rollout began, or its release id seen to change after the rollout ended).
+The card's header is one line: the name, the state, the battery and `sys` keep their width, and the badges that come and go (canary,
+human, no data) are cut with an ellipsis before they push `sys` out of the card.
 
 | Method · path | Answer |
 |---|---|

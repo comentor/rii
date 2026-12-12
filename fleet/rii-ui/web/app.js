@@ -638,13 +638,14 @@
     const f = S.fleet[name];
     const st = f && f.state;
     const lr = latestRollout();
-    const canary = lr && lr.canary === name && !outdatedBy(name, lr);
-    const live = canary && verdictOf(lr) === 'running';
+    // The badge says what this drone is doing in a rollout that is going. Once the rollout is over (done, rolled back,
+    // interrupted) the drone is a drone again: the rollout panel keeps the record, the card does not wear it.
+    const canary = !!(lr && lr.canary === name && verdictOf(lr) === 'running' && !outdatedBy(name, lr));
     const human = t && (t.human === true || t.state === 'MANUAL');
     let h = `<div class="card-h">${devIcon(name, 'di-card')}<span class="name">${esc(name)}</span>`;
     h += t && t.state ? `<span class="badge bs-${esc(t.state)}" title="${esc(STATE_NOTE[t.state] || '')}">${esc(t.state)}</span>` : '<span class="badge ghost">no flight data</span>';
     h += noDataBadge(t);
-    if (canary) h += `<span class="badge canary ${live ? 'live' : ''}" title="the canary of rollout ${lr.n}">CANARY${live ? '' : ' #' + lr.n}</span>`;
+    if (canary) h += `<span class="badge canary" title="the canary of rollout ${lr.n}, which is still running">CANARY</span>`;
     if (human) h += '<span class="badge human" title="a person flies this drone">HUMAN IN CONTROL</span>';
     if (t && t.battery != null) {
       const b = t.battery;

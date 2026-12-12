@@ -268,6 +268,11 @@ button { cursor: pointer; }
 .card .batt .bar { width: 34px; height: 8px; }
 .card-h { flex-wrap: nowrap; overflow: hidden; }
 .card .badge { font-size: 11px; }
+/* The header is one line, and it must never push the battery or the sys button out of the card. The name, the state, the battery
+   and sys keep their width; the badges that come and go (canary, human, no data) give way first and are cut with an ellipsis
+   (their title holds the whole text). */
+.card-h .badge.canary, .card-h .badge.human, .card-h .badge.nodata { flex: 0 1 auto; min-width: 2.5em; overflow: hidden; text-overflow: ellipsis; }
+.card-h .name, .card-h .badge[class*="bs-"], .card-h .batt, .card-h .sysb { flex: none; }
 .cmp { display: flex; align-items: center; gap: 6px; margin-top: 5px; flex-wrap: wrap; }
 .cmp .hc { font-size: 12px; }
 .cmp-loc { color: var(--muted); font: 12px var(--mono); }
@@ -313,8 +318,7 @@ button { cursor: pointer; }
   white-space: nowrap;
 }
 .badge.ghost { background: transparent; color: var(--muted); border: 1px solid var(--border-2); padding: 2px 5px; }
-.badge.canary { background: transparent; color: #f5c451; border: 1px solid #f5c451; padding: 2px 5px; }
-.badge.canary.live { background: #f5c451; color: #0b0e12; }
+.badge.canary { background: #f5c451; color: #0b0e12; }
 .badge.human { background: var(--pink); }
 .badge.nodata { background: var(--amber); color: #0b0e12; }
 .badge.red { background: var(--red); }
