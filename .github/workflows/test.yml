@@ -1,0 +1,64 @@
+name: Test
+
+# Every push and every pull request, on linux-64: the whole Rust workspace (the brain, the fleet manager, the
+# twin, and the story tests that fly six real agents on localhost), the Python payload tests, and a secret scan.
+# Nothing here needs a secret, and nothing here is deployed.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: pixi run test (linux-64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # pixi installs Rust, Python and the rest from pixi.lock; --locked fails if the lock is out of date
+      - uses: prefix-dev/setup-pixi@9936258fee697aff89b3fed6ca1f80a382ef694e # v0.11.3
+        with:
+          pixi-version: v0.86.0
+          locked: true
+          cache: true
+      # a cold build of the workspace is the slow part; the cache keeps the crates and the release target
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            fleet/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('fleet/Cargo.lock', 'pixi.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+      - name: Rust tests of the whole workspace
+        run: pixi run test
+      - name: Payload tests
+        run: pixi run test-payloads
+
+  secrets:
+    name: Secret scan (gitleaks)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # gitleaks v8.30.1, pinned by digest; scans the whole history, not just this commit
+      - name: gitleaks
+        run: |
+          docker run --rm \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
+            -v "$PWD:/repo" \
+            ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+            git /repo --no-banner --redact --verbose
