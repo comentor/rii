@@ -560,8 +560,9 @@ ssh error, goes to the terminal panel like any preset. Nothing typed on the page
   intervals reach 0.15–0.23 / km. That is near the 0.15 budget.
 - **No real device, no rollout.** The model has not run on a real drone computer, and perception-boat has
   not been rolled out through rii. Only its health check was run by hand, on the laptop and on the box. The
-  fleet's model rollouts still ship only the toml numbers to the twin, not the ONNX. demo-three was not run
-  end to end with the new numbers; only the canary's twin line was.
+  fleet's model rollouts still ship only the toml numbers to the twin, not the ONNX. demo-three was run end
+  to end with these numbers on 2026-12-12 (all seven verdicts as expected: boat-good green, boat-evening-blind
+  rolled back by the canary on false alarms), on a laptop.
 - **Retrain in one go.** `run_all.sh` was not run as one call from scratch. Its parts were: sync, scene
   building, capture, and `pipeline.sh` with `FROM=train`.
 - **Box CPU latency.** On the box CPU, p95 latency exceeds the 50 ms policy bound under heavy load (72–127 ms
