@@ -961,6 +961,7 @@
       else text = `fetching from ${hubOf || home || 'a hub'}${hubOf ? ' ✓' : ''}`;
       if (fetched && !healthStep && !updated && st.env !== 'active') text = `fetched from ${hubOf || 'a hub'} · switching`;
     }
+    if (mk('device.current')) return { st, text: 'already runs it · nothing was written to it, nothing was judged', pips: STAGES.map((x) => x[0]), bad: false };
     const heldStep = mine.find((x) => x.kind === 'device.held');
     if (heldStep) return { st, text: `held by the compatibility gate · ${String(heldStep.what || '').replace(/^(HELD, no desired state written|held): /, '')}`, pips: STAGES.map((x) => x[0]), bad: false };
     if (mk('device.deferred') && !rolled) { text = 'away from the pad · will catch up when it docks'; bad = false; }
@@ -998,6 +999,7 @@
   const PLAIN = {
     'release.desired': (s) => `${s.device} is now meant to run ${(/release (\w+)/.exec(s.what || '') || [])[1] ? shortId((/release (\w+)/.exec(s.what))[1]) : 'the new release'}${genOf(s) ? ` (generation ${genOf(s)})` : ''}; written to the hubs`,
     'device.deferred': (s) => `${s.device} was away from the pad. It will catch up when it docks; this is not a failure`,
+    'device.current': (s) => `${s.device} already runs it. Nothing was written to it and it was not judged`,
     'rollback.self': (s) => `${s.device} went back to its previous release by itself: ${String(s.what || '').replace(/^the drone judged itself and went back on its own: /, '')}`,
     'rollback.pending': (s) => `${s.device} is away. The rollback waits for it on the hubs; it goes back when it docks and never fetches the rejected release`,
     'rollout.partial': (s) => `Partial: ${partialWords(s)}`,
@@ -1017,8 +1019,8 @@
     if (hold) parts.push(`held (the gate: they do NOT converge until the device or the release changes): ${hold[1]}`);
     return parts.join('; ');
   }
-  const PLAIN_ICON = { 'release.desired': '→', 'device.deferred': '◷', 'rollback.self': '↺', 'rollback.pending': '◷', 'rollout.partial': '◐', 'rollout.requires': '≥', 'device.held': '⊘', 'rollout.held': '⊘' };
-  const PLAIN_CLS = { 'release.desired': '', 'device.deferred': 'wait', 'rollback.self': 'warn', 'rollback.pending': 'wait', 'rollout.partial': 'wait', 'rollout.requires': '', 'device.held': 'warn', 'rollout.held': 'warn' };
+  const PLAIN_ICON = { 'release.desired': '→', 'device.current': '=', 'device.deferred': '◷', 'rollback.self': '↺', 'rollback.pending': '◷', 'rollout.partial': '◐', 'rollout.requires': '≥', 'device.held': '⊘', 'rollout.held': '⊘' };
+  const PLAIN_CLS = { 'release.desired': '', 'device.current': '', 'device.deferred': 'wait', 'rollback.self': 'warn', 'rollback.pending': 'wait', 'rollout.partial': 'wait', 'rollout.requires': '', 'device.held': 'warn', 'rollout.held': 'warn' };
   function stepsHtml(r) {
     const all = (r.steps || []).filter((s) => PLAIN[s.kind]);
     if (!all.length) return '';

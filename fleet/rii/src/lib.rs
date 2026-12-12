@@ -1136,6 +1136,19 @@ async fn baseline_of(fleet: &Fleet, d: &Device) -> Result<(Option<String>, Optio
     }
 }
 
+/// Whether a drone already runs what the rollout would put on it: its newest report is fresh and says it is settled
+/// (`converged`, or `idle` when no hub holds a record for it) on exactly the release and model the hubs mean it to
+/// run (`before`), and the artifact is one of the two. A record written for such a drone changes nothing on it: the
+/// agent says "already on the desired release and model" and keeps the payload running, so the health it reports is
+/// from a sortie flown before this rollout's scenario. A model rollout reads that health as the new model's, and a
+/// number the old scenario did not fly (false alarms, in a code rollout's world with no boats) is missing from it.
+async fn already_runs(fleet: &Fleet, d: &Device, is_model: bool, id: &str, before: &(Option<String>, Option<String>)) -> bool {
+    let Some(r) = fleet.report_of(&d.name).await else { return false };
+    let fresh = now() - r.at <= fleet.presence_window as f64;
+    let artifact = if is_model { &before.1 } else { &before.0 };
+    fresh && matches!(r.state.as_str(), "converged" | "idle") && r.release == before.0 && r.model == before.1 && artifact.as_deref() == Some(id)
+}
+
 /// A payload whose health is measured by timing (perception) is checked one device at a time: the
 /// pixi install and the start-up of the next device would otherwise run in the same minutes as the
 /// measurement of the one before, and `model_latency_ms` would go red for a reason that is not the release's.
@@ -1225,6 +1238,18 @@ async fn waves_pull<'a>(run: &mut Run<'_>, all_drones: &[&'a Device], cfg: &rii_
         before.insert(d.name.clone(), baseline_of(fleet, d).await?);
     }
     let kind = if is_model { "model" } else { "code" };
+    // A drone that already runs the artifact is left alone: no record is written (so it is not `touched`, and a
+    // rollback never goes near it), it is not in a wave, and nothing is judged for it. The waves are of the others.
+    let mut todo: Vec<&'a Device> = Vec::new();
+    for d in drones {
+        if already_runs(fleet, d, is_model, id, &before[&d.name]).await {
+            run.step(&d.name, "device.current", format!("already runs {kind} {id}: no record written for it, no sortie flown, nothing judged"));
+        } else {
+            todo.push(*d);
+        }
+    }
+    let nothing_to_do = todo.is_empty() && !drones.is_empty();
+    let drones: &[&'a Device] = &todo;
     let mut deferred: Vec<String> = Vec::new();
     let mut queue = drones.iter().copied();
     for (wi, size) in waves.iter().enumerate() {
@@ -1314,7 +1339,13 @@ async fn waves_pull<'a>(run: &mut Run<'_>, all_drones: &[&'a Device], cfg: &rii_
     }
     if deferred.is_empty() && run.held.is_empty() {
         run.rec.verdict = "green".into();
-        run.step("", "rollout.green", "rollout green: the whole fleet is on the new artifact");
+        if nothing_to_do {
+            let why = format!("nothing to roll out: every drone already runs this {kind}; no record was written, no sortie flown, nothing judged");
+            run.step("", "rollout.green", format!("rollout green: {why}"));
+            run.rec.reason = Some(why);
+        } else {
+            run.step("", "rollout.green", "rollout green: the whole fleet is on the new artifact");
+        }
     } else {
         run.rec.verdict = "partial".into();
         let mut parts = vec![];

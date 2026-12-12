@@ -176,7 +176,7 @@ The full list is in [`docs/limits.md`](docs/limits.md). The ones that matter mos
 - **Where `rii` stops.** It installs what sits in a release folder and reads the host. It changes no OS image, bootloader,
   kernel, driver, or flight-controller firmware and parameters. Environments come from the public conda channels, not from the
   hub. No offline bundle.
-- **The canary is always the first drone**, flies one sortie, and there is no soak time.
+- **The canary is always the first drone** that has something to change, flies one sortie, and there is no soak time. A rollout of what every drone already runs is `green` without flying or judging anything.
 - **An orphaned sector may stay unpatrolled.** On the Nanaimo site the brains, flying simulated drones, retook a dead drone's sector within 490 to
   670 s in most runs, in 1544 s once, and in some runs nobody had after 2700 s.
 - **The sector-age bound catches nothing yet.** On 30-minute runs no bound below 1800 s separated a good brain from a bad one.

@@ -124,7 +124,7 @@ history; today it is a boat-detector parameter file (`payloads/models/boat-good.
    event is `release.fetch`. `rii status` shows the hub's real cache (releases · models · bytes), and
    `GET /system` shows the same in the `cache` field. `rii rollout --direct` keeps the old path (the CLI sends
    the bytes to every drone) for a fleet without hubs.
-3. **Wave 1 is the canary** (the first drone of the fleet). It is updated only when `docked = true`. Before
+3. **Wave 1 is the canary** (the first drone of the fleet that has something to change, see "A drone that already runs it" below). It is updated only when `docked = true`. Before
    that, a scenario is put on the device (`PUT /scenario`: wind, seed 1, the neighbours' logic, light). We wait
    for a health report written under the new release already and check it against the bounds; the library
    versions and the note from the report are printed.
@@ -349,6 +349,18 @@ rolled back meanwhile, the CLI writes the previous release to deferred drones to
 `rollback.pending`), so a late drone gets the rolled-back state and never fetches the bad release.
 A canary that cannot be reached aborts and rolls back the rollout. Tests: `a_drone_that_was_away_converges_...`,
 `a_drone_that_shows_up_after_a_rollback_...`.
+
+**A drone that already runs it.** A record that names what a drone already runs changes nothing on it: the agent answers
+"already on the desired release and model" and keeps the payload flying, so the newest health is from a sortie flown before the record.
+The gate would read that health as the new artifact's. For a model that is the usual case after a code rollout: its sorties fly no boats,
+so `false_alarms` is `null`, and the gate says "no number, must be <= 2 (required, not reported)" and rolls the fleet back over a number
+that was never going to be there. So the CLI looks first. A drone is left out when its fresh report says it is settled (`converged`, or
+`idle` when no hub holds a record for it) on exactly the release and model the hubs mean it to run, and the artifact is one of the two.
+It gets the step `device.current` and nothing else: no record, no wave, no judgement, and a rollback never touches it. The waves are of
+the other drones, and the canary is the first of them. When no drone is left the rollout is `green` with the reason "nothing to roll out"
+(it flew and judged nothing, see `limits.md`). `--direct` always delivers, and the agent drops the old health report when it does, so
+it waits for a fresh sortie. Tests: `a_rollout_of_the_model_every_drone_already_runs_...`, `a_drone_that_already_runs_the_model_...`,
+`a_rollout_of_the_release_every_drone_already_runs_...`.
 
 **Perception payloads are checked one device at a time.** When `model_latency_ms` is required, the wave
 writes and judges one drone, then the next, so several drones on one laptop do not slow each other and

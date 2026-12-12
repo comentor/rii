@@ -764,3 +764,128 @@ async fn the_records_carry_their_protocol_version_and_a_later_one_is_refused_not
     let r = w.fleet.report_of("d1").await.unwrap();
     assert_eq!(r.state, "pending", "the operator wrote something newer that it has not made so: {r:?}");
 }
+
+/// A payload that flies the way the stub does: a sortie reads the scenario and the model when it starts, takes
+/// its time, and reports when it lands. It reports `false_alarms` only when the scenario it started under has a
+/// light (boats for the detector to flag): a code rollout sends none, so under it the number is `null`.
+const BOATS: &str = r#"#!/bin/sh
+while true; do
+  LIGHT=$(sed -n 's/.*"light": *"\([^"]*\)".*/\1/p' "$RII_WORK/scenario.json" 2>/dev/null)
+  MODEL=$(tr -d '[]"' < "$RII_ROOT/model-history.json" 2>/dev/null | awk -F, '{print $NF}')
+  sleep 1.5
+  if [ -n "$MODEL" ]; then MJ="\"$MODEL\""; else MJ=null; fi
+  if [ -n "$MODEL" ] && [ -n "$LIGHT" ]; then FA=1; else FA=null; fi
+  printf '{"release":"%s","model":%s,"sortie":1,"at":0,"numbers":{"min_landing_charge":0.25,"false_alarms":%s}}' "$RII_RELEASE" "$MJ" "$FA" > "$RII_WORK/health.json.tmp"
+  mv "$RII_WORK/health.json.tmp" "$RII_WORK/health.json"
+done
+"#;
+
+/// The boats project: what a model rollout is judged by (`false_alarms` is bounded, and a model rollout requires it).
+fn boats_project(dir: &Path) -> PathBuf {
+    let p = dir.join("boats");
+    std::fs::create_dir_all(&p).unwrap();
+    std::fs::write(
+        p.join("pixi.toml"),
+        r#"[tool.rii]
+entrypoint = ["sh", "run.sh"]
+stop-timeout-seconds = 2
+waves = [1, 1]
+sortie-timeout-seconds = 10
+dock-timeout-seconds = 5
+require = ["min_landing_charge"]
+[tool.rii.files]
+include = ["run.sh"]
+[tool.rii.health]
+min_landing_charge = { min = 0.18 }
+false_alarms = { max = 2 }
+"#,
+    )
+    .unwrap();
+    std::fs::write(p.join("run.sh"), BOATS).unwrap();
+    p
+}
+
+/// Puts the boats release on every drone and the model on the first `with_model` of them, and waits until each
+/// has flown a sortie under it, with no boats (no scenario has sent a light yet): the state a fleet is in after a
+/// code rollout. Returns the project, the model file and the model's id.
+async fn fly_boats(w: &World, with_model: usize) -> (PathBuf, PathBuf, String) {
+    let project = boats_project(w.tmp.path());
+    let (bytes, release) = pack(&project).unwrap();
+    let model = b"a boat that is not a wake".to_vec();
+    let model_id = format!("{}-boat-good.toml", hash_id(&model));
+    let file = w.tmp.path().join("boat-good.toml");
+    std::fs::write(&file, &model).unwrap();
+    for (i, d) in w.drones.iter().enumerate() {
+        w.fleet.send_release(&d.dev, &bytes, &release, true).await.unwrap();
+        if i < with_model {
+            w.fleet.send_model(&d.dev, &model, "boat-good.toml").await.unwrap();
+        }
+    }
+    for (i, d) in w.drones.iter().enumerate() {
+        let want_model = if i < with_model { Some(model_id.clone()) } else { None };
+        let want_release = Some(release.clone());
+        until(&format!("{} to report a sortie under the boats release", d.dev.name), || async {
+            w.fleet.report_of(&d.dev.name).await.is_some_and(|r| r.health.is_some_and(|h| h.release == want_release && h.model == want_model))
+        })
+        .await;
+        let h = w.fleet.report_of(&d.dev.name).await.unwrap().health.unwrap();
+        assert_eq!(h.numbers.get("false_alarms"), Some(&None), "the sortie flew no boats, so it has no false alarms to report: {h:?}");
+    }
+    (project, file, model_id)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollout_of_the_model_every_drone_already_runs_writes_nothing_and_is_not_rolled_back() {
+    let w = world().await;
+    let (project, file, _) = fly_boats(&w, 2).await;
+    let mut o = opts(project, false);
+    o.model = Some(file);
+    let rec = rollout(&w.fleet, &o).await.unwrap();
+    assert_eq!(rec.verdict, "green", "a model the fleet already runs is not a rollback over a number its last sortie could not have: {:?}", rec.reason);
+    assert!(rec.reason.as_deref().unwrap_or("").contains("nothing to roll out"), "the record says it was nothing: {:?}", rec.reason);
+    let said = |kind: &str| rec.steps.iter().filter(|s| s.kind == kind).map(|s| s.device.clone()).collect::<Vec<_>>();
+    assert_eq!(said("device.current"), ["d1", "d2"], "{:?}", rec.steps);
+    for kind in ["release.desired", "wave.start", "health.red", "health.green", "rollback.done"] {
+        assert!(said(kind).is_empty(), "{kind} in a rollout that had nothing to do: {:?}", rec.steps);
+    }
+    assert_eq!(rec.canary, None, "no drone was the canary");
+    for d in &w.drones {
+        assert!(w.fleet.desired_of(&d.dev.name).await.0.is_none(), "nothing was written for {}", d.dev.name);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drone_that_already_runs_the_model_is_left_out_of_the_waves_of_the_others() {
+    let w = world_n(3).await;
+    let (project, file, model_id) = fly_boats(&w, 1).await;
+    let mut o = opts(project, false);
+    o.model = Some(file);
+    let rec = rollout(&w.fleet, &o).await.unwrap();
+    assert_eq!(rec.verdict, "green", "{:?}", rec.reason);
+    // d1 is left alone; the canary is the first drone that has something to change, and the waves are of the rest.
+    assert_eq!(rec.canary.as_deref(), Some("d2"));
+    let steps_of = |d: &str| rec.steps.iter().filter(|s| s.device == d).map(|s| s.kind.as_str()).collect::<Vec<_>>();
+    assert_eq!(steps_of("d1"), ["device.current"], "{:?}", rec.steps);
+    assert!(w.fleet.desired_of("d1").await.0.is_none(), "nothing was written for the drone that runs it");
+    for d in ["d2", "d3"] {
+        assert!(steps_of(d).contains(&"health.green"), "{d} was judged: {:?}", steps_of(d));
+        assert_eq!(w.fleet.desired_of(d).await.0.unwrap().model.as_deref(), Some(model_id.as_str()), "{d} was written the model");
+    }
+    let waves: Vec<String> = rec.steps.iter().filter(|s| s.kind == "wave.start").map(|s| s.what.clone()).collect();
+    assert_eq!(waves.len(), 2, "{waves:?}");
+    assert!(waves[0].ends_with("d2") && waves[1].ends_with("d3"), "{waves:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollout_of_the_release_every_drone_already_runs_writes_nothing() {
+    let w = world().await;
+    let again = w.tmp.path().join("good");
+    assert_eq!(pack(&again).unwrap().1, w.good, "the same files are the same release");
+    let rec = rollout(&w.fleet, &opts(again, false)).await.unwrap();
+    assert_eq!(rec.verdict, "green", "{:?}", rec.reason);
+    assert!(rec.reason.as_deref().unwrap_or("").contains("nothing to roll out"), "{:?}", rec.reason);
+    assert_eq!(rec.steps.iter().filter(|s| s.kind == "device.current").count(), 2, "{:?}", rec.steps);
+    for d in &w.drones {
+        assert!(w.fleet.desired_of(&d.dev.name).await.0.is_none(), "nothing, not even a scenario, was written for {}", d.dev.name);
+    }
+}
