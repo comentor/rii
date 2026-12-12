@@ -756,6 +756,10 @@ pub struct Gate {
     pub bounds: BTreeMap<String, Bound>,
     #[serde(default)]
     pub require: Vec<String>,
+    /// How long, in seconds after a switch, the device waits for the first health report of the new payload
+    /// before it goes back by itself. The CLI sends twice the sortie timeout. `None`: the device's own limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settle_seconds: Option<u64>,
 }
 
 /// What a drone tells its hubs: where it is against the desired state, and its latest health. The hub

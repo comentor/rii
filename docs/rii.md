@@ -296,7 +296,13 @@ hubs, only while it may switch (`docked`, or the payload is not running at all, 
 exception: a dead payload may be replaced). Airborne, it asks and switches nothing, and a switch that was
 started on the pad is stopped at the last moment if the drone took off while the environment was made ready. If the newest record
 differs from what it runs it fetches (the existing hash-checked path), installs, switches, flies its
-sortie, then evaluates its own health with the record's gate and POSTs the report. A separate loop keeps
+sortie, then evaluates its own health with the record's gate and POSTs the report. The report must be newer than the
+switch (by the time of `health.json`), and it must come: the gate carries `settle_seconds` (the CLI sends twice the
+sortie timeout; 1800 s when a record has none), and a payload that has sent nothing by then is red like one that reports
+a bad number, so a drone that nobody watches any more still goes back by itself. A record **without a gate** (the way
+back of a rollout, a record written by hand) is settled once the payload has reported, but the report's reason says
+`no gate in the record: the health was not held to any bound`: it is not shown as a green verdict, and it is never rolled
+back on health (the way back of a way back would be the bad release). A separate loop keeps
 reporting (so a long `pixi install` does not make the drone look lost). State survives a restart in
 `<root>/reconcile.json`. A `reconcile.json` that cannot be read is an error state like a broken `history.json`: the drone
 reports `broken` (with the file's name as the reason), reconciles nothing and leaves the file alone until the operator repairs or removes it

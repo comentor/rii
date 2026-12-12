@@ -1847,7 +1847,7 @@ esac
 
     /// The gate of a record: the landing charge must be at least 0.18.
     fn charge_gate() -> rii_proto::Gate {
-        rii_proto::Gate { bounds: [("min_landing_charge".to_string(), rii_proto::Bound { min: Some(0.18), max: None })].into(), require: vec!["min_landing_charge".into()] }
+        rii_proto::Gate { bounds: [("min_landing_charge".to_string(), rii_proto::Bound { min: Some(0.18), max: None })].into(), require: vec!["min_landing_charge".into()], ..Default::default() }
     }
 
     #[tokio::test]
@@ -1923,5 +1923,93 @@ esac
         app.stop(&mut inner).await;
         drop(inner);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A drone on release `b` (a `reporter` of `charge`) with the way back `a`, and the progress file of an agent
+    /// that switched to `b` for generation 2 and is settling it. `gate` is the record's gate as JSON.
+    async fn settling_on_b(tag: &str, charge: &str, gate: serde_json::Value, switched_ago: f64) -> (PathBuf, App, String, String) {
+        let (d, app) = test_app(tag, Kind::Drone, vec![]);
+        fake_pixi(&d);
+        let (a_bytes, a) = sleeper(&d, "a", false);
+        let (b_bytes, b) = reporter(&d, "b", charge);
+        let _ = install_release(&app, &a_bytes, a.clone(), true, false).await.map_err(|e| e.1).unwrap();
+        let _ = install_release(&app, &b_bytes, b.clone(), true, false).await.map_err(|e| e.1).unwrap();
+        std::fs::write(app.work().join("docked"), "1").unwrap();
+        wait_for(&app.work().join("health.json")).await;
+        let mut want = serde_json::to_value(Desired { device: "d".into(), generation: 2, release: Some(b.clone()), ..Default::default() }).unwrap();
+        want["gate"] = gate;
+        let left = serde_json::json!({"seen": want, "handled": 2, "phase": "settling", "attempt": 2, "prev_release": a, "switched_at": now() - switched_ago});
+        std::fs::write(d.join("reconcile.json"), left.to_string()).unwrap();
+        (d, app, a, b)
+    }
+
+    fn rstate_of(d: &Path) -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(d.join("reconcile.json")).unwrap()).unwrap()
+    }
+
+    async fn stop_and_clean(app: &App, d: &Path) {
+        let mut inner = app.inner.lock().await;
+        app.stop(&mut inner).await;
+        drop(inner);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[tokio::test]
+    async fn a_payload_that_never_reports_is_given_up_on_after_the_gates_time() {
+        // The record allows 1 s for the first report; the switch was 5 s ago and the payload has said nothing.
+        let gate = serde_json::json!({"bounds": {"min_landing_charge": {"min": 0.18}}, "require": ["min_landing_charge"], "settle_seconds": 1});
+        let (d, app, a, b) = settling_on_b("silent", "0.30", gate, 5.0).await;
+        std::fs::remove_file(app.work().join("health.json")).unwrap(); // it never wrote one
+        assert_eq!(app.state().await.release.as_deref(), Some(b.as_str()));
+        reconcile::reconcile_tick(&app).await;
+        assert_eq!(app.state().await.release.as_deref(), Some(a.as_str()), "the device went back by itself: nobody has to be watching");
+        let rs = rstate_of(&d);
+        assert_eq!(rs["phase"], "self-rollback", "{rs}");
+        assert!(rs["reason"].as_str().unwrap().contains("no health report"), "{rs}");
+        stop_and_clean(&app, &d).await;
+    }
+
+    #[tokio::test]
+    async fn a_payload_that_has_time_left_to_report_is_waited_for() {
+        let gate = serde_json::json!({"bounds": {"min_landing_charge": {"min": 0.18}}, "require": ["min_landing_charge"], "settle_seconds": 60});
+        let (d, app, _a, b) = settling_on_b("patient", "0.30", gate, 5.0).await;
+        std::fs::remove_file(app.work().join("health.json")).unwrap();
+        reconcile::reconcile_tick(&app).await;
+        assert_eq!(app.state().await.release.as_deref(), Some(b.as_str()), "still inside its time");
+        assert_eq!(rstate_of(&d)["phase"], "settling");
+        stop_and_clean(&app, &d).await;
+    }
+
+    #[tokio::test]
+    async fn a_report_from_before_the_switch_does_not_settle_it() {
+        // The switch is just now; the only report on the disk is half a minute old (the payload that wrote it did
+        // not write another since). It names the right release and is green, and still is not the answer to this switch.
+        let gate = serde_json::json!({"bounds": {"min_landing_charge": {"min": 0.18}}, "require": ["min_landing_charge"]});
+        let (d, app, _a, b) = settling_on_b("stale", "0.30", gate, 0.0).await;
+        let health = app.work().join("health.json");
+        let old = std::fs::File::options().write(true).open(&health).unwrap();
+        old.set_modified(SystemTime::now() - Duration::from_secs(30)).unwrap();
+        drop(old);
+        reconcile::reconcile_tick(&app).await;
+        assert_eq!(rstate_of(&d)["phase"], "settling", "an old report is not the new state's");
+        // The payload reports again (a fresh file): now it is settled.
+        let text = std::fs::read_to_string(&health).unwrap();
+        write_atomic(&health, text.as_bytes()).unwrap();
+        reconcile::reconcile_tick(&app).await;
+        assert_eq!(rstate_of(&d)["phase"], "converged");
+        assert_eq!(app.state().await.release.as_deref(), Some(b.as_str()));
+        stop_and_clean(&app, &d).await;
+    }
+
+    #[tokio::test]
+    async fn a_record_without_a_gate_is_settled_but_says_that_it_was_not_judged() {
+        let (d, app, _a, b) = settling_on_b("nogate", "0.05", serde_json::Value::Null, 5.0).await;
+        // `gate: null` is "no gate"; the payload's charge would fail any bound, and none is held against it.
+        reconcile::reconcile_tick(&app).await;
+        let rs = rstate_of(&d);
+        assert_eq!(rs["phase"], "converged", "{rs}");
+        assert!(rs["reason"].as_str().unwrap_or("").contains("no gate"), "a converged state that was not judged does not look like a green one: {rs}");
+        assert_eq!(app.state().await.release.as_deref(), Some(b.as_str()), "and nothing is rolled back for lack of a gate");
+        stop_and_clean(&app, &d).await;
     }
 }

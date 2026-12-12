@@ -405,7 +405,7 @@ async fn a_hub_that_missed_a_write_catches_up_through_the_drones() {
 async fn a_release_that_fails_its_health_check_is_rolled_back_by_the_drone_itself() {
     let w = world().await;
     let (bad, _) = stock(&w, project(w.tmp.path(), "bad", "0.05")).await;
-    let gate = rii_proto::Gate { bounds: [("min_landing_charge".to_string(), rii_proto::Bound { min: Some(0.18), max: None })].into(), require: vec!["min_landing_charge".into()] };
+    let gate = rii_proto::Gate { bounds: [("min_landing_charge".to_string(), rii_proto::Bound { min: Some(0.18), max: None })].into(), require: vec!["min_landing_charge".into()], ..Default::default() };
     // No rollout, no CLI loop: one desired state with a gate, written straight to the hubs.
     let (rec, _) = w.fleet.write_desired(rii_proto::Desired { device: "d1".into(), release: Some(bad.clone()), gate: Some(gate), note: "by hand".into(), ..Default::default() }).await.unwrap();
     until("d1 to switch, judge itself and go back", || async { w.fleet.report_of("d1").await.is_some_and(|r| r.generation == rec.generation && r.state == "self-rollback") }).await;
@@ -559,4 +559,14 @@ async fn a_reconcile_file_that_cannot_be_read_is_an_error_state_not_a_fresh_star
     std::fs::remove_file(&file).unwrap();
     until("d1 to act on the record after the repair", || async { w.fleet.report_of("d1").await.is_some_and(|r| r.generation == rec.generation && r.state == "converged") }).await;
     assert_eq!(on_disk(&w.drones[0]).as_deref(), Some(id.as_str()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_record_tells_the_drone_how_long_to_wait_for_its_first_report() {
+    let w = world().await;
+    let rec = rollout(&w.fleet, &opts(project(w.tmp.path(), "next", "0.30"), false)).await.unwrap();
+    assert_eq!(rec.verdict, "green", "{:?}", rec.reason);
+    // The project's sortie-timeout-seconds is 10: the drone gives up at twice that, the CLI at once that.
+    let gate = serde_json::to_value(w.fleet.desired_of("d1").await.0.unwrap().gate.unwrap()).unwrap();
+    assert_eq!(gate["settle_seconds"], 20, "{gate}");
 }

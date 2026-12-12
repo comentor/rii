@@ -24,6 +24,11 @@ use super::*;
 
 const RSTATE: &str = "reconcile.json";
 
+/// How long a device waits for the first health report of a new payload when the record does not say
+/// (`Gate.settle_seconds`): longer than any sortie a release of this repo flies, short enough that a payload that
+/// never reports does not sit in `settling` for good.
+const SETTLE_SECONDS: u64 = 1800;
+
 /// Where a drone is with the desired record it has seen. Persisted.
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 struct RState {
@@ -44,6 +49,10 @@ struct RState {
     /// back: an agent that dies right after wakes up on a release nobody judged, and this is how it knows.
     #[serde(default)]
     switching: bool,
+    /// Unix time the switch for `attempt` was made: a health report written before it is not its answer, and
+    /// the wait for the first report counts from here. 0 = not recorded (a file of an older agent).
+    #[serde(default)]
+    switched_at: f64,
 }
 
 pub(super) fn routes() -> Router<App> {
@@ -218,10 +227,24 @@ impl App {
         Some(winner)
     }
 
-    /// The payload's latest health report, when it was written under what runs now.
-    fn current_health(&self, release: Option<&String>) -> Option<Health> {
-        let h: Health = serde_json::from_str(&std::fs::read_to_string(self.work().join("health.json")).ok()?).ok()?;
-        (h.release.is_some() && h.release.as_ref() == release).then_some(h)
+    /// The payload's latest health report, when it was written under what runs now. With `since` (unix time of a
+    /// switch; 0 = any): only a report written at or after the switch, by the file's time, so one that was left
+    /// from before it cannot pass for the answer to it. (A switch also removes health.json, but a payload that is
+    /// still running may write its last report after that.)
+    fn current_health(&self, release: Option<&String>, since: f64) -> Option<Health> {
+        let path = self.work().join("health.json");
+        let h: Health = serde_json::from_str(&std::fs::read_to_string(&path).ok()?).ok()?;
+        if !(h.release.is_some() && h.release.as_ref() == release) {
+            return None;
+        }
+        if since > 0.0 {
+            let written = std::fs::metadata(&path).and_then(|m| m.modified()).ok()?.duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+            // File times are coarse (a clock tick): a second of slack, no more.
+            if written + 1.0 < since {
+                return None;
+            }
+        }
+        Some(h)
     }
 }
 
@@ -263,7 +286,7 @@ async fn make_report(app: &App) -> Report {
         at: now(),
         generation: rs.handled,
         seen_generation: seen_gen,
-        health: app.current_health(st.release.as_ref()),
+        health: app.current_health(st.release.as_ref(), 0.0),
         release: st.release,
         model: st.model,
         state,
@@ -393,8 +416,11 @@ async fn apply(app: &App, rs: &mut RState, d: &Desired, st: &DeviceState) {
     // cannot serve) writes nothing.
     if first_try || !rs.switching {
         rs.switching = true;
+        rs.switched_at = now();
         app.save_rstate(rs);
     }
+    // Taken before the switch: a report the new payload writes at once must not look older than it.
+    let switched_at = now();
     *app.last_fetch.lock().unwrap() = None;
     let mut result: Result<(), Fail> = Ok(());
     if let Some(r) = want_release {
@@ -410,6 +436,7 @@ async fn apply(app: &App, rs: &mut RState, d: &Desired, st: &DeviceState) {
     match result {
         Ok(()) => {
             rs.switching = false;
+            rs.switched_at = switched_at;
             rs.handled = d.generation;
             rs.phase = "settling".into();
             rs.reason = None;
@@ -449,34 +476,55 @@ async fn apply(app: &App, rs: &mut RState, d: &Desired, st: &DeviceState) {
     }
 }
 
-/// After a switch: waits for the first health report under the new release and holds it to the gate.
+/// After a switch: waits for the first health report under the new release and holds it to the gate. A report
+/// must be newer than the switch; one that does not come within the gate's time (`settle_seconds`) is a failure
+/// too, so a payload that never reports cannot keep a device in `settling` for good. A record without a gate is
+/// settled all the same (the way back of a rollout is such a record) but the report says it was not judged.
 async fn settle(app: &App, rs: &mut RState, st: &DeviceState) {
     let Some(d) = rs.seen.clone().filter(|d| d.generation == rs.handled) else {
         rs.phase = "converged".into();
         return;
     };
+    if rs.switched_at <= 0.0 {
+        rs.switched_at = now(); // a file of an older agent: the wait counts from now
+    }
+    let limit = d.gate.as_ref().and_then(|g| g.settle_seconds).unwrap_or(SETTLE_SECONDS);
+    let late = now() - rs.switched_at > limit as f64;
+    let mut judged = true;
     let why = if !st.running && st.docked {
         return; // stopped on purpose: nothing to judge
     } else if !st.running {
         Some(format!("the new payload is not running ({})", app.starts.lock().unwrap().last_exit.clone().unwrap_or_else(|| "it never came up".into())))
     } else {
-        let Some(h) = app.current_health(st.release.as_ref()) else { return };
         // A model switch restarts nothing: its report must name the new model.
-        if let Some(m) = &d.model {
-            let want = (m != rii_proto::NO_MODEL).then(|| m.clone());
-            if h.model != want {
-                return;
+        let report = app.current_health(st.release.as_ref(), rs.switched_at).filter(|h| {
+            d.model.as_ref().is_none_or(|m| h.model == (m != rii_proto::NO_MODEL).then(|| m.clone()))
+        });
+        match (report, &d.gate) {
+            (None, _) if !late => return,
+            (None, Some(_)) => Some(format!("no health report from the new payload within {limit} s of the switch")),
+            (None, None) => {
+                judged = false;
+                None
             }
-        }
-        match &d.gate {
-            Some(g) => evaluate(&h.numbers, &g.bounds, &g.require).red.map(|r| format!("its health is red under the new release: {r}")),
-            None => None,
+            (Some(h), Some(g)) => evaluate(&h.numbers, &g.bounds, &g.require).red.map(|r| format!("its health is red under the new release: {r}")),
+            (Some(_), None) => {
+                judged = false;
+                None
+            }
         }
     };
     let Some(why) = why else {
         rs.phase = "converged".into();
-        rs.reason = None;
-        app.event("info", "release.reconcile", format!("generation {}: converged, health is green", d.generation), serde_json::json!({"generation": d.generation, "result": "converged"}));
+        if judged {
+            rs.reason = None;
+            app.event("info", "release.reconcile", format!("generation {}: converged, health is green", d.generation), serde_json::json!({"generation": d.generation, "result": "converged"}));
+        } else {
+            let note = "no gate in the record: the health was not held to any bound";
+            rs.reason = Some(note.into());
+            app.say(format!("[agent] generation {}: converged, but {note}", d.generation)).await;
+            app.event("warn", "release.reconcile", format!("generation {}: converged, but {note}", d.generation), serde_json::json!({"generation": d.generation, "result": "converged", "judged": false}));
+        }
         return;
     };
     if st.running && !st.docked {

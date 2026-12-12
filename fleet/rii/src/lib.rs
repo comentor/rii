@@ -1163,7 +1163,9 @@ async fn waves_pull<'a>(run: &mut Run<'_>, all_drones: &[&'a Device], cfg: &rii_
     let dock_wait = cfg.dock_timeout_seconds.unwrap_or(60);
     let sortie_timeout = cfg.sortie_timeout_seconds.unwrap_or(90);
     let baseline = cfg.preflight.as_ref().and_then(|p| p.baseline.clone()).unwrap_or_default();
-    let gate = Gate { bounds: cfg.health.clone(), require: cfg.require.clone() };
+    // The drone judges itself too: if no report of the new payload comes within twice the sortie timeout
+    // (the CLI gives up at one), it goes back by itself, even if nobody is watching any more.
+    let gate = Gate { bounds: cfg.health.clone(), require: cfg.require.clone(), settle_seconds: Some(sortie_timeout.saturating_mul(2)) };
     let serial = measures_latency(cfg);
 
     // The compatibility gate, before anything is written (not even the artifact to the hubs): a drone
