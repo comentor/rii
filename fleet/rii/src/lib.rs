@@ -954,6 +954,13 @@ async fn waves_inner<'a>(run: &mut Run<'_>, drones: &[&'a Device], cfg: &rii_pro
     let sortie_timeout = cfg.sortie_timeout_seconds.unwrap_or(90);
     let baseline = cfg.preflight.as_ref().and_then(|p| p.baseline.clone()).unwrap_or_default();
 
+    // The compatibility gate, as on the pull path: before the artifact is stored or any drone is touched.
+    let eligible = match gate::apply(run, drones).await {
+        gate::Outcome::Abort => return Ok(()),
+        gate::Outcome::Go(e) => e,
+    };
+    let drones: &[&'a Device] = &eligible;
+
     store_artifact(run, is_model, bytes, id, model_name).await?;
 
     // The canary is the first drone of the fleet; the pre-flight flew the candidate in its place.
@@ -1022,8 +1029,15 @@ async fn waves_inner<'a>(run: &mut Run<'_>, drones: &[&'a Device], cfg: &rii_pro
             fleet.put_scenario(d, scenario).await?;
         }
     }
-    run.rec.verdict = "green".into();
-    run.step("", "rollout.green", "rollout green: the whole fleet is on the new artifact");
+    if run.held.is_empty() {
+        run.rec.verdict = "green".into();
+        run.step("", "rollout.green", "rollout green: the whole fleet is on the new artifact");
+    } else {
+        let held = run.held.iter().map(|(d, w)| format!("{d}: {w}")).collect::<Vec<_>>().join(" | ");
+        run.rec.verdict = "partial".into();
+        run.rec.reason = Some(format!("every drone that may run it is green; HELD, will not be updated until the device or the release changes: {held}"));
+        run.step("", "rollout.partial", format!("rollout PARTIAL: HELD: {held}"));
+    }
     Ok(())
 }
 

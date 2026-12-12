@@ -38,6 +38,10 @@ pub struct SystemReport {
     /// A hub only: the artifacts it holds for the drones to fetch, counted from its disk.
     #[serde(default)]
     pub cache: Option<crate::CacheInfo>,
+    /// What the compatibility gate compares a release against (the same as `Report.facts`): `rii rollout --direct`
+    /// has no hub report to read it from, so it asks the device.
+    #[serde(default)]
+    pub facts: Option<crate::Facts>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]

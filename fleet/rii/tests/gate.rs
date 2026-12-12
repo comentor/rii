@@ -314,3 +314,45 @@ async fn the_device_refuses_a_record_that_bypassed_the_cli_with_the_same_reason(
     assert!(!w.drones[0].root.join("releases").join(&id).exists(), "it fetched nothing");
     assert_eq!(on_disk(&w.drones[0]).as_deref(), Some(w.good.as_str()));
 }
+
+/// What the CLI sent a drone besides asking about it: everything but the reads (`GET /state`, `GET /system`).
+fn writes_to(d: &Drone) -> Vec<String> {
+    d.log.lock().unwrap().iter().map(|(r, _)| r.clone()).filter(|r| !r.starts_with("GET ")).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn with_direct_a_held_canary_stops_the_rollout_before_anything_is_sent() {
+    let w = world_n(3).await;
+    fake(&w, 0, JETSON_OLD).await; // d1 is the canary
+    fake(&w, 1, JETSON_NEW).await;
+    fake(&w, 2, JETSON_NEW).await;
+    let next = project(w.tmp.path(), "next", "0.30", NEEDS);
+    let rec = rollout(&w.fleet, &opts(next, true)).await.unwrap();
+    assert_eq!(rec.verdict, "held", "the gate is the same with --direct: {:?}", rec.reason);
+    assert!(rec.reason.as_deref().unwrap().contains("canary d1"), "{:?}", rec.reason);
+    assert!(rec.steps.iter().any(|s| s.kind == "device.held" && s.device == "d1" && s.what.contains("needs cuda >= 12, has cuda 11")), "{:?}", rec.steps);
+    for d in &w.drones {
+        assert_eq!(writes_to(d), Vec::<String>::new(), "{} was sent something", d.dev.name);
+        assert_eq!(on_disk(d).as_deref(), Some(w.good.as_str()));
+    }
+    assert_eq!(cached_releases(&w).await, vec![0, 0], "the artifact was not even stored on the hubs");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn with_direct_a_held_drone_is_left_out_and_is_sent_nothing() {
+    let w = world_n(3).await;
+    fake(&w, 0, JETSON_NEW).await;
+    fake(&w, 1, JETSON_NEW).await;
+    fake(&w, 2, JETSON_OLD).await;
+    let next = project(w.tmp.path(), "next", "0.30", NEEDS);
+    let id = pack(&next).unwrap().1;
+    let rec = rollout(&w.fleet, &opts(next, true)).await.unwrap();
+    assert_eq!(rec.verdict, "partial", "{:?}", rec.reason);
+    assert!(rec.reason.as_deref().unwrap().contains("HELD") && rec.reason.as_deref().unwrap().contains("d3"), "{:?}", rec.reason);
+    for i in [0, 1] {
+        assert_eq!(on_disk(&w.drones[i]).as_deref(), Some(id.as_str()), "d{} runs the release", i + 1);
+    }
+    assert_eq!(on_disk(&w.drones[2]).as_deref(), Some(w.good.as_str()));
+    assert_eq!(writes_to(&w.drones[2]), Vec::<String>::new(), "the held drone was sent nothing, not even its scenario");
+    assert!(!w.drones[2].root.join("releases").join(&id).exists());
+}

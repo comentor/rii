@@ -358,7 +358,8 @@ turn the latency red for a reason that is not the release's.
 assumes things about the machine under it (a glibc, a CUDA driver, a Jetson BSP). Without the gate a
 release that cannot work on one device is found out late: `pixi install --locked` fails (`refused`) or the
 payload dies (`self-rollback`). With it, the CLI compares what the release **needs** with what each
-device **is** (as the device reported it to the hubs: no drone is contacted), and a device that does not
+device **is** (as the device reported it to the hubs: no drone is contacted; with `--direct` there are no
+reports to read, so each device is asked, `GET /system` `facts`), and a device that does not
 satisfy the release is **held**: it is not written a desired state, so it fetches nothing and keeps
 running what it runs. The rollout goes on for the others.
 
@@ -410,9 +411,10 @@ and where each need came from. Only code releases are gated: a model does not ch
    a deferred drone converges when it docks, a held one does not until the device or the release
    changes. The `DeviceRow.held` field carries it per drone. The canary abort is its own verdict because
    it is not a degraded rollout: it did not start (as `red-preflight`).
+   `--direct` is held to the same gate, with the same verdicts (`held` for the canary, `partial` for the rest).
 4. **The device checks too.** `Desired.requires` travels in the record. If the agent's own facts do not
    satisfy it, it refuses before fetching: state `held`, reason `held: needs …`, event `device.held`. A
-   record written by hand or by an older CLI cannot bypass the gate. If this happens during a rollout
+   record written by hand or by an older CLI cannot bypass the gate. (`--direct` writes no record: only the CLI checks.) If this happens during a rollout
    (the facts changed after the CLI read them) the drone is recorded as held, or, if it is the canary,
    the rollout fails and rolls back.
 5. A held generation is not retried; a newer one is. A rollout after the operator fixed the label or
@@ -422,7 +424,7 @@ and where each need came from. Only code releases are gated: a model does not ch
 was never set) is **unmet**: the device is held with `has l4t unknown`. Letting an unknown pass would turn
 the gate into a guess, and the cost of a wrong hold (an operator sets one label) is far lower than the cost
 of a wrong pass (a bricked drone in the field). A release with no needs, explicit or derived, checks
-nothing, so an unknown device still passes it.
+nothing, so an unknown device still passes it. A device that does not answer a `--direct` rollout's question is unknown.
 
 **Honest limits.**
 

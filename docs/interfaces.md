@@ -67,6 +67,7 @@ same. A request costs milliseconds after the first one.
 | `process` | running, pid, command, started_at, uptime_s, rss_bytes, cpu_percent, starts, restarts, last_exit | the agent's child; `ps -o rss=,%cpu=` |
 | `ports` | `[tool.rii.ports]` of the active release | the manifest |
 | `vehicle` | `null`, or `{reported_at, simulated, source, report}` | `$RII_WORK/vehicle.json` as the payload wrote it (§4); the agent adds nothing but the file's time |
+| `facts` | the compatibility gate's `Facts` (platform, virtual packages, operator-set labels, source), the same as `Report.facts` | `pixi info --json` and `facts.json`; `rii rollout --direct` reads it, because it has no hub report to read |
 
 `rii system --node d1 [--packages] [--diff] [--json]` prints it; the UI shows it in the System
 inspector and the Inventory (§7). The diff (`rii_proto::system::package_diff`, the same rule in the page)

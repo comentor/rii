@@ -210,6 +210,7 @@ pub(crate) fn report(cache: &Cache, i: Inputs) -> SystemReport {
         ports: manifest.and_then(|m| m.ports).unwrap_or_default(),
         vehicle: vehicle(&i.root.join("work").join("vehicle.json")),
         cache: i.cache.clone(),
+        facts: Some(crate::facts::current(&i.pixi, &i.root)),
     }
 }
 
