@@ -373,7 +373,18 @@ async fn apply(app: &App, rs: &mut RState, d: &Desired, st: &DeviceState) {
         }
     }
     if let Some(sc) = &d.scenario {
-        let _ = write_atomic(&app.work().join("scenario.json"), serde_json::to_string_pretty(sc).unwrap().as_bytes());
+        // The scenario is part of the record: a drone that could not write it must not call the record done, or it
+        // would fly on the old scenario while the hub counts it converged. Not handled, retried on the next tick.
+        if let Err(e) = write_atomic(&app.work().join("scenario.json"), serde_json::to_string_pretty(sc).unwrap().as_bytes()) {
+            let why = format!("cannot write scenario.json: {e}");
+            if rs.reason.as_deref() != Some(why.as_str()) {
+                app.say(format!("[agent] generation {}: {why}; will retry", d.generation)).await;
+                app.event("warn", "release.reconcile", format!("generation {}: not done yet, will retry — {why}", d.generation), serde_json::json!({"generation": d.generation, "result": "retry", "why": why}));
+            }
+            rs.phase = "fetch-failed".into();
+            rs.reason = Some(why);
+            return;
+        }
     }
     // NO_MODEL asks for "no model at all"; it is already so when the device has none.
     let want_model = d.model.clone().filter(|m| if m == rii_proto::NO_MODEL { st.model.is_some() } else { st.model.as_ref() != Some(m) });

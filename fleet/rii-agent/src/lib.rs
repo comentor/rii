@@ -2012,4 +2012,28 @@ esac
         assert_eq!(app.state().await.release.as_deref(), Some(b.as_str()), "and nothing is rolled back for lack of a gate");
         stop_and_clean(&app, &d).await;
     }
+
+    #[tokio::test]
+    async fn a_record_whose_scenario_cannot_be_written_is_not_done_and_is_tried_again() {
+        let (d, app) = test_app("noscenario", Kind::Drone, vec![]);
+        // A directory where the file goes: the write fails the way a full or read-only disk does.
+        std::fs::create_dir_all(app.work().join("scenario.json")).unwrap();
+        let sc = rii_proto::Scenario { wind: [3.0, 0.0], gust: 1.0, seed: 7, minutes: 5.0, peers: String::new(), light: "day".into() };
+        let want = serde_json::to_value(Desired { device: "d".into(), generation: 2, scenario: Some(sc.clone()), ..Default::default() }).unwrap();
+        std::fs::write(d.join("reconcile.json"), serde_json::json!({"seen": want, "handled": 1, "phase": "converged", "attempt": 1}).to_string()).unwrap();
+        reconcile::reconcile_tick(&app).await;
+        let rs = rstate_of(&d);
+        assert_eq!(rs["handled"], 1, "a record whose scenario is not on the disk is not done: {rs}");
+        assert_eq!(rs["phase"], "fetch-failed", "{rs}");
+        assert!(rs["reason"].as_str().unwrap_or("").contains("scenario.json"), "the reason says what failed: {rs}");
+        // The disk is fine again: the next tick writes it and the record is done.
+        std::fs::remove_dir_all(app.work().join("scenario.json")).unwrap();
+        reconcile::reconcile_tick(&app).await;
+        let rs = rstate_of(&d);
+        assert_eq!(rs["handled"], 2, "{rs}");
+        assert_eq!(rs["phase"], "converged", "{rs}");
+        let written: rii_proto::Scenario = serde_json::from_str(&std::fs::read_to_string(app.work().join("scenario.json")).unwrap()).unwrap();
+        assert_eq!(written, sc);
+        stop_and_clean(&app, &d).await;
+    }
 }
