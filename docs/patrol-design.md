@@ -180,7 +180,9 @@ What this does **not** prove: the stress run catches this particular defect (win
 
 The model is a parameter file `robolab.detector.v1` (`payloads/models/*.toml`): for day and evening,
 `p_detect` (the probability of seeing a boat in one pass of the camera's track over it) and `false_per_km`
-(false alarms per km of path with the camera on the ground). The numbers are invented; there is no network.
+(false alarms per km of path with the camera on the ground). The twin reads only these numbers, not a network. They
+were invented when this section was written and are now the detector's measured test rates (`docs/detector.md`,
+"Twin numbers"); the tables in this file still use the invented ones.
 
 - **Boats:** `--boats` (8) in random cells of the coastal strip (sea, weight 1.0), appearing uniformly over the
   run and standing for `--boat-dwell` (900 s). Its own random number generator (seed ^ a constant): without a

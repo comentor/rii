@@ -247,8 +247,10 @@ Stubbed or weak:
   `brain-stub` is drone `RII_INDEX` of `RII_FLEET_SIZE` (default 4; not `RII_FLEET`, the CLI's fleet file): an index
   outside 1..`RII_FLEET_SIZE`, for example an agent started without `--index`, is refused at start instead of
   flying as someone else. It writes `work/docked` whole (a temporary file, then a rename).
-- The boat-detector model (layer 2) is a parameter file (two probabilities), not a network; the numbers are
-  invented. The perception network is a separate process, not the boat detector, and it does not fly in the twin.
+- The boat-detector model (layer 2) is a parameter file (two probabilities), not a network. The numbers were
+  invented when this was written; they are now the detector's measured test rates (`docs/detector.md`, "Twin
+  numbers"), and the tables in this file still use the invented ones. The perception releases are separate
+  processes (`payloads/perception-boat` runs the detector's network), and none of them flies in the twin.
 - A device runs one load: in `demo-three` perception **replaces** `brain-stub` on the drones (there is no brain
   in layer 3). The agent cannot run several loads per device.
 - `model_latency_ms ≤ 50` for a network of 642 parameters is a very loose bound (we measure about 0.005 ms): it
@@ -456,7 +458,7 @@ above the ground) against `agl = 75`; C names logic `v9`, which does not exist, 
 
 **Docked comes from the brain.** The brain writes `$RII_WORK/docked` from its vehicle: `1` when PX4's landed
 state is ON_GROUND within 10 m of a hub pad and the link is up, else `0` (`fleet/brain/src/main.rs`). The agent
-reads that file, so rii switches a drone only after the real drone has landed. Weak point: PX4 reports ON_GROUND
+reads that file, so rii switches a drone only after the simulated vehicle reports it has landed. Weak point: PX4 reports ON_GROUND
 also while armed on the pad before take-off, so for a few seconds an armed drone on its pad counts as docked.
 
 **Health comes from the brain's own sortie report** (`stub: false`): `min_landing_charge`, `return_cost_error`,
