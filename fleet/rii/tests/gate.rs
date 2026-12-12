@@ -214,6 +214,8 @@ async fn a_drone_with_an_older_cuda_and_l4t_is_held_and_the_others_converge_and_
     assert!(held.what.contains("needs cuda >= 12, has cuda 11") && held.what.contains("needs l4t >= 36, has l4t 35.5"), "{}", held.what);
     assert!(rec.reason.as_deref().unwrap().contains("HELD") && rec.reason.as_deref().unwrap().contains("d3"), "{:?}", rec.reason);
     assert!(rec.steps.iter().any(|s| s.kind == "rollout.requires" && s.what.contains("cuda >= 12")), "the record says what the release needs");
+    let needs = rec.steps.iter().find(|s| s.kind == "rollout.requires").unwrap();
+    assert!(needs.what.starts_with("the release needs: platform linux-aarch64 ("), "the platform comes first: {}", needs.what);
     // The others converged.
     for i in [0, 1] {
         assert_eq!(on_disk(&w.drones[i]).as_deref(), Some(id.as_str()), "d{} runs the release", i + 1);

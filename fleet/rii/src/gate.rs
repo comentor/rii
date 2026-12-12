@@ -17,15 +17,12 @@ pub(crate) enum Outcome<'a> {
 /// (step `device.held`, `run.held`). A release with no requirements lets every drone through.
 pub(crate) async fn apply<'a>(run: &mut Run<'_>, drones: &[&'a Device]) -> Outcome<'a> {
     let Some((req, from)) = run.requires.clone() else { return Outcome::Go(drones.to_vec()) };
-    let needs: Vec<String> = req
-        .platform
-        .iter()
-        .map(|_| ())
-        .take(1)
-        .map(|_| format!("platform {} ({})", req.platform.join("|"), from["platform"]))
-        .chain(req.specs.iter().map(|(k, v)| format!("{k} {} ({})", rii_proto::facts::pretty(v), from.get(k).copied().unwrap_or("?"))))
-        .chain(req.lock_lines().into_iter().map(|l| format!("{l} (pixi.lock)")))
-        .collect();
+    let mut needs: Vec<String> = vec![];
+    if !req.platform.is_empty() {
+        needs.push(format!("platform {} ({})", req.platform.join("|"), from["platform"]));
+    }
+    needs.extend(req.specs.iter().map(|(k, v)| format!("{k} {} ({})", rii_proto::facts::pretty(v), from.get(k).copied().unwrap_or("?"))));
+    needs.extend(req.lock_lines().into_iter().map(|l| format!("{l} (pixi.lock)")));
     run.step("", "rollout.requires", format!("the release needs: {}", needs.join(", ")));
     // The hubs' reports; with --direct the fleet may have no hub, so each device is asked what it is. One that does
     // not answer has unknown facts, and unknown is unmet.
