@@ -167,8 +167,16 @@ async fn list_reports(State(app): State<App>) -> Result<Json<Vec<Report>>, Fail>
 // ───────────────────────── the drone's side ─────────────────────────
 
 impl App {
-    fn rstate(&self) -> RState {
-        std::fs::read_to_string(self.cfg.root.join(RSTATE)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    /// The reconcile progress from the disk. No file is a new device (the default); one that cannot be read or
+    /// parsed is an error, never "start from nothing": a device that forgot what it handled would act on an
+    /// old generation again, and would not know the way back from a switch that was under way.
+    fn rstate(&self) -> Result<RState, String> {
+        let p = self.cfg.root.join(RSTATE);
+        match std::fs::read_to_string(&p) {
+            Ok(t) => serde_json::from_str(&t).map_err(|e| format!("{} is corrupt ({e}); the drone reconciles nothing until the file is repaired or removed", p.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(RState::default()),
+            Err(e) => Err(format!("cannot read {}: {e}", p.display())),
+        }
     }
     fn save_rstate(&self, rs: &RState) {
         if let Err(e) = write_atomic(&self.cfg.root.join(RSTATE), serde_json::to_string_pretty(rs).unwrap().as_bytes()) {
@@ -229,9 +237,12 @@ async fn my_facts(app: &App) -> rii_proto::Facts {
 /// The report of this device now, from the state and the persisted reconcile progress.
 async fn make_report(app: &App) -> Report {
     let st = app.state().await;
-    let rs = app.rstate();
+    let (rs, rs_error) = match app.rstate() {
+        Ok(rs) => (rs, None),
+        Err(e) => (RState::default(), Some(e)),
+    };
     let seen_gen = rs.seen.as_ref().map(|d| d.generation).unwrap_or(0);
-    let state = if st.error.is_some() {
+    let state = if st.error.is_some() || rs_error.is_some() {
         "broken".to_string()
     } else if rs.seen.is_none() {
         "idle".to_string()
@@ -251,7 +262,7 @@ async fn make_report(app: &App) -> Report {
         release: st.release,
         model: st.model,
         state,
-        reason: rs.reason.clone().or(st.error),
+        reason: rs_error.or(rs.reason.clone()).or(st.error),
         docked: st.docked,
         running: st.running,
         fetched: rs.fetched,
@@ -273,7 +284,17 @@ async fn reconcile_tick(app: &App) {
     if st.error.is_some() {
         return;
     }
-    let mut rs = app.rstate();
+    let mut rs = match app.rstate() {
+        Ok(rs) => rs,
+        Err(e) => {
+            // Said once, not every tick; the report says it to the hubs all the time (`broken`).
+            if app.fetch_said.lock().unwrap().insert(format!("{RSTATE}|{e}")) {
+                app.say(format!("[agent] STATE BROKEN, nothing is reconciled: {e}")).await;
+                app.event("error", "state.corrupt", format!("the reconcile progress is broken, nothing is reconciled: {e}"), serde_json::json!({"error": e}));
+            }
+            return;
+        }
+    };
     if rs.phase == "settling" {
         settle(app, &mut rs, &st).await;
         app.save_rstate(&rs);

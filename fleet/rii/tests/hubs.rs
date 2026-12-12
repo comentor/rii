@@ -539,3 +539,24 @@ async fn a_new_desired_state_is_above_what_the_drone_has_handled_even_when_the_h
     assert!(back.generation > first.generation, "generation {} would be ignored by a drone that handled {}", back.generation, first.generation);
     until("d1 to act on it", || async { w.fleet.report_of("d1").await.is_some_and(|r| r.generation == back.generation && r.release.as_deref() == Some(w.good.as_str())) }).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reconcile_file_that_cannot_be_read_is_an_error_state_not_a_fresh_start() {
+    let w = world().await;
+    let (id, _) = stock(&w, project(w.tmp.path(), "next", "0.30")).await;
+    // d1's progress file is cut (a full disk, a bad write): half a record.
+    let file = w.drones[0].root.join("reconcile.json");
+    std::fs::write(&file, "{\"seen\": {\"device\": \"d1\", \"gene").unwrap();
+    until("d1 to say its state is broken", || async { w.fleet.report_of("d1").await.is_some_and(|r| r.state == "broken" && r.reason.as_deref().unwrap_or("").contains("reconcile.json")) }).await;
+    // A record written meanwhile is NOT acted on by a device that has forgotten what it handled: it changes nothing.
+    let (rec, _) = w.fleet.write_desired(rii_proto::Desired { device: "d1".into(), release: Some(id.clone()), note: "by hand".into(), ..Default::default() }).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
+    assert_eq!(on_disk(&w.drones[0]).as_deref(), Some(w.good.as_str()));
+    assert!(!w.drones[0].root.join("releases").join(&id).exists(), "nothing was fetched");
+    assert!(std::fs::read_to_string(&file).unwrap().starts_with("{\"seen\": {\"device\": \"d1\", \"gene"), "the broken file is left for the operator, not overwritten");
+    assert_eq!(w.fleet.report_of("d1").await.unwrap().state, "broken");
+    // Removing the file is the repair: the next tick takes the record.
+    std::fs::remove_file(&file).unwrap();
+    until("d1 to act on the record after the repair", || async { w.fleet.report_of("d1").await.is_some_and(|r| r.generation == rec.generation && r.state == "converged") }).await;
+    assert_eq!(on_disk(&w.drones[0]).as_deref(), Some(id.as_str()));
+}

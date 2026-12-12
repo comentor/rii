@@ -298,7 +298,9 @@ started on the pad is stopped at the last moment if the drone took off while the
 differs from what it runs it fetches (the existing hash-checked path), installs, switches, flies its
 sortie, then evaluates its own health with the record's gate and POSTs the report. A separate loop keeps
 reporting (so a long `pixi install` does not make the drone look lost). State survives a restart in
-`<root>/reconcile.json`.
+`<root>/reconcile.json`. A `reconcile.json` that cannot be read is an error state like a broken `history.json`: the drone
+reports `broken` (with the file's name as the reason), reconciles nothing and leaves the file alone until the operator repairs or removes it
+(a missing file is a new device).
 
 **The device protects itself.** If the new release fails to start, its payload dies, or its required health
 is red, the agent goes back to its previous release and model by itself, emits `rollback.self` and
