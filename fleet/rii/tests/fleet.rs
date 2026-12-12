@@ -259,6 +259,27 @@ async fn a_bad_model_is_rolled_back_on_the_canary_only() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_whose_canary_reports_no_false_alarms_is_not_green() {
+    let tmp = TempDir::new().unwrap();
+    let (fleet, good_dir, _) = fleet(&tmp, 2).await;
+    // The same project, but its payload has nothing to say about false alarms (a detector that did not run).
+    let silent = project(tmp.path(), "silent", "0.25");
+    std::fs::write(silent.join("run.sh"), PAYLOAD.replace(r#","false_alarms":%s"#, "").replace(r#" "$(cat charge.txt)" "$FA""#, r#" "$(cat charge.txt)""#)).unwrap();
+    let model = tmp.path().join("boat.onnx");
+    std::fs::write(&model, "0").unwrap();
+    // As a code rollout this project is fine: a code rollout flies no detector and `require` does not name the number.
+    let rec = rollout(&fleet, &opts(silent.clone(), None)).await.unwrap();
+    assert_eq!(rec.verdict, "green", "{:?}", rec.reason);
+    // A model is judged on what it does to the detector: no number is not "nothing wrong".
+    let rec = rollout(&fleet, &opts(silent, Some(model))).await.unwrap();
+    assert_eq!(rec.verdict, "rolled-back", "{:?}", rec.reason);
+    assert!(rec.reason.as_deref().unwrap_or("").contains("false_alarms"), "{:?}", rec.reason);
+    for d in fleet.drones() {
+        assert_eq!(fleet.state(d).await.unwrap().model, None, "{} was put back on no model", d.name);
+    }
+}
+
 /// The light the last rollout put into a drone's scenario (what brain-stub reads).
 fn light_of(tmp: &TempDir, drone: &str) -> String {
     let t = std::fs::read_to_string(tmp.path().join(drone).join("work/scenario.json")).unwrap();

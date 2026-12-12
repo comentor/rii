@@ -139,7 +139,9 @@ A number the report does not carry is `skipped` and never counts as green. Numbe
 report are named in its `[tool.rii] require`; a missing one is RED. A report with no numbers at all
 (a payload whose measuring run crashed) is RED with that reason, whatever `require` says. One policy
 serves the whole fleet, so a brain still has `skipped` for `golden_match` and perception for landings:
-those are simply not in their `require`.
+those are simply not in their `require`. A model rollout also requires `false_alarms` whenever the project bounds it:
+the project's `require` lists what a code rollout must report, and a canary that says nothing about false alarms
+is not green.
 
 ## The environment wave
 

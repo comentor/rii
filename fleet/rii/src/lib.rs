@@ -759,13 +759,18 @@ pub fn plan_waves(asked: Option<&[usize]>, manifest: Option<&[usize]>, drones: u
 }
 
 pub async fn rollout(fleet: &Fleet, opts: &RolloutOpts) -> Result<Record> {
-    let manifest = read_project(&opts.payload)?;
-    let cfg = manifest.clone();
+    let mut cfg = read_project(&opts.payload)?;
     let drones = fleet.drones();
     if drones.is_empty() {
         bail!("the fleet has no drones");
     }
     let is_model = opts.model.is_some();
+    // A model is judged on what it does to the detector. The project's `require` lists what a code rollout must
+    // report, and a code rollout flies no detector, so it does not name false_alarms: for a model rollout the number
+    // is required too wherever the project bounds it. A canary that says nothing about false alarms is not green.
+    if is_model && cfg.health.contains_key("false_alarms") && !cfg.require.iter().any(|n| n == "false_alarms") {
+        cfg.require.push("false_alarms".into());
+    }
     let (bytes, id, model_name) = match &opts.model {
         Some(path) => {
             let b = std::fs::read(path).with_context(|| format!("cannot read the model {}", path.display()))?;
