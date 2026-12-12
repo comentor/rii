@@ -211,6 +211,8 @@ struct App {
     /// The failed fetches already said in the log and the events since the last good one: a drone that
     /// cannot reach its hub retries every tick, and says each way it failed once, not every 2 s.
     fetch_said: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    /// Why the last poll skipped a desired record (one of a later protocol version), for the report; None when none was.
+    unreadable: Arc<std::sync::Mutex<Option<String>>>,
     /// A hub: one writer of the desired-state and report files at a time (read, compare, write).
     store_lock: Arc<std::sync::Mutex<()>>,
     /// A drone: one reconcile step at a time (a step may fetch, install, switch: it takes long).
@@ -1437,6 +1439,7 @@ fn build(cfg: AgentCfg) -> std::io::Result<(Router, App)> {
         http: reqwest::Client::builder().connect_timeout(Duration::from_secs(5)).build().expect("http client"),
         last_fetch: Arc::new(std::sync::Mutex::new(None)),
         fetch_said: Arc::new(std::sync::Mutex::new(Default::default())),
+        unreadable: Arc::new(std::sync::Mutex::new(None)),
         store_lock: Arc::new(std::sync::Mutex::new(())),
         reconcile_lock: Arc::new(Mutex::new(())),
     };

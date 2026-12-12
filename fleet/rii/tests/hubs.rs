@@ -570,3 +570,35 @@ async fn the_record_tells_the_drone_how_long_to_wait_for_its_first_report() {
     let gate = serde_json::to_value(w.fleet.desired_of("d1").await.0.unwrap().gate.unwrap()).unwrap();
     assert_eq!(gate["settle_seconds"], 20, "{gate}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_records_carry_their_protocol_version_and_a_later_one_is_refused_not_guessed_at() {
+    let w = world().await;
+    let (id, _) = stock(&w, project(w.tmp.path(), "next", "0.30")).await;
+    // What is written says which protocol it is: a drone's report, and the CLI's record.
+    let (rec, _) = w.fleet.write_desired(rii_proto::Desired { device: "d2".into(), release: Some(w.good.clone()), note: "by hand".into(), ..Default::default() }).await.unwrap();
+    assert_eq!(serde_json::to_value(&rec).unwrap()["proto"], 1, "the CLI stamps its records");
+    let report = serde_json::to_value(w.fleet.report_of("d1").await.unwrap()).unwrap();
+    assert_eq!(report["proto"], 1, "a report says which protocol it is: {report}");
+    // A record of a later protocol is refused by the hub (it would store only the part it knows and send that on).
+    let mut later = serde_json::to_value(rii_proto::Desired { device: "d1".into(), release: Some(id.clone()), generation: 7, set_at: 1.0, ..Default::default() }).unwrap();
+    later["proto"] = 99.into();
+    let http = reqwest::Client::new();
+    let put = http.put(format!("{}/desired/d1", w.hubs[0].dev.url)).bearer_auth(TOKEN).json(&later).send().await.unwrap();
+    assert_eq!(put.status(), 400, "{}", put.text().await.unwrap_or_default());
+    assert!(w.fleet.desired_of("d1").await.0.is_none(), "nothing was stored");
+    // A record of an older writer has no version at all: it is read as protocol 1.
+    let mut old = serde_json::to_value(rii_proto::Desired { device: "d3".into(), generation: 3, set_at: 1.0, ..Default::default() }).unwrap();
+    old.as_object_mut().unwrap().remove("proto");
+    let put = http.put(format!("{}/desired/d3", w.hubs[0].dev.url)).bearer_auth(TOKEN).json(&old).send().await.unwrap();
+    assert!(put.status().is_success(), "{}", put.status());
+    // A record that is on a hub's disk anyway (a newer rii wrote it there): the drone does not act on it and says why.
+    std::fs::create_dir_all(w.hubs[0].root.join("desired")).unwrap();
+    std::fs::write(w.hubs[0].root.join("desired/d1.json"), serde_json::to_string_pretty(&later).unwrap()).unwrap();
+    until("d1 to say it cannot read the record", || async { w.fleet.report_of("d1").await.is_some_and(|r| r.reason.as_deref().unwrap_or("").contains("protocol")) }).await;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(on_disk(&w.drones[0]).as_deref(), Some(w.good.as_str()), "it did not switch on a record it cannot read");
+    assert!(!w.drones[0].root.join("releases").join(&id).exists(), "and fetched nothing");
+    let r = w.fleet.report_of("d1").await.unwrap();
+    assert_eq!(r.state, "pending", "the operator wrote something newer that it has not made so: {r:?}");
+}

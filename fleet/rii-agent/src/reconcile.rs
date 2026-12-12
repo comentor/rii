@@ -121,6 +121,7 @@ async fn put_desired(State(app): State<App>, axum::extract::Path(device): axum::
     if d.device != device {
         return Err(fail(StatusCode::BAD_REQUEST, format!("the record is for {}, the path says {device}", d.device)));
     }
+    d.check_proto().map_err(|e| fail(StatusCode::BAD_REQUEST, e))?;
     let (winner, stored) = {
         let _one = app.store_lock.lock().unwrap();
         let cur: Option<Desired> = app.store_get("desired", &device);
@@ -158,6 +159,7 @@ async fn put_report(State(app): State<App>, axum::extract::Path(device): axum::e
     if r.device != device {
         return Err(fail(StatusCode::BAD_REQUEST, format!("the report is from {}, the path says {device}", r.device)));
     }
+    r.check_proto().map_err(|e| fail(StatusCode::BAD_REQUEST, e))?;
     let _one = app.store_lock.lock().unwrap();
     match app.store_get::<Report>("reports", &device) {
         Some(c) if c.at > r.at => Ok(Json(c)),
@@ -202,11 +204,19 @@ impl App {
     /// answered with an older record, or with none, is sent the winner (read repair).
     async fn poll_desired(&self) -> Option<Desired> {
         let mut answers: Vec<(&HubRef, Option<Desired>)> = Vec::new();
+        let mut unreadable: Option<String> = None;
         for hub in &self.cfg.hubs {
             let r = self.http.get(format!("{}/desired/{}", hub.url, self.cfg.name)).bearer_auth(&self.cfg.token).timeout(Duration::from_secs(3)).send().await;
             match r {
                 Ok(r) if r.status().is_success() => {
-                    if let Ok(d) = r.json::<Desired>().await {
+                    let Ok(v) = r.json::<serde_json::Value>().await else { continue };
+                    // The version first: a record of a later protocol may not have the shape this agent knows, and is
+                    // not acted on even where it happens to parse.
+                    if let Err(e) = rii_proto::check_record_proto("desired record", v.get("proto").and_then(|p| p.as_u64()).unwrap_or(0)) {
+                        unreadable = Some(format!("hub {} holds a record this agent cannot read: {e}", hub.name));
+                        continue;
+                    }
+                    if let Ok(d) = serde_json::from_value::<Desired>(v) {
                         answers.push((hub, Some(d)));
                     }
                 }
@@ -214,6 +224,13 @@ impl App {
                 _ => {}
             }
         }
+        if let Some(why) = &unreadable {
+            if self.fetch_said.lock().unwrap().insert(format!("proto|{why}")) {
+                self.say(format!("[agent] {why}")).await;
+                self.event("warn", "release.desired_unreadable", why.clone(), serde_json::json!({"why": why}));
+            }
+        }
+        *self.unreadable.lock().unwrap() = unreadable;
         let winner = Desired::newest(answers.iter().filter_map(|(_, d)| d.clone()))?;
         for (hub, d) in &answers {
             if d.as_ref().is_none_or(|d| winner.wins_over(d)) {
@@ -270,8 +287,12 @@ async fn make_report(app: &App) -> Report {
         Err(e) => (RState::default(), Some(e)),
     };
     let seen_gen = rs.seen.as_ref().map(|d| d.generation).unwrap_or(0);
+    // A record this agent cannot read is something the operator wrote that it has not made so.
+    let unreadable = app.unreadable.lock().unwrap().clone();
     let state = if st.error.is_some() || rs_error.is_some() {
         "broken".to_string()
+    } else if unreadable.is_some() && (rs.seen.is_none() || rs.phase.is_empty() || rs.phase == "converged" || rs.phase == "idle") {
+        "pending".to_string()
     } else if rs.seen.is_none() {
         "idle".to_string()
     } else if seen_gen > rs.handled && rs.phase != "fetch-failed" {
@@ -282,6 +303,7 @@ async fn make_report(app: &App) -> Report {
         rs.phase.clone()
     };
     Report {
+        proto: rii_proto::RECORD_PROTO,
         device: app.cfg.name.clone(),
         at: now(),
         generation: rs.handled,
@@ -290,7 +312,7 @@ async fn make_report(app: &App) -> Report {
         release: st.release,
         model: st.model,
         state,
-        reason: rs_error.or(rs.reason.clone()).or(st.error),
+        reason: rs_error.or(unreadable).or(rs.reason.clone()).or(st.error),
         docked: st.docked,
         running: st.running,
         fetched: rs.fetched,

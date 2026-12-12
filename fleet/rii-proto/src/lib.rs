@@ -709,6 +709,20 @@ impl FleetEvent {
 
 // ───────────────────────── desired state and reports (pull) ─────────────────────────
 
+/// The version of the desired-state and report records the hubs hold. An addition (a field with a default) keeps it:
+/// an old reader skips what it does not know. A change that is not an addition raises it, and a reader refuses a
+/// record of a higher version instead of acting on the part of it that it happens to understand. A record with
+/// no `proto` was written before the field existed and is version 1.
+pub const RECORD_PROTO: u16 = 1;
+
+/// `Err(why)` when a record is of a version this build does not read.
+pub fn check_record_proto(what: &str, proto: u64) -> Result<(), String> {
+    if proto > u64::from(RECORD_PROTO) {
+        return Err(format!("the {what} is of protocol version {proto}; this build reads up to version {RECORD_PROTO}, so it is not read (upgrade rii and its agents together)"));
+    }
+    Ok(())
+}
+
 /// What the operator wants a drone to run: one record per drone, held by the hubs. Written by the CLI,
 /// read by the drone's agent, which makes it so when it is docked (`rii-agent`, `reconcile`).
 ///
@@ -718,6 +732,9 @@ impl FleetEvent {
 /// device keeps what it has.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct Desired {
+    /// [`RECORD_PROTO`] of the writer; 0 = written before the field existed (read as 1).
+    #[serde(default)]
+    pub proto: u16,
     pub device: String,
     pub release: Option<String>,
     pub model: Option<String>,
@@ -746,6 +763,10 @@ pub struct Desired {
 }
 
 impl Desired {
+    /// Refuses a record of a later protocol version.
+    pub fn check_proto(&self) -> Result<(), String> {
+        check_record_proto("desired record", self.proto.into())
+    }
     fn order_key(&self) -> (u64, u64, String) {
         (self.generation, (self.set_at * 1000.0) as u64, serde_json::to_string(self).unwrap_or_default())
     }
@@ -777,6 +798,9 @@ pub struct Gate {
 /// keeps the newest by `at`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct Report {
+    /// [`RECORD_PROTO`] of the writer; 0 = written before the field existed (read as 1).
+    #[serde(default)]
+    pub proto: u16,
     pub device: String,
     /// Unix time on the drone when the report was made: "last seen".
     pub at: f64,
@@ -806,6 +830,13 @@ pub struct Report {
     /// does not report it.
     #[serde(default)]
     pub facts: Option<Facts>,
+}
+
+impl Report {
+    /// Refuses a report of a later protocol version.
+    pub fn check_proto(&self) -> Result<(), String> {
+        check_record_proto("report", self.proto.into())
+    }
 }
 
 /// What the stub flies: the weather and the logic of its peers. A real brain needs none of it.

@@ -223,9 +223,14 @@ impl Fleet {
     /// second value: hubs that did not take it.
     pub async fn write_desired(&self, mut d: Desired) -> Result<(Desired, Vec<String>)> {
         let (cur, _) = self.desired_of(&d.device).await;
+        // A record of a later protocol is not written over by a CLI that cannot read it.
+        if let Some(c) = &cur {
+            c.check_proto().map_err(|e| anyhow!("{}: a hub holds a record that this rii cannot read: {e}", d.device))?;
+        }
         let reported = self.report_of(&d.device).await.map(|r| r.seen_generation.max(r.generation)).unwrap_or(0);
         d.generation = cur.map(|c| c.generation).unwrap_or(0).max(reported) + 1;
         d.set_at = now();
+        d.proto = rii_proto::RECORD_PROTO;
         let mut failed = Vec::new();
         let mut taken = 0;
         for hub in self.hubs() {

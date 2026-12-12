@@ -276,7 +276,7 @@ push path (the CLI commands every drone) for a fleet without hubs; `rii run` and
 also still talk to drones directly.
 
 **What is written.** For every drone the CLI writes a record to the hubs (`rii_proto::Desired`):
-`device, release, model, generation, rollout, wave, set_at`, plus the scenario the stub flies and the
+`proto, device, release, model, generation, rollout, wave, set_at`, plus the scenario the stub flies and the
 gate (the health bounds and the numbers that must be reported), so the CLI never has to reach the drone:
 the agent writes `work/scenario.json` itself (a drone that cannot write it, a full disk, says `fetch-failed` with that
 reason and tries again on the next tick; the record is not done until the file is there). A drone writes back a `Report`: what it runs, the
