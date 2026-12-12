@@ -77,8 +77,8 @@ made on the first `pixi run ui`; `pixi run ui --replay DIR` plays another twin r
 telemetry from the brains instead. `pixi run twin --help` lists the fast simulation's options.
 
 `demo-three` shows three layers: the brain's code (v2 goes green, v3 is stopped by the pre-flight), the model's weights (a good
-model goes green, a bad evening model is rolled back), and the environment (a new `pixi.lock` goes green, a bad one is rolled
-back). `pixi run demo-local` is the longer tour.
+model goes green; the canary's health gate rejects a model whose declared evening false-alarm rate is over the bound, and the
+rollout is rolled back), and the environment (a new `pixi.lock` goes green, a bad one is rolled back). `pixi run demo-local` is the longer tour.
 
 Single commands:
 
