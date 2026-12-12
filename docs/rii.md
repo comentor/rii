@@ -10,7 +10,8 @@ A release is a pixi manifest + lock + entrypoint; the schema here (`[tool.rii]` 
 - **It is:** the agent `rii-agent` (one per device: a drone or a hub), the CLI `rii`, and the shared types
   `rii-proto`. All in Rust, in `fleet/`. Today six agents run on localhost on the laptop.
 - **It is not:** a replacement for a real fleet manager. There are no OS images, no firmware, no PX4 parameters,
-  no release signing, no encryption (we rely on a private network), and no web dashboard. A device that has lost
+  no release signing, no encryption (we rely on a private network), and no dashboard for a remote operator: mission
+  control (`pixi run ui`, `fleet/rii-ui`) is one page on `127.0.0.1` with no login. A device that has lost
   contact catches up to the desired state by itself when it docks (section "Pull").
 - **A stub brain.** The drones run `brain-stub`: it flies nothing, and on every "sortie" it starts the twin
   (`twin`) with its own logic and writes the numbers to `health.json` marked `"stub": true`.
@@ -38,11 +39,19 @@ anything did not match:
 | Layer | Good | Bad |
 |---|---|---|
 | 1 · brain code | `brain-v2` → GREEN | `brain-v3` → RED-PREFLIGHT (no device touched) |
-| 2 · model weights | `boat-good` → GREEN | `boat-evening-blind` → ROLLED-BACK (canary: false alarms 4 > 2) |
+| 2 · model weights | `boat-good` → GREEN | `boat-evening-blind` → ROLLED-BACK (canary: false alarms 13.3 > 2) |
 | 3 · environment | `perception-ort131` → GREEN, then `perception-ort132` → GREEN | `perception-ort120` → ROLLED-BACK, and after the rollback the drone is on onnxruntime 1.32.0 again |
 
 The agents keep running afterwards (`pixi run rii status`); the environments are in
 `out/rii/<device>/releases/`, and the next `up` wipes everything.
+
+![Mission control with rollout #2 picked from the history: brain-v3 is red in the pre-flight and no device was touched](img/mission-control-preflight.jpg)
+
+Rollout #2 of `demo-three`, picked from the history in mission control (`pixi run ui`). `brain-v3` went red on 23 of 27 runs
+of the pre-flight in the twin; the first reason is on the panel: seed 1, wind from the north at 5 m/s, drone 4's
+`return_cost_error` 0.0751 against a bound of 0.025. Neither wave started, so no device was touched. The map is a replay of a
+twin run. Contains information licensed under the Open Government Licence - Canada. Contains information licenced under the
+Open Government Licence - Nanaimo. Contains modified Copernicus Sentinel data 2025.
 
 ## Commands (`pixi run rii <command>`)
 

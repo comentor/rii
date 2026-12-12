@@ -9,6 +9,15 @@ against bounds, and an automatic rollback. The sandbox's working name, `robolab`
 Everything flies in simulation, and some parts are stubs on purpose. Below, "real" means actual software running as it would on a
 device; no aircraft or camera is real. The table [What is live](#what-is-live-and-what-is-not) says which part is which.
 
+![Mission control: the Nanaimo map with the four drones and their sectors, the six devices, and rollout #4 rolled back by its canary](docs/img/mission-control.jpg)
+
+Mission control (`pixi run ui`), one local page, after the first four rollouts of `demo-three`. In rollout #4 the canary d1
+found its own health red under the new model (`false_alarms` 13.3, the bound is 2) and went back to its previous release by
+itself; the second wave was never started. The devices, rollouts and verdicts come from the six real agents on this machine;
+the map is a replay of a twin run and says so in its corner. Contains information licensed under the Open Government Licence -
+Canada. Contains information licenced under the Open Government Licence - Nanaimo. Contains modified Copernicus Sentinel data
+2025.
+
 ## Questions explored
 
 | Question | What was built | How far it went |
@@ -218,7 +227,7 @@ The Nanaimo world is built from open data only.
 
 Provincial orthophotos were not used: their licence is not open. The attribution line must appear wherever the picture or the
 world is shown. It is in `patrol/site-bc/site.json`, `sim/world/bc/bc.json`, `sim/world/bc/preview.png`, in the map's corner
-in mission control and under the picture above:
+in mission control, under the screenshots of it and under the picture above:
 
 > Contains information licensed under the Open Government Licence - Canada. Contains information licenced under the Open Government Licence - Nanaimo. Contains modified Copernicus Sentinel data 2025.
 
