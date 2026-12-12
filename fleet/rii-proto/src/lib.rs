@@ -488,7 +488,7 @@ pub struct Health {
     #[serde(default)]
     pub stub: bool,
     /// min_landing_charge, return_cost_error, sector_age_p95, airborne_min, auction_conflicts,
-    /// model_latency_ms, false_alarms, golden_match, … `null` = the payload has no such number.
+    /// empty_battery_landings, model_latency_ms, false_alarms, golden_match, … `null` = the payload has no such number.
     pub numbers: BTreeMap<String, Option<f64>>,
     /// Versions of the libraries the payload imported, as it saw them (python, numpy, onnxruntime).
     #[serde(default)]
@@ -535,8 +535,16 @@ pub const NO_MODEL: &str = "none";
 
 /// The numbers the twin gives a brain (through brain-stub). A perception payload reports its own:
 /// golden_match, golden_max_err, model_latency_ms.
-pub const HEALTH_NUMBERS: [&str; 7] =
-    ["min_landing_charge", "return_cost_error", "sector_age_p95", "airborne_min", "auction_conflicts", "model_latency_ms", "false_alarms"];
+pub const HEALTH_NUMBERS: [&str; 8] = [
+    "min_landing_charge",
+    "return_cost_error",
+    "sector_age_p95",
+    "airborne_min",
+    "auction_conflicts",
+    "model_latency_ms",
+    "false_alarms",
+    "empty_battery_landings",
+];
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -648,7 +656,9 @@ pub const FLEET_WIDE: [&str; 3] = ["sector_age_p95", "airborne_min", "auction_co
 
 /// The health numbers of one drone (1-based) out of the twin's `summary.json`.
 /// `return_cost_error` is the worst way home of this drone (fact − forecast, fraction of the
-/// battery); `false_alarms` is per sortie and only there when the twin ran with a detector model.
+/// battery); `false_alarms` is per sortie and only there when the twin ran with a detector model;
+/// `empty_battery_landings` is 1 when this drone's battery ran out in the air (the drone is lost, and a lost
+/// drone makes no landing, so `min_landing_charge` alone does not see it), else 0.
 /// `model_latency_ms` stays empty: the twin cannot time a model.
 pub fn twin_numbers(summary: &serde_json::Value, drone: usize) -> BTreeMap<String, Option<f64>> {
     let mut n: BTreeMap<String, Option<f64>> = HEALTH_NUMBERS.iter().map(|k| (k.to_string(), None)).collect();
@@ -659,6 +669,7 @@ pub fn twin_numbers(summary: &serde_json::Value, drone: usize) -> BTreeMap<Strin
     n.insert("sector_age_p95".into(), summary["freshness_after_warmup"]["worst_sector_p95_age_s"].as_f64());
     n.insert("airborne_min".into(), summary["min_airborne_after_first_minute"].as_f64());
     n.insert("auction_conflicts".into(), summary["sector_double_owner_s"].as_f64());
+    n.insert("empty_battery_landings".into(), d["empty_battery"].as_bool().map(|b| if b { 1.0 } else { 0.0 }));
     n
 }
 
@@ -886,6 +897,30 @@ mod tests {
         let d1 = twin_numbers(&s, 1);
         assert_eq!(d1["false_alarms"], None, "no detector flew: skipped, not zero");
         assert_eq!(d1["return_cost_error"], Some(0.004));
+    }
+
+    #[test]
+    fn a_drone_whose_battery_ran_out_is_red_even_when_every_landing_it_made_was_fine() {
+        // The twin records a landing only when there is one: a drone that landed well and later flew its battery
+        // empty has a good `min_landing_battery`, and is lost.
+        let s = serde_json::json!({
+            "drones": [
+                { "min_landing_battery": 0.30, "empty_battery": false, "detector": null },
+                { "min_landing_battery": 0.31, "empty_battery": true, "detector": null }
+            ],
+            "empty_battery_landings": 1
+        });
+        let bounds: BTreeMap<String, Bound> = [("min_landing_charge".to_string(), Bound { min: Some(0.18), max: None }), ("empty_battery_landings".to_string(), Bound { min: None, max: Some(0.0) })].into();
+        let require = vec!["empty_battery_landings".to_string()];
+        let ok = twin_numbers(&s, 1);
+        assert_eq!(ok["empty_battery_landings"], Some(0.0));
+        assert!(reds(&check_required(&ok, &bounds, &require)).is_none());
+        let lost = twin_numbers(&s, 2);
+        assert_eq!(lost["empty_battery_landings"], Some(1.0), "the number is the drone's own");
+        let why = reds(&check_required(&lost, &bounds, &require)).expect("a drone that ran out of battery is not green");
+        assert!(why.contains("empty_battery_landings"), "{why}");
+        assert_eq!(lost["min_landing_charge"], Some(0.31), "and its landings alone would have passed");
+        assert!(HEALTH_NUMBERS.contains(&"empty_battery_landings"));
     }
 
     fn tmp(name: &str) -> PathBuf {

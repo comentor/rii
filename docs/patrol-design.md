@@ -87,7 +87,7 @@ least 120 s, counted back from the last one. So the first one goes to a hub long
 | `all_sectors_fresh_share` | the share of time when all sectors are fresh (95 % of the weight seen within 10 min) |
 | `fresh_targets.targets[]` | the same for every target T (`--targets 600,900,1200`): `all_sectors_fresh_share`, `sector_fresh_share` per sector |
 | `min_landing_battery` | the lowest charge at landing, for the fleet and for each drone |
-| `empty_battery_landings` | how many times a battery ran out in the air |
+| `empty_battery_landings` | how many times a battery ran out in the air. A rollout judges it per drone (1 if that drone ran out, else 0; bound `<= 0`), because a lost drone makes no landing and `min_landing_battery` does not see it |
 | `min_airborne_after_first_minute`, `seconds_with_fewer_than_two_airborne` | the rule "at least 2 in the air" |
 | `sector_double_owner_s` | how many seconds a sector had two owners |
 | `pad_overbooked_steps` | a hub had more drones standing than it had pads |

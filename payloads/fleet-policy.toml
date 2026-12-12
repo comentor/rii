@@ -12,6 +12,9 @@
 min_landing_charge = { min = 0.18 }   # the brain's reserve is 0.20; two points of tolerance
 airborne_min = { min = 1 }            # the bay is never left without a drone in the air
 auction_conflicts = { max = 0 }       # seconds when two drones owned one sector
+# 1 when this drone's battery ran out in the air: it is lost, and a lost drone makes no landing, so
+# min_landing_charge cannot see it. The twin's good fleets (v1, v2) never lose one, in any seed or wind of the stress.
+empty_battery_landings = { max = 0 }
 # HONEST NOTE: this bound does not gate anything today. The age is measured over the last 1800 s, so it can never
 # exceed 1800, and on the Nanaimo site a 30-minute run reaches that ceiling for the starting logic (v1, steady
 # 5 m/s from NE) and gets close for v2 (1591 s worst in 80 runs). No value below 1800 separates a good brain from

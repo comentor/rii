@@ -25,7 +25,7 @@
   const LEVELS = { debug: 0, info: 1, warn: 2, error: 3 };
   const LABEL = {
     min_landing_charge: 'landing', return_cost_error: 'ret.err', sector_age_p95: 'age p95', airborne_min: 'airborne',
-    auction_conflicts: 'conflicts', false_alarms: 'false al.', golden_match: 'golden', model_latency_ms: 'latency',
+    auction_conflicts: 'conflicts', empty_battery_landings: 'empty', false_alarms: 'false al.', golden_match: 'golden', model_latency_ms: 'latency',
   };
   // Every abbreviation the page shows: its full name and one sentence (tooltips).
   const TIP = {
@@ -34,6 +34,7 @@
     sector_age_p95: ['Sector age, 95th percentile', 'How long ago a camera last saw the stalest 5 % of the worst sector, in seconds.'],
     airborne_min: ['Fewest drones in the air', 'The lowest number of drones flying at once after the first minute.'],
     auction_conflicts: ['Auction conflicts', 'Seconds in which two drones both believed they owned one sector.'],
+    empty_battery_landings: ['Battery ran out', 'One when the drone\'s battery ran out in the air and the drone was lost, else zero. A lost drone makes no landing, so the landing charge alone does not show it.'],
     false_alarms: ['False alarms', 'Boat alarms raised where there was no boat, per sortie.'],
     golden_match: ['Golden-case match', 'Share of the model\'s reference cases that reproduce within tolerance.'],
     model_latency_ms: ['Model latency', 'The 95th-percentile time of one inference, milliseconds.'],

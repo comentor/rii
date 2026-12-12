@@ -477,7 +477,7 @@ reads that file, so rii switches a drone only after the simulated vehicle report
 also while armed on the pad before take-off, so for a few seconds an armed drone on its pad counts as docked.
 
 **Health comes from the brain's own sortie report** (`stub: false`): `min_landing_charge`, `return_cost_error`,
-`auction_conflicts`, `airborne_min`, `sector_age_p95` as this drone saw the fleet; `false_alarms` and the
+`auction_conflicts`, `airborne_min`, `sector_age_p95` as this drone saw the fleet; `false_alarms`, `empty_battery_landings` (PX4 never marks a drone lost) and the
 perception numbers are absent (skipped). The shared `payloads/fleet-policy.toml` is used as it is, no reduced
 policy. A report arrives once per sortie (about 9-10 min incl. landing), so a canary wave takes that long.
 There is no twin pre-flight for these releases (no `candidate`): `--skip-preflight`.
