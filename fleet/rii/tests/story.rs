@@ -2,7 +2,8 @@
 //!
 //! SLOW (about 2 minutes). It flies the BUILT binaries `rii-agent`, `brain-stub` and `twin` from
 //! fleet/target/release, which a plain `cargo test` does not rebuild (only packages with tests get their
-//! bins built): run it through `pixi run test`, whose task builds the whole workspace first. It also
+//! bins built): `built()` builds the workspace first (once; nothing to do after `pixi run test`, whose
+//! task has built it already), so a binary is never older than the source it is meant to test. It also
 //! needs pixi and a warm pixi cache for the three perception releases (`pixi run demo-three` warms it).
 //!
 //! Six real `rii-agent` processes (2 hubs, 4 drones; the drones run `brain-stub`, which flies the real
@@ -23,13 +24,73 @@ fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
 }
 
-/// The workspace's target folder for the profile this test was built in (`pixi run test` builds every bin first).
+/// `cargo build` for the manifest, as the `pixi run test` task does it (`--locked`, the profile the tests were built in).
+/// `Err` has the end of cargo's own words.
+fn build(manifest: &Path, release: bool, target_dir: Option<&Path>) -> Result<(), String> {
+    let mut c = Command::new(env!("CARGO"));
+    c.args(["build", "--locked", "--quiet", "--manifest-path"]).arg(manifest);
+    if release {
+        c.arg("--release");
+    }
+    if let Some(t) = target_dir {
+        c.arg("--target-dir").arg(t);
+    }
+    let out = c.output().map_err(|e| format!("cannot run {}: {e}", env!("CARGO")))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&out.stderr);
+    let lines: Vec<&str> = said.lines().collect();
+    Err(format!("cargo build failed:\n{}", lines[lines.len().saturating_sub(30)..].join("\n")))
+}
+
+/// Makes the binaries the story flies current, once per test process (both tests ask). A plain `cargo test`
+/// builds only the bins of the package whose tests it runs, so `rii-agent`, `brain-stub` and `twin` would be
+/// whatever an earlier build left; a stale one fails here in ways that do not say so ("another rollout is
+/// writing to this fleet"). Under `pixi run test` the workspace is built already and this finds nothing to do.
+fn built() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        if let Err(e) = build(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../Cargo.toml"), !cfg!(debug_assertions), None) {
+            panic!("the binaries the story flies could not be built: {e}");
+        }
+    });
+}
+
+/// The workspace's target folder for the profile this test was built in.
 fn bin(name: &str) -> PathBuf {
+    built();
     let profile = if cfg!(debug_assertions) { "debug" } else { "release" };
     let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../target"));
     let p = target.join(profile).join(name);
     assert!(p.exists(), "{} is not built: run `pixi run test` (it builds the workspace first), or cargo build --release --manifest-path fleet/Cargo.toml", p.display());
     p
+}
+
+#[test]
+fn a_binary_that_is_out_of_date_is_rebuilt_before_the_story_flies_it_and_a_failed_build_says_so() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("probe");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"probe\"\nversion = \"0.0.0\"\nedition = \"2021\"\n").unwrap();
+    std::fs::write(dir.join("Cargo.lock"), "version = 3\n\n[[package]]\nname = \"probe\"\nversion = \"0.0.0\"\n").unwrap();
+    let (manifest, target) = (dir.join("Cargo.toml"), tmp.path().join("target"));
+    let says = || String::from_utf8(Command::new(target.join("debug/probe")).output().unwrap().stdout).unwrap();
+
+    std::fs::write(dir.join("src/main.rs"), "fn main() { print!(\"one\"); }").unwrap();
+    build(&manifest, false, Some(&target)).unwrap();
+    assert_eq!(says(), "one");
+    // The source changes. Without a build the binary on disk is still the old one: this is what a story that
+    // only checks that the file exists flies.
+    std::fs::write(dir.join("src/main.rs"), "fn main() { print!(\"two\"); }").unwrap();
+    assert_eq!(says(), "one");
+    build(&manifest, false, Some(&target)).unwrap();
+    assert_eq!(says(), "two", "the build makes it current");
+
+    // A source that does not build is an error with cargo's words, and not a story that flies the old binary.
+    std::fs::write(dir.join("src/main.rs"), "fn main() { this_is_not_rust }").unwrap();
+    let e = build(&manifest, false, Some(&target)).unwrap_err();
+    assert!(e.starts_with("cargo build failed") && e.contains("this_is_not_rust"), "{e}");
 }
 
 fn free_port() -> u16 {
