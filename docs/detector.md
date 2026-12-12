@@ -154,7 +154,9 @@ per light). It never touches the training scenes, but its scenes lie in the same
      seen in ≥ 2 frames is **one false alarm**.
    - A cluster on a real boat (within half its length + 4 m) is counted apart, as "on a real boat", not as
      false. These are second, badly placed boxes on a big boat cut by the frame edge.
-   - `false_per_km` = alarms / km of legs, with an exact Poisson 95 % interval.
+   - `false_per_km` = alarms / km of legs, with a Poisson 95 % interval (chi-square quantiles by an approximation;
+     it is within 0.001 per km of the exact interval for the counts in the table below). The interval counts km as
+     the independent unit, but the scene is (see "Small counts" under "Not verified").
    - A metric that cannot be measured (the precision of a model that fires nowhere, `p_detect` of a light with
      no passes, a rate over no track) is `null` in `metrics.json` and `n/a` in the log. `metrics.json` is written
      after each model, before anything is printed. Earlier, a `null` crashed the final print and nothing was
@@ -571,7 +573,13 @@ ssh error, goes to the terminal panel like any preset. Nothing typed on the page
   every ~0.5–1 m. The ≥ 2-frame confirmation therefore means something different on the real stream, and
   the false-alarm clustering would have to be re-tuned.
 - **Small counts.** The test false-alarm counts for boat-good are small (0 and 1 in 24 km), so their 95 %
-  intervals reach 0.15–0.23 / km. That is near the 0.15 budget.
+  intervals reach 0.15–0.23 / km. That is near the 0.15 budget. The intervals are also too narrow: they treat
+  each km as an independent draw, and the independent unit is the scene (the legs of one scene share a boat
+  layout, a light and a coast, and an alarm source can be flown over by several legs). The threshold was picked
+  from a count of 0 to 3 alarms (0.15 / km on about 16 km of val track per light = 2.4), the lowest candidate
+  that met the budget, which can favour one that was lucky on val. No scene-level resampling was done and
+  nothing was rerun for this note; the published numbers stand as they are. A bootstrap over scenes would show
+  no spread at 0 alarms, so a new split, drawn after the threshold is fixed, is the check that would settle it.
 - **No real device, no rollout.** The model has not run on a real drone computer, and perception-boat has
   not been rolled out through rii. Only its health check was run by hand, on the laptop and on the box. The
   fleet's model rollouts still ship only the toml numbers to the twin, not the ONNX. demo-three was run end
