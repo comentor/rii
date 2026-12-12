@@ -239,6 +239,17 @@ impl Fleet {
                 Ok(r) if r.status().is_success() => {
                     let won: Desired = r.json().await?;
                     if won != d {
+                        // The same record, in another shape: not a second writer. A hub (or a drone that carried the record
+                        // by read repair) of an older build read it into the fields it knows and stored those.
+                        if let Some(fields) = d.came_back_changed(&won) {
+                            bail!(
+                                "{}: hub {} answered with the record just written (generation {}) changed in {}: that hub, or a drone that carried the record between hubs, is older than this rii and does not know those fields. Upgrade the hubs first, then the drones",
+                                d.device,
+                                hub.name,
+                                d.generation,
+                                fields.join(", ")
+                            );
+                        }
                         bail!("{}: hub {} holds a newer desired state (generation {}) than the one just written ({}): another rollout is writing to this fleet", d.device, hub.name, won.generation, d.generation);
                     }
                     taken += 1;

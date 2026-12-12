@@ -681,6 +681,48 @@ async fn a_desired_record_a_drone_cannot_parse_is_reported_not_dropped() {
     until("the drone to say that the answer is not a record", || async { reason().contains("hub-stub") && reason().contains("not JSON") }).await;
 }
 
+/// A hub that stores no record and answers every `PUT /desired/<device>` with what `answer` makes of the record it was sent.
+async fn answering_hub(answer: fn(serde_json::Value) -> serde_json::Value) -> Device {
+    async fn go(State(answer): State<fn(serde_json::Value) -> serde_json::Value>, req: Request) -> Response {
+        let (parts, body) = req.into_parts();
+        let bytes: Bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+        if parts.method == axum::http::Method::PUT && parts.uri.path().starts_with("/desired/") {
+            let sent: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            return (StatusCode::OK, [("content-type", "application/json")], answer(sent).to_string()).into_response();
+        }
+        StatusCode::NOT_FOUND.into_response()
+    }
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    let app = Router::new().fallback(go).with_state(answer);
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    Device { name: "hub-old".into(), url, kind: Kind::Hub, index: 0 }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hub_of_an_older_build_that_drops_fields_is_told_from_another_rollout() {
+    let tmp = TempDir::new().unwrap();
+    let requires = rii_proto::Requires { platform: vec!["linux-64".into()], ..Default::default() };
+    let want = || rii_proto::Desired { device: "d1".into(), release: Some("r1".into()), requires: Some(requires.clone()), note: "by hand".into(), ..Default::default() };
+    let write_to = |hub: Device| {
+        let fleet = Fleet::new(tmp.path().to_path_buf(), vec![hub], TOKEN.into());
+        async move { fleet.write_desired(want()).await.unwrap_err().to_string() }
+    };
+
+    // A hub from before `requires` parses the record into what it knows and answers with that: the same record, one field short.
+    let said = write_to(answering_hub(|mut v| { v.as_object_mut().unwrap().remove("requires"); v }).await).await;
+    assert!(!said.contains("another rollout"), "nobody else is writing: {said}");
+    assert!(said.contains("requires") && said.contains("older") && said.contains("Upgrade the hubs first"), "{said}");
+
+    // One from before `proto` too.
+    let said = write_to(answering_hub(|mut v| { v.as_object_mut().unwrap().remove("proto"); v }).await).await;
+    assert!(said.contains("proto") && said.contains("older"), "{said}");
+
+    // A hub that holds a newer record than the one just written is a second writer, and is still said so.
+    let said = write_to(answering_hub(|mut v| { v["generation"] = (v["generation"].as_u64().unwrap() + 1).into(); v["set_at"] = (v["set_at"].as_f64().unwrap() + 1.0).into(); v }).await).await;
+    assert!(said.contains("another rollout is writing to this fleet"), "{said}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_record_tells_the_drone_how_long_to_wait_for_its_first_report() {
     let w = world().await;

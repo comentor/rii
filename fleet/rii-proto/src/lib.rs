@@ -778,6 +778,20 @@ impl Desired {
     pub fn newest(copies: impl IntoIterator<Item = Desired>) -> Option<Desired> {
         copies.into_iter().reduce(|a, b| if b.wins_over(&a) { b } else { a })
     }
+    /// Whether `back`, an answer of a hub, is THIS record (the same device, generation and write time) in another
+    /// shape, and the fields in which it differs. A hub or an agent of an older build reads a record into the
+    /// fields it knows and writes those: what a newer rii added is gone when the record comes back. `None`: it is
+    /// another record (a newer generation, another writer), or the same one.
+    pub fn came_back_changed(&self, back: &Desired) -> Option<Vec<String>> {
+        if self.device != back.device || self.generation != back.generation || self.set_at != back.set_at {
+            return None;
+        }
+        let (a, b) = (serde_json::to_value(self).ok()?, serde_json::to_value(back).ok()?);
+        let (a, b) = (a.as_object()?, b.as_object()?);
+        let names: std::collections::BTreeSet<&String> = a.keys().chain(b.keys()).collect();
+        let changed: Vec<String> = names.into_iter().filter(|k| a.get(*k) != b.get(*k)).cloned().collect();
+        (!changed.is_empty()).then_some(changed)
+    }
 }
 
 /// The part of the manifest an agent needs to judge its own health after a switch: the bounds and the
@@ -857,6 +871,21 @@ pub struct Scenario {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_record_that_comes_back_in_another_shape_is_told_from_one_somebody_else_wrote() {
+        let written = Desired { proto: 1, device: "d1".into(), release: Some("r1".into()), generation: 4, set_at: 10.5, requires: Some(Requires { platform: vec!["linux-64".into()], ..Default::default() }), note: "n".into(), ..Default::default() };
+        // The same record without the field a hub of an older build does not know.
+        let stripped = Desired { requires: None, ..written.clone() };
+        assert_eq!(written.came_back_changed(&stripped), Some(vec!["requires".to_string()]));
+        // Without the protocol number as well (a hub from before the field).
+        let older = Desired { proto: 0, requires: None, ..written.clone() };
+        assert_eq!(written.came_back_changed(&older), Some(vec!["proto".to_string(), "requires".to_string()]));
+        // The same record is not a changed one, and neither is a record of another generation or write time.
+        assert_eq!(written.came_back_changed(&written.clone()), None);
+        assert_eq!(written.came_back_changed(&Desired { generation: 5, ..written.clone() }), None);
+        assert_eq!(written.came_back_changed(&Desired { set_at: 11.0, release: Some("r2".into()), ..written.clone() }), None);
+    }
 
     #[test]
     fn bounds_give_green_red_and_skipped() {
