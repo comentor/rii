@@ -1,6 +1,6 @@
 use anyhow::{anyhow, bail, Result};
 use clap::{Parser, Subcommand};
-use rii::{find_twin, fly_scenes, forward, list_rollouts, parse_seeds, preflight_scenes, rollout, Fleet, RolloutOpts};
+use rii::{find_twin, fly_scenes, forward, list_rollouts, parse_seeds, preflight_scenes, rollout, Fleet, RolloutOpts, Rollouts};
 use rii_proto::{evaluate, pack, read_manifest, read_project, DeviceState, Health};
 use std::path::PathBuf;
 
@@ -489,16 +489,14 @@ async fn real_main() -> Result<()> {
             }
         }
         Cmd::Rollouts { n } => {
-            let all = list_rollouts(&fleet);
+            let all = list_rollouts(&fleet)?;
             match n {
-                None => {
-                    println!("{:<4} {:<6} {:<34} {:<8} {:<14} {}", "N", "KIND", "ARTIFACT", "WAVES", "VERDICT", "WHY");
-                    for r in all {
-                        println!("{:<4} {:<6} {:<34} {:<8} {:<14} {}", r.n, r.kind, r.artifact, r.waves.iter().map(|w| w.to_string()).collect::<Vec<_>>().join(","), r.verdict, r.reason.unwrap_or_default());
-                    }
-                }
+                None => print!("{}", rollouts_table(&all)),
                 Some(n) => {
-                    let r = all.into_iter().find(|r| r.n == n).ok_or_else(|| anyhow!("no rollout {n}"))?;
+                    if let Some(u) = all.unreadable.iter().find(|u| u.n == n) {
+                        bail!("rollout {n}: its record {} cannot be read: {}", u.file.display(), u.why);
+                    }
+                    let r = all.records.into_iter().find(|r| r.n == n).ok_or_else(|| anyhow!("no rollout {n}"))?;
                     println!("rollout {n}: {} {} · pre-flight {} · verdict {}", r.kind, r.artifact, r.preflight, r.verdict);
                     for s in r.steps {
                         println!("  +{:>5.1}s {:<10} {}", s.at - r.started, s.device, s.what);
@@ -511,6 +509,29 @@ async fn real_main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// `rii rollouts`: one row per rollout, and one per record that cannot be read (it is not left out: a rollout that
+/// is missing from the history is a rollout nobody knows about).
+fn rollouts_table(all: &Rollouts) -> String {
+    let mut rows: Vec<(u32, String)> = Vec::new();
+    for r in &all.records {
+        rows.push((r.n, format!("{:<4} {:<6} {:<34} {:<8} {:<14} {}", r.n, r.kind, r.artifact, r.waves.iter().map(|w| w.to_string()).collect::<Vec<_>>().join(","), r.verdict, r.reason.clone().unwrap_or_default())));
+    }
+    for u in &all.unreadable {
+        let name = u.file.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+        rows.push((u.n, format!("{:<4} {:<6} {:<34} {:<8} {:<14} {name} cannot be read: {}", u.n, "?", "?", "", "unreadable", u.why)));
+    }
+    rows.sort_by_key(|r| r.0);
+    let mut out = format!("{:<4} {:<6} {:<34} {:<8} {:<14} {}\n", "N", "KIND", "ARTIFACT", "WAVES", "VERDICT", "WHY");
+    for (_, row) in rows {
+        out.push_str(&row);
+        out.push('\n');
+    }
+    if !all.unreadable.is_empty() {
+        out.push_str(&format!("{} record(s) cannot be read. They are left as they are and their numbers are not used again.\n", all.unreadable.len()));
+    }
+    out
 }
 
 /// `rii status` through the hubs: per drone the desired state against what it reports, its phase, when it
@@ -591,6 +612,17 @@ mod tests {
             assert!(readme.contains(&claim), "the README does not say {claim}");
         }
         assert!(!readme.contains("exits with 3 on anything"), "the README still claims every non-green verdict is 3");
+    }
+
+    #[test]
+    fn the_rollout_table_has_a_row_for_a_record_that_cannot_be_read() {
+        let mut all = Rollouts::default();
+        all.unreadable.push(rii::Unreadable { n: 7, file: PathBuf::from("rollouts/7.json"), why: "EOF while parsing a list at line 1 column 22".into() });
+        let table = rollouts_table(&all);
+        let row = table.lines().find(|l| l.starts_with("7 ")).unwrap_or_else(|| panic!("no row for 7: {table}"));
+        assert!(row.contains("unreadable") && row.contains("7.json cannot be read: EOF while parsing"), "{row}");
+        assert!(table.contains("1 record(s) cannot be read"), "{table}");
+        assert!(!rollouts_table(&Rollouts::default()).contains("cannot be read"), "a clean folder says nothing about it");
     }
 
     #[test]

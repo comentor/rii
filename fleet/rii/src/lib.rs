@@ -447,12 +447,56 @@ pub struct DeviceRow {
     pub held: Option<String>,
 }
 
-pub fn list_rollouts(fleet: &Fleet) -> Vec<Record> {
-    let mut v: Vec<Record> = std::fs::read_dir(fleet.dir.join("rollouts"))
-        .map(|d| d.filter_map(|e| e.ok()).filter(|e| e.path().extension().is_some_and(|x| x == "json")).filter_map(|e| std::fs::read_to_string(e.path()).ok()).filter_map(|t| serde_json::from_str(&t).ok()).collect())
-        .unwrap_or_default();
-    v.sort_by_key(|r: &Record| r.n);
-    v
+/// A file of the rollouts folder that is named like a record (`<N>.json`) and cannot be read as one. It stays where
+/// it is: rii neither deletes nor repairs it, and its number is taken.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unreadable {
+    pub n: u32,
+    pub file: PathBuf,
+    /// Why, in the words of the read or of the JSON parser.
+    pub why: String,
+}
+
+/// The rollouts folder as it is: the records that read, in order, and the files that did not.
+#[derive(Debug, Default)]
+pub struct Rollouts {
+    pub records: Vec<Record>,
+    pub unreadable: Vec<Unreadable>,
+    /// The highest number in any file name of the folder.
+    top: u32,
+}
+
+impl Rollouts {
+    /// The number of the next rollout: one above the highest in any file name (a record that cannot be read has
+    /// its number there too) or record. Counting only the records that read would hand an unreadable `7.json` to
+    /// the next rollout, which would write over it.
+    pub fn next_n(&self) -> u32 {
+        self.records.iter().map(|r| r.n).fold(self.top, u32::max) + 1
+    }
+}
+
+/// Reads `rollouts/`. A folder that is not there is a fleet with no rollouts yet; a folder that cannot be read is an
+/// error, because the next number would be a guess.
+pub fn list_rollouts(fleet: &Fleet) -> Result<Rollouts> {
+    let dir = fleet.dir.join("rollouts");
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(d) => d,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Rollouts::default()),
+        Err(e) => bail!("cannot read the rollouts folder {}: {e}; no rollout is numbered while it cannot be listed", dir.display()),
+    };
+    let mut out = Rollouts::default();
+    for e in entries {
+        let path = e.with_context(|| format!("cannot list the rollouts folder {}", dir.display()))?.path();
+        let Some(n) = path.file_stem().and_then(|s| s.to_str()).and_then(|s| s.parse::<u32>().ok()).filter(|_| path.extension().is_some_and(|x| x == "json")) else { continue };
+        out.top = out.top.max(n);
+        match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<Record>(&t).map_err(|e| e.to_string())) {
+            Ok(r) => out.records.push(r),
+            Err(why) => out.unreadable.push(Unreadable { n, file: path, why }),
+        }
+    }
+    out.records.sort_by_key(|r| r.n);
+    out.unreadable.sort_by_key(|u| u.n);
+    Ok(out)
 }
 
 pub fn find_twin(given: Option<&Path>) -> PathBuf {
@@ -807,7 +851,7 @@ pub async fn rollout(fleet: &Fleet, opts: &RolloutOpts) -> Result<Record> {
         }
     };
     let waves = plan_waves(opts.waves.as_deref(), cfg.waves.as_deref(), drones.len())?;
-    let n = list_rollouts(fleet).last().map(|r| r.n + 1).unwrap_or(1);
+    let n = list_rollouts(fleet)?.next_n();
     let rec = Record {
         n,
         kind: if is_model { "model" } else { "code" }.into(),
@@ -1496,6 +1540,57 @@ mod tests {
 
     fn nums(pairs: &[(&str, Option<f64>)]) -> BTreeMap<String, Option<f64>> {
         pairs.iter().map(|(k, v)| (k.to_string(), *v)).collect()
+    }
+
+    fn record(n: u32) -> Record {
+        Record {
+            n,
+            kind: "code".into(),
+            artifact: "a".into(),
+            project: String::new(),
+            started: 1.0,
+            finished: 2.0,
+            waves: vec![1],
+            preflight: String::new(),
+            preflight_checks: vec![],
+            steps: vec![],
+            verdict: "green".into(),
+            reason: None,
+            canary: None,
+            canary_checks: vec![],
+            devices: vec![],
+            sortie_timeout_seconds: None,
+            dock_timeout_seconds: None,
+        }
+    }
+
+    #[test]
+    fn a_rollout_record_that_cannot_be_read_is_listed_as_such_and_keeps_its_number() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let fleet = Fleet::new(tmp.path().to_path_buf(), vec![], "test-token-123".into());
+        assert_eq!(list_rollouts(&fleet).unwrap().next_n(), 1, "no folder, no rollouts yet");
+        let dir = tmp.path().join("rollouts");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("1.json"), serde_json::to_string(&record(1)).unwrap()).unwrap();
+        std::fs::write(dir.join("7.json"), "{\"n\": 7, \"steps\": [").unwrap(); // cut off in the middle
+        std::fs::write(dir.join("8.json.part"), "half written").unwrap();
+        std::fs::write(dir.join("notes.json"), "not a rollout").unwrap();
+        let all = list_rollouts(&fleet).unwrap();
+        assert_eq!(all.records.iter().map(|r| r.n).collect::<Vec<_>>(), [1]);
+        assert_eq!(all.unreadable.len(), 1, "{:?}", all.unreadable);
+        assert_eq!((all.unreadable[0].n, all.unreadable[0].file.file_name().unwrap().to_str()), (7, Some("7.json")));
+        assert!(!all.unreadable[0].why.is_empty());
+        assert_eq!(all.next_n(), 8, "the number of the unreadable record is taken, not given out again");
+        assert_eq!(std::fs::read_to_string(dir.join("7.json")).unwrap(), "{\"n\": 7, \"steps\": [", "the file is left as it is");
+    }
+
+    #[test]
+    fn a_rollouts_folder_that_cannot_be_listed_is_an_error_not_an_empty_history() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let fleet = Fleet::new(tmp.path().to_path_buf(), vec![], "test-token-123".into());
+        std::fs::write(tmp.path().join("rollouts"), "a file where the folder should be").unwrap();
+        let e = list_rollouts(&fleet).unwrap_err().to_string();
+        assert!(e.contains("cannot read the rollouts folder"), "{e}");
     }
 
     #[test]

@@ -1080,6 +1080,13 @@
       return;
     }
     const v = verdictOf(cur);
+    if (v === 'unreadable') {
+      // The file is on the disk and cannot be read: there is no record to draw, only the reason.
+      meta.textContent = `#${cur.n} · its record cannot be read`;
+      vb.innerHTML = `<span class="badge v-unreadable">UNREADABLE</span>`;
+      box.innerHTML = `<div class="reason bad" title="${esc(cur.reason || '')}"><span class="rk">reason</span> ${esc(cur.reason || '—')}. The file is left as it is, and rii does not number a rollout over it.</div>`;
+      return;
+    }
     const end = cur.finished > 0 ? cur.finished : Date.now() / 1000;
     const what = cur.kind === 'model' ? `model ${modelName(cur.artifact)} on ${baseName(cur.project) || '?'}` : `code ${baseName(cur.project) || ''} ${shortId(cur.artifact)}`;
     meta.textContent = `#${cur.n} · ${what} · ${clock(cur.started)} · ${dur(end - cur.started)}${S.roSel != null ? ' · (picked from history)' : ''}`;

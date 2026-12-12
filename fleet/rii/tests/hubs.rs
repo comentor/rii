@@ -889,3 +889,21 @@ async fn a_rollout_of_the_release_every_drone_already_runs_writes_nothing() {
         assert!(w.fleet.desired_of(&d.dev.name).await.0.is_none(), "nothing, not even a scenario, was written for {}", d.dev.name);
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollout_is_not_numbered_over_a_record_that_cannot_be_read() {
+    let w = world().await;
+    // Any rollout will do; the drones already run this one, so it is over at once.
+    let again = w.tmp.path().join("good");
+    let first = rollout(&w.fleet, &opts(again.clone(), false)).await.unwrap();
+    assert_eq!(first.n, 1);
+    // Its record is cut off (a crash, a full disk, an editor): it cannot be read any more.
+    let file = w.tmp.path().join("rollouts/1.json");
+    let broken = &std::fs::read_to_string(&file).unwrap()[..40];
+    std::fs::write(&file, broken).unwrap();
+
+    let second = rollout(&w.fleet, &opts(again, false)).await.unwrap();
+    assert_eq!(second.n, 2, "the number of a record that cannot be read is not given out again");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), broken, "and the file is left as it was");
+    assert!(w.tmp.path().join("rollouts/2.json").exists());
+}

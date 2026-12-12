@@ -66,7 +66,7 @@ Open Government Licence - Nanaimo. Contains modified Copernicus Sentinel data 20
 | `dock --node d1 on\|off` | say by hand that the device is on the pad |
 | `forward <project> --node X` | open the ports from `[tool.rii.ports]` on this machine |
 | `rollout <project> [--waves 1,3] [--model file] [--light day\|evening]` | a rollout in waves (below) |
-| `rollouts [N]` | the history of rollouts; with a number, every step of one |
+| `rollouts [N]` | the history of rollouts; with a number, every step of one. A record that cannot be read is listed as `unreadable`, with the reason, and keeps its number (see `interfaces.md`) |
 | `preflight <project> [--seeds 1-20]` | only the run in the twin, seed by seed, with no fleet and no token |
 
 States: Online means it answered just now; Stale means it has been silent for less than

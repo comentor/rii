@@ -4,7 +4,7 @@
 //! page's terminal, a shell or the demo script.
 
 use crate::bus::{entry, Bus};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -63,7 +63,20 @@ impl Watch {
             if self.known.get(&n).is_some_and(|k| k.0 == mtime) {
                 continue;
             }
-            let Some(rec) = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { continue };
+            let rec = match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| e.to_string())) {
+                Ok(rec) => rec,
+                Err(why) => {
+                    // A record that cannot be read is shown, not left out: the page has a row for it (verdict `unreadable`)
+                    // and the logs say so, once for this version of the file. rii does not number a rollout over it.
+                    let why = format!("the record rollouts/{n}.json cannot be read: {why}");
+                    let mut e = entry(0.0, "fleet", "error", "rollout.unreadable", format!("rollout {n}: {why}"), "rollout");
+                    e["rollout"] = n.into();
+                    bus.log(e);
+                    self.known.insert(n, (mtime, 0, "unreadable".into()));
+                    bus.rollout(n, json!({"n": n, "kind": "", "artifact": "", "project": "", "started": 0.0, "finished": 0.0, "waves": [], "steps": [], "verdict": "unreadable", "reason": why}));
+                    continue;
+                }
+            };
             let steps = rec["steps"].as_array().cloned().unwrap_or_default();
             let verdict = rec["verdict"].as_str().unwrap_or("").to_string();
             let (logged, was) = self.known.get(&n).map(|k| (k.1, k.2.clone())).unwrap_or((if self.primed { 0 } else { steps.len() }, if self.primed { String::new() } else { verdict.clone() }));
@@ -105,7 +118,6 @@ pub fn spawn(bus: Arc<Bus>, dir: PathBuf) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn write(dir: &Path, n: u32, verdict: &str, steps: &[(&str, &str, &str)]) {
         let steps: Vec<Value> = steps.iter().enumerate().map(|(i, (d, k, w))| json!({"at": i as f64, "device": d, "kind": k, "what": w})).collect();
@@ -150,6 +162,31 @@ mod tests {
         write(&dir, 2, "running", &[("", "rollout.start", "rollout 2"), ("", "wave.start", "wave 1 of 2: d1"), ("d1", "device.updated", "d1 updated"), ("d1", "health.green", "health green")]);
         w.scan(&dir, &bus);
         assert_eq!(kinds(&bus), ["d1:rollout.device.updated", "d1:rollout.health.green"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_record_that_cannot_be_read_gets_a_row_and_a_log_line_not_silence() {
+        let dir = std::env::temp_dir().join(format!("rii-ui-rollouts-unreadable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bus = Bus::new(json!({}));
+        let mut w = Watch::default();
+        write(&dir, 1, "green", &[("", "rollout.start", "rollout 1")]);
+        std::fs::write(dir.join("2.json"), "{\"n\": 2, \"steps\": [").unwrap();
+        std::thread::sleep(Duration::from_millis(15)); // the watcher tells a rewrite by its time
+        w.scan(&dir, &bus);
+        w.scan(&dir, &bus);
+        let row = bus.read(|s| s.rollouts.get(&2).cloned()).expect("the page has a row for rollout 2");
+        assert_eq!(row["verdict"], "unreadable", "{row}");
+        assert!(row["reason"].as_str().unwrap().contains("rollouts/2.json cannot be read"), "{row}");
+        assert_eq!(kinds(&bus), ["fleet:rollout.unreadable"], "said once, on the first look too");
+        assert_eq!(bus.read(|s| s.logs.back().unwrap()["level"].clone()), "error");
+
+        // Mended: the record takes the row's place and nothing more is said.
+        write(&dir, 2, "green", &[("", "rollout.start", "rollout 2")]);
+        w.scan(&dir, &bus);
+        assert_eq!(bus.read(|s| s.rollouts[&2]["verdict"].clone()), "green");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

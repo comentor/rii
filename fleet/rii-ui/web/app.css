@@ -359,7 +359,7 @@ button { cursor: pointer; }
 .ro-verdict .badge { font-size: 11px; padding: 4px 8px; }
 .v-green { background: var(--green) !important; }
 .v-rolled-back { background: var(--amber) !important; }
-.v-red-preflight, .v-failed { background: var(--red) !important; }
+.v-red-preflight, .v-failed, .v-unreadable { background: var(--red) !important; }
 .v-running { background: var(--accent) !important; }
 .v-interrupted { background: var(--dim) !important; }
 .ro-body { display: grid; grid-template-columns: minmax(0, 1fr) 250px; min-height: 0; overflow: auto; }
