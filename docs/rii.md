@@ -300,7 +300,9 @@ sortie, then evaluates its own health with the record's gate and POSTs the repor
 reporting (so a long `pixi install` does not make the drone look lost). State survives a restart in
 `<root>/reconcile.json`. A `reconcile.json` that cannot be read is an error state like a broken `history.json`: the drone
 reports `broken` (with the file's name as the reason), reconciles nothing and leaves the file alone until the operator repairs or removes it
-(a missing file is a new device).
+(a missing file is a new device). The way back (the release and model it ran before) is written to `reconcile.json` before the switch, not after it:
+an agent that dies between the switch and its record wakes up on a release nobody judged, sees the unfinished switch, and judges that
+release against the gate like any other (red → back to the release it had), instead of calling it "already on the desired state".
 
 **The device protects itself.** If the new release fails to start, its payload dies, or its required health
 is red, the agent goes back to its previous release and model by itself, emits `rollback.self` and

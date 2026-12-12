@@ -39,6 +39,11 @@ struct RState {
     prev_release: Option<String>,
     prev_model: Option<String>,
     fetched: Option<FetchInfo>,
+    /// A switch for `attempt` has been started and is not yet written down as done. It is saved BEFORE the
+    /// first `activate` of the attempt (which puts the new release in history.json), together with the way
+    /// back: an agent that dies right after wakes up on a release nobody judged, and this is how it knows.
+    #[serde(default)]
+    switching: bool,
 }
 
 pub(super) fn routes() -> Router<App> {
@@ -278,7 +283,7 @@ async fn push_report(app: &App) {
 }
 
 /// One step of reconciling: judge what a switch just did, look for a newer desired state, act on it.
-async fn reconcile_tick(app: &App) {
+pub(super) async fn reconcile_tick(app: &App) {
     let Ok(_one) = app.reconcile_lock.try_lock() else { return };
     let mut st = app.state().await;
     if st.error.is_some() {
@@ -351,8 +356,18 @@ async fn apply(app: &App, rs: &mut RState, d: &Desired, st: &DeviceState) {
     let want_model = d.model.clone().filter(|m| if m == rii_proto::NO_MODEL { st.model.is_some() } else { st.model.as_ref() != Some(m) });
     if want_release.is_none() && want_model.is_none() {
         rs.handled = d.generation;
-        rs.phase = "converged".into();
         rs.reason = None;
+        if rs.switching && rs.attempt == d.generation {
+            // An earlier run of this agent started the switch and died before it wrote down that it was done:
+            // the device is already on the desired release, but nobody has judged it. Judge it now, with the way
+            // back the switch had written down; this is not "already on the desired state".
+            rs.switching = false;
+            rs.phase = "settling".into();
+            app.say(format!("[agent] generation {}: the switch was under way when the agent stopped; judging the release it runs now", d.generation)).await;
+            app.event("warn", "release.reconcile", format!("generation {}: the switch was under way when the agent stopped; judging the release it runs now", d.generation), serde_json::json!({"generation": d.generation, "result": "resumed"}));
+            return;
+        }
+        rs.phase = "converged".into();
         // `fetched` stays: it says where the release that is running came from, and nothing was fetched now.
         app.say(format!("[agent] generation {}: already on the desired release and model", d.generation)).await;
         app.event("info", "release.reconcile", format!("generation {}: already on the desired state, nothing to do", d.generation), serde_json::json!({"generation": d.generation, "result": "unchanged"}));
@@ -374,6 +389,12 @@ async fn apply(app: &App, rs: &mut RState, d: &Desired, st: &DeviceState) {
             serde_json::json!({"generation": d.generation, "from_release": st.release, "from_model": st.model, "release": d.release, "model": d.model}),
         );
     }
+    // The way back goes to the disk before anything is switched. Saved once per attempt: a retry (a hub that
+    // cannot serve) writes nothing.
+    if first_try || !rs.switching {
+        rs.switching = true;
+        app.save_rstate(rs);
+    }
     *app.last_fetch.lock().unwrap() = None;
     let mut result: Result<(), Fail> = Ok(());
     if let Some(r) = want_release {
@@ -388,6 +409,7 @@ async fn apply(app: &App, rs: &mut RState, d: &Desired, st: &DeviceState) {
     }
     match result {
         Ok(()) => {
+            rs.switching = false;
             rs.handled = d.generation;
             rs.phase = "settling".into();
             rs.reason = None;
@@ -408,6 +430,7 @@ async fn apply(app: &App, rs: &mut RState, d: &Desired, st: &DeviceState) {
                     rs.reason = Some(first);
                 }
                 "refused" => {
+                    rs.switching = false;
                     rs.handled = d.generation;
                     rs.phase = "refused".into();
                     rs.reason = Some(f.1.clone());
@@ -415,6 +438,7 @@ async fn apply(app: &App, rs: &mut RState, d: &Desired, st: &DeviceState) {
                 }
                 _ => {
                     // activate() has put the previous release back already.
+                    rs.switching = false;
                     rs.handled = d.generation;
                     rs.phase = "self-rollback".into();
                     rs.reason = Some(f.1.clone());

@@ -1834,4 +1834,94 @@ esac
         }
         let _ = std::fs::remove_dir_all(&d);
     }
+
+    /// A project whose payload writes `health.json` once (landing with `charge`) and then sleeps.
+    fn reporter(root: &Path, name: &str, charge: &str) -> (Vec<u8>, String) {
+        let p = root.join(format!("proj-{name}"));
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::write(p.join("pixi.toml"), "[tool.rii]\nentrypoint = [\"sh\", \"run.sh\"]\nstop-timeout-seconds = 2\n[tool.rii.files]\ninclude = [\"run.sh\"]\n").unwrap();
+        let script = format!("printf '{{\"release\":\"%s\",\"model\":null,\"sortie\":1,\"at\":0,\"numbers\":{{\"min_landing_charge\":{charge}}}}}' \"$RII_RELEASE\" > \"$RII_WORK/health.json\"\nsleep 60 # {name}\n");
+        std::fs::write(p.join("run.sh"), script).unwrap();
+        rii_proto::pack(&p).unwrap()
+    }
+
+    /// The gate of a record: the landing charge must be at least 0.18.
+    fn charge_gate() -> rii_proto::Gate {
+        rii_proto::Gate { bounds: [("min_landing_charge".to_string(), rii_proto::Bound { min: Some(0.18), max: None })].into(), require: vec!["min_landing_charge".into()] }
+    }
+
+    #[tokio::test]
+    async fn the_way_back_is_written_down_before_the_switch_not_after_it() {
+        // A real hub holds the new release and the record; the drone's reconcile step is run by hand.
+        let hub_root = std::env::temp_dir().join(format!("rii-agent-wayback-hub-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&hub_root);
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        let hub_cfg = AgentCfg { name: "hub".into(), kind: Kind::Hub, root: hub_root.clone(), token: "tok-12345".into(), index: 0, keep: 3, hubs: vec![], pixi: "pixi".into(), reconcile_ms: 0 };
+        tokio::spawn(async move { serve(l, hub_cfg).await.unwrap() });
+        let (d, app) = test_app("wayback", Kind::Drone, vec![HubRef { name: "hub".into(), url }]);
+        fake_pixi(&d);
+        let (a_bytes, a) = sleeper(&d, "a", false);
+        let (b_bytes, b) = sleeper(&d, "b", true); // a lock: its environment is made by `fake-pixi install`, which waits for <root>/go
+        let _ = install_release(&app, &a_bytes, a.clone(), true, false).await.map_err(|e| e.1).unwrap();
+        std::fs::write(app.work().join("docked"), "1").unwrap();
+        std::fs::create_dir_all(hub_root.join("cache/releases")).unwrap();
+        std::fs::create_dir_all(hub_root.join("desired")).unwrap();
+        std::fs::write(hub_root.join("cache/releases").join(&b), &b_bytes).unwrap();
+        let want = Desired { device: "d".into(), generation: 2, release: Some(b.clone()), ..Default::default() };
+        std::fs::write(hub_root.join("desired/d.json"), serde_json::to_string(&want).unwrap()).unwrap();
+
+        let tick = tokio::spawn({
+            let app = app.clone();
+            async move { reconcile::reconcile_tick(&app).await }
+        });
+        // The environment of the new release is being made: nothing is switched yet, and the way back is on the disk already.
+        wait_for(&d.join("install-started")).await;
+        let on_disk: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(d.join("reconcile.json")).unwrap()).unwrap();
+        assert_eq!(on_disk["attempt"], 2, "{on_disk}");
+        assert_eq!(on_disk["prev_release"], a.as_str(), "{on_disk}");
+        assert_eq!(on_disk["switching"], true, "a restart can tell that this switch was under way: {on_disk}");
+        std::fs::write(d.join("go"), "").unwrap();
+        tick.await.unwrap();
+        let on_disk: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(d.join("reconcile.json")).unwrap()).unwrap();
+        assert_eq!((on_disk["phase"].as_str(), on_disk["handled"].as_u64(), on_disk["switching"].as_bool()), (Some("settling"), Some(2), Some(false)), "{on_disk}");
+        assert_eq!(app.state().await.release.as_deref(), Some(b.as_str()));
+        let mut inner = app.inner.lock().await;
+        app.stop(&mut inner).await;
+        drop(inner);
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&hub_root);
+    }
+
+    #[tokio::test]
+    async fn a_switch_that_was_under_way_when_the_agent_died_is_judged_after_the_restart() {
+        let (d, app) = test_app("resume", Kind::Drone, vec![]);
+        fake_pixi(&d);
+        let (a_bytes, a) = sleeper(&d, "a", false);
+        let (b_bytes, b) = reporter(&d, "b", "0.05"); // lands with too little charge
+        let _ = install_release(&app, &a_bytes, a.clone(), true, false).await.map_err(|e| e.1).unwrap();
+        let _ = install_release(&app, &b_bytes, b.clone(), true, false).await.map_err(|e| e.1).unwrap();
+        std::fs::write(app.work().join("docked"), "1").unwrap();
+        wait_for(&app.work().join("health.json")).await;
+        // What the agent left on the disk when it died right after it wrote history.json (b is current, a is the way back)
+        // and before it could write down that the switch was done.
+        let want = Desired { device: "d".into(), generation: 2, release: Some(b.clone()), gate: Some(charge_gate()), ..Default::default() };
+        let left = serde_json::json!({"seen": want, "handled": 1, "phase": "converged", "attempt": 2, "prev_release": a, "switching": true});
+        std::fs::write(d.join("reconcile.json"), left.to_string()).unwrap();
+        for _ in 0..40 {
+            reconcile::reconcile_tick(&app).await;
+            if app.state().await.release.as_deref() == Some(a.as_str()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(app.state().await.release.as_deref(), Some(a.as_str()), "the release nobody judged was judged, found red, and left");
+        let rs: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(d.join("reconcile.json")).unwrap()).unwrap();
+        assert_eq!(rs["phase"], "self-rollback", "{rs}");
+        assert!(rs["reason"].as_str().unwrap().contains("min_landing_charge"), "{rs}");
+        let mut inner = app.inner.lock().await;
+        app.stop(&mut inner).await;
+        drop(inner);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }
