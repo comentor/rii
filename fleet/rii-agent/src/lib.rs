@@ -681,6 +681,25 @@ impl App {
         self.prepare(id).await
     }
 
+    /// The restart after a reboot. `id` was the current release when the agent came up, and its environment may have
+    /// taken minutes to make ready (the record was gone: pixi installs it again), long enough for an update to come in
+    /// and start another release. So it is asked again, under the lock the start is made under, what is current now:
+    /// a release that is not current any more is not started, and nothing is started over a payload that runs.
+    async fn restart_if_still_current(&self, id: &str, env: &Env) -> anyhow::Result<()> {
+        let mut inner = self.inner.lock().await;
+        let current = self.histories().map_err(|e| anyhow::anyhow!("{e}"))?.0.last().cloned();
+        let running = inner.running.as_ref().filter(|r| !r.done.load(Ordering::SeqCst)).map(|r| r.pid);
+        let why = match (&current, running) {
+            (Some(c), _) if c != id => format!("release {c} is current now"),
+            (None, _) => "no release is current now".to_string(),
+            (_, Some(pid)) => format!("a payload (pid {pid}) is running already"),
+            _ => return self.start(&mut inner, id, env).await,
+        };
+        self.say(format!("[agent] release {id} was current when the agent started, but {why}: it is not started again")).await;
+        self.event("info", "release.restart_skipped", format!("the restart of release {id} after a reboot was skipped: {why}"), serde_json::json!({"release": id, "current": current}));
+        Ok(())
+    }
+
     /// SIGTERM to the payload's process group, SIGKILL after its stop timeout.
     async fn stop(&self, inner: &mut Inner) {
         inner.want_running = false;
@@ -733,7 +752,14 @@ impl App {
     }
 
     /// Starts the release's entrypoint in the environment `prepare` made ready.
+    ///
+    /// Only one payload runs: a caller that has not stopped the one that does gets an error, not a second start that
+    /// would stop it through the pidfile and put itself in its place. (`inner` is held by the caller, so that
+    /// "nothing runs" is still true when the payload starts.)
     async fn start(&self, inner: &mut Inner, id: &str, env: &Env) -> anyhow::Result<()> {
+        if let Some(r) = inner.running.as_ref().filter(|r| !r.done.load(Ordering::SeqCst)) {
+            anyhow::bail!("a payload is already running (pid {}); it must be stopped before release {id} is started", r.pid);
+        }
         inner.want_running = true;
         let dir = self.cfg.root.join("releases").join(id);
         let m = read_manifest(&dir)?;
@@ -1468,10 +1494,7 @@ fn build(cfg: AgentCfg) -> std::io::Result<(Router, App)> {
             };
             a.inner.lock().await.want_running = true;
             let r = match a.env_for_restart(&id).await {
-                Ok(env) => {
-                    let mut inner = a.inner.lock().await;
-                    a.start(&mut inner, &id, &env).await
-                }
+                Ok(env) => a.restart_if_still_current(&id, &env).await,
                 Err(e) => Err(e),
             };
             if let Err(e) = r {
@@ -2037,6 +2060,72 @@ esac
         assert_eq!(rs["phase"], "converged", "{rs}");
         let written: rii_proto::Scenario = serde_json::from_str(&std::fs::read_to_string(app.work().join("scenario.json")).unwrap()).unwrap();
         assert_eq!(written, sc);
+        stop_and_clean(&app, &d).await;
+    }
+
+    /// The payload the pidfile names, if that process is still the one it was written for.
+    fn pidfile_payload(d: &Path) -> Option<PayloadPid> {
+        let rec: PayloadPid = serde_json::from_str(&std::fs::read_to_string(d.join(PAYLOAD_PID)).ok()?).ok()?;
+        is_same_process(&rec).then_some(rec)
+    }
+
+    #[tokio::test]
+    async fn a_start_does_not_replace_a_payload_that_is_running() {
+        let (d, app) = test_app("twice", Kind::Drone, vec![]);
+        fake_pixi(&d);
+        let (a_bytes, a) = sleeper(&d, "a", false);
+        let (b_bytes, b) = sleeper(&d, "b", false);
+        let _ = install_release(&app, &a_bytes, a.clone(), true, false).await.map_err(|e| e.1).unwrap();
+        unpack(&b_bytes, &d.join("releases").join(&b)).unwrap();
+        let pid_a = pidfile_payload(&d).expect("a runs").pid;
+        // Whoever calls start without stopping first (the callers all stop first: this is the one that forgot).
+        let mut inner = app.inner.lock().await;
+        let err = app.start(&mut inner, &b, &Env::default()).await.expect_err("a payload runs: nothing is started over it");
+        assert!(err.to_string().contains("already running") && err.to_string().contains(&pid_a.to_string()), "{err:#}");
+        assert_eq!(inner.running.as_ref().map(|r| r.pid), Some(pid_a), "the record of the running payload is not replaced");
+        drop(inner);
+        let still = pidfile_payload(&d).expect("the payload of a still runs, and its pidfile is its own");
+        assert_eq!((still.pid, still.release.as_str()), (pid_a, a.as_str()));
+        assert_eq!(app.state().await.release.as_deref(), Some(a.as_str()));
+        stop_and_clean(&app, &d).await;
+    }
+
+    #[tokio::test]
+    async fn a_restart_after_a_reboot_that_waited_for_its_environment_does_not_start_what_is_no_longer_current() {
+        // What the disk of a rebooted device holds: `a` is current, its folder is unpacked, and nothing records its
+        // environment, so the agent installs it again (pixi, which the fake holds until `go`).
+        let d = std::env::temp_dir().join(format!("rii-agent-bootrace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        fake_pixi(&d);
+        let (a_bytes, a) = sleeper(&d, "a", true);
+        let (b_bytes, b) = sleeper(&d, "b", false);
+        unpack(&a_bytes, &d.join("releases").join(&a)).unwrap();
+        std::fs::write(d.join("history.json"), serde_json::to_string(&[&a]).unwrap()).unwrap();
+        let cfg = AgentCfg { name: "d".into(), kind: Kind::Drone, root: d.clone(), token: "tok-12345".into(), index: 1, keep: 3, hubs: vec![], pixi: d.join("fake-pixi"), reconcile_ms: 0 };
+        let (_, app) = build(cfg).unwrap();
+        wait_for(&d.join("install-started")).await;
+        // Meanwhile the update comes in: `b` (no lock, no environment to wait for) is made current and started.
+        let _ = install_release(&app, &b_bytes, b.clone(), true, false).await.map_err(|e| e.1).unwrap();
+        assert_eq!(pidfile_payload(&d).map(|r| r.release), Some(b.clone()), "b runs");
+        // `a`'s environment is ready now, and the restart decides.
+        std::fs::write(d.join("go"), "").unwrap();
+        let log = app.work().join("run.log");
+        let said = |needle: String| std::fs::read_to_string(&log).unwrap_or_default().contains(&needle);
+        for _ in 0..100 {
+            if said(format!("release {a} was current when the agent started")) || said(format!("release {a}: started")) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(!said(format!("release {a}: started")), "the stale restart started a:\n{}", std::fs::read_to_string(&log).unwrap_or_default());
+        assert!(said(format!("release {a} was current when the agent started, but release {b} is current now")));
+        assert_eq!(app.histories().unwrap().0, vec![a.clone(), b.clone()]);
+        let st = app.state().await;
+        assert_eq!((st.release.as_deref(), st.running), (Some(b.as_str()), true));
+        let live = pidfile_payload(&d).expect("a payload runs");
+        assert_eq!(live.release, b, "and it is b's, with b's pidfile");
+        assert_eq!(app.inner.lock().await.running.as_ref().map(|r| r.pid), Some(live.pid));
         stop_and_clean(&app, &d).await;
     }
 }

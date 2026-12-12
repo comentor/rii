@@ -179,7 +179,10 @@ What the agent does when a release has a `pixi.lock` (`fleet/rii-agent/src/lib.r
 only restarts the load with the recorded activation: **no pixi call, no network** (a test counts the pixi
 calls through a wrapper). The environment of the rolled-back release is deleted (the release files, a few KB,
 stay); if it is sent again it is installed again from the cache. An agent restart also starts from the record.
-If there is no record (deleted by hand), the agent says so in its log and installs again.
+If there is no record (deleted by hand), the agent says so in its log and installs again. That can take minutes,
+and an update may arrive meanwhile: the restart asks again, under the lock it starts under, which release is
+current, and does not start one that an update has replaced (event `release.restart_skipped`). The agent never
+starts a payload while one runs.
 
 **The `perception` load** (`payloads/perception/infer.py`): a tiny ONNX network 16→32→2
 (MatMul, Add, RMSNormalization, Relu, MatMul, Add, Softmax; `make_model.py` builds it from numpy without the

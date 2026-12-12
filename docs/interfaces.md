@@ -170,7 +170,7 @@ The flight-plane contract (Zenoh topics `rii/telemetry/<device>`, `rii/event/<de
 is `docs/telemetry.md`. Who uses it here:
 
 - `rii-agent` serves the **event** shape over HTTP (`GET /events`) with these kinds: `release.started`,
-  `release.stored`, `release.exited`, `release.restart_failed`, `release.model`, `env.install`,
+  `release.stored`, `release.exited`, `release.restart_failed`, `release.restart_skipped` (the restart after a reboot found that another release is current now), `release.model`, `env.install`,
   `env.installed`, `env.ready`, `env.skipped`, `env.refused`, `env.removed` (the environment of a release whose activation failed or that was skipped over is deleted; its files stay), `health.report`, `rollback.release`,
   `rollback.model`, `rollback.env_removed`, and, from the reconcile loop, `release.desired` (a hub stored a record), `release.reconcile` (a drone acted on one), `release.fetch`, `release.fetch_failed`, `rollback.self` (the drone went back on its own), `release.desired_carried` (read repair). It does **not** publish on Zenoh (planned for the box).
 - `rii-ui --zenoh` (feature `zenoh`) subscribes to `rii/telemetry/*` and `rii/event/*`; an event of kind
