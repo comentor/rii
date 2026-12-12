@@ -146,6 +146,12 @@ enum Cmd {
     },
 }
 
+/// The first 12 characters of a lock hash, for a table. The hash comes from a device, so it is cut on a
+/// character boundary: a device that sends something else than hex must not make the CLI panic.
+fn lock_prefix(s: &str) -> &str {
+    s.char_indices().nth(12).map_or(s, |(i, _)| &s[..i])
+}
+
 fn short(s: &Option<String>) -> String {
     s.clone().unwrap_or_else(|| "—".into())
 }
@@ -270,7 +276,7 @@ fn print_system(r: &rii_proto::system::SystemReport, packages: bool, diff: bool)
         "  env       {} · {} · lock {} v{} · {} packages locked, {} installed · {}",
         o(&rt.environment),
         o(&rt.env_note),
-        rt.lock_sha256.as_deref().map(|s| &s[..12.min(s.len())]).unwrap_or("—"),
+        rt.lock_sha256.as_deref().map(lock_prefix).unwrap_or("—"),
         rt.lock_version.map(|v| v.to_string()).unwrap_or("—".into()),
         rt.package_count.map(|n| n.to_string()).unwrap_or("—".into()),
         rt.packages_installed.map(|n| n.to_string()).unwrap_or("—".into()),
@@ -540,5 +546,19 @@ fn human_bytes(b: u64) -> String {
         format!("{:.1} MiB", b as f64 / (1u64 << 20) as f64)
     } else {
         format!("{:.1} KiB", b as f64 / 1024.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lock_hash_that_is_not_ascii_does_not_panic_the_table() {
+        assert_eq!(lock_prefix("0123456789abcdef"), "0123456789ab");
+        assert_eq!(lock_prefix("abc"), "abc");
+        // 11 ASCII bytes then a two-byte character: byte 12 is inside it.
+        assert_eq!(lock_prefix("0123456789aéz"), "0123456789aé");
+        assert_eq!(lock_prefix("ééééééééééééé"), "éééééééééééé");
     }
 }
