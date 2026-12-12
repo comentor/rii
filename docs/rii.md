@@ -3,14 +3,14 @@
 rii is the Ukrainian word for "swarm", written in Latin letters.
 
 A teaching copy of the idea "device fleet manager": an agent on every device and a CLI on the operator's machine.
-A release is a pixi manifest + lock + entrypoint; the schema here (`[tool.rii]` in `pixi.toml`) is ours. Written from scratch; there is no foreign code here.
+A release is a pixi manifest + lock + entrypoint; the schema here (`[tool.rii]` in `pixi.toml`) is rii's own. Written from scratch; there is no foreign code here.
 
 ## What it is and what it is not
 
 - **It is:** the agent `rii-agent` (one per device: a drone or a hub), the CLI `rii`, and the shared types
   `rii-proto`. All in Rust, in `fleet/`. Today six agents run on localhost on the laptop.
 - **It is not:** a replacement for a real fleet manager. There are no OS images, no firmware, no PX4 parameters,
-  no release signing, no encryption (we rely on a private network), and no dashboard for a remote operator: mission
+  no release signing, no encryption (a private network is assumed), and no dashboard for a remote operator: mission
   control (`pixi run ui`, `fleet/rii-ui`) is one page on `127.0.0.1` with no login. A device that has lost
   contact catches up to the desired state by itself when it docks (section "Pull").
 - **A stub brain.** The drones run `brain-stub`: it flies nothing, and on every "sortie" it starts the twin
@@ -125,8 +125,8 @@ history; today it is a boat-detector parameter file (`payloads/models/boat-good.
    `GET /system` shows the same in the `cache` field. `rii rollout --direct` keeps the old path (the CLI sends
    the bytes to every drone) for a fleet without hubs.
 3. **Wave 1 is the canary** (the first drone of the fleet that has something to change, see "A drone that already runs it" below). It is updated only when `docked = true`. Before
-   that, a scenario is put on the device (`PUT /scenario`: wind, seed 1, the neighbours' logic, light). We wait
-   for a health report written under the new release already and check it against the bounds; the library
+   that, a scenario is put on the device (`PUT /scenario`: wind, seed 1, the neighbours' logic, light). The rollout waits
+   for a health report written under the new release already and checks it against the bounds; the library
    versions and the note from the report are printed.
    - **Code:** the light is empty, so there are no boats: the canary flies the same world as the pre-flight and
      only the code changes. The neighbours on the canary are `baseline`.
@@ -267,7 +267,7 @@ Stubbed or weak:
   processes (`payloads/perception-boat` runs the detector's network), and none of them flies in the twin.
 - A device runs one load: in `demo-three` perception **replaces** `brain-stub` on the drones (there is no brain
   in layer 3). The agent cannot run several loads per device.
-- `model_latency_ms ≤ 50` for a network of 642 parameters is a very loose bound (we measure about 0.005 ms): it
+- `model_latency_ms ≤ 50` for a network of 642 parameters is a very loose bound (measured at about 0.005 ms): it
   catches only a catastrophe, not a regression of several times.
 - There is no run of a model in the twin before the canary: the model goes straight to the canary.
 - `return_cost_error` (threshold 0.025) in the canary layout catches v3 on only 9 seeds out of 20; on all 20 it

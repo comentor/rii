@@ -1,6 +1,6 @@
 # Boat detector: trained in the simulator, shipped as ONNX
 
-A real detector for the drone's down camera: a small CenterNet-style network (our own code, trained from
+A real detector for the drone's down camera: a small CenterNet-style network (own code, trained from
 scratch) that takes one 640 × 480 frame and returns boat boxes. It was trained on the box GPU on frames that
 Gazebo rendered over the bc world (Nanaimo harbour, `docs/bc-site.md`), with ground truth taken from the
 simulator's own poses. It is exported to ONNX and runs on onnxruntime: TensorRT and CUDA on the box,
@@ -71,7 +71,7 @@ below 5 GB plus its cap, or while the GPU total is above 12.7 GB.
 projection of every vertex of the OBJ parts Gazebo rendered, with the boat pose and camera pose Gazebo
 reported for that frame, clipped to the image. A boat with ≥ 50 % of its box in the frame and a clipped
 box of at least 3 × 6 px is a **target**. A boat only partly in the frame is **ignore**: a detection on it
-is neither a hit nor a false alarm. 20 overlays per run are in `out/detector/overlays/`. I checked them by
+is neither a hit nor a false alarm. 20 overlays per run are in `out/detector/overlays/`. They were checked by
 eye: every placed boat is boxed, the painted boats are not, and the boxes fit the hulls.
 
 **Labelling policy** (project decision). Positives are the placed 3D boats on open water inside the
@@ -176,7 +176,7 @@ per light). It never touches the training scenes, but its scenes lie in the same
 How the protocol got here. The first evaluation picked the threshold by best F1 on val (0.40). At that
 threshold boat-good made 0.54 / 0.79 false alarms per km (day / evening), and in the twin that was ~3 alarms
 per sortie: red, the same verdict as the blind model. The budget rule replaced it, and the "on a real boat"
-exclusion was added after I looked at crops of every false alarm. The val split grew from 16 to 40 scenes so
+exclusion was added after a look at the crops of every false alarm. The val split grew from 16 to 40 scenes so
 that the budget has more than a few km to stand on. Both models were then retrained at 16000 steps, up from
 8000. The 8000-step numbers are kept in `box:~/robolab-detector/runs/8k/`.
 
@@ -351,8 +351,8 @@ come back with its score within **0.02** and its box at **IoU ≥ 0.85**. No ext
 appear.
 
 **Why the tolerances are this loose.** The first rule (score within 2e-3, every box edge within 0.5 px)
-failed a healthy TensorRT fp16 engine on one golden frame: golden_match 0.75, one score off by 0.003. I then
-measured fp16 against the CPU over 300 test frames, with the cached engine and with a fresh build:
+failed a healthy TensorRT fp16 engine on one golden frame: golden_match 0.75, one score off by 0.003. Then fp16 was
+measured against the CPU over 300 test frames, with the cached engine and with a fresh build:
 
 | Measure | Value |
 |---|---|
@@ -442,7 +442,7 @@ and the GPU total every 3 s (`box:~/robolab-detector/logs/mon-*.log`):
 | Training + eval, 8000-step run | 11271 MB | 11127 MiB |
 | Training + eval, 16000-step run (final) | 10742 MB | 10415 MiB |
 
-Our own share at peak:
+Share of this work at peak:
 
 - **GPU:** ~2.5–3.3 GB on top of the others. That is 1 GB of torch for training, plus 0.76 GB per Gazebo
   worker, or the TensorRT engine builds.
@@ -458,7 +458,7 @@ The guards that kept it there:
 - torch is capped at 33 % of the GPU (25 % for eval) and uses 4 loader workers.
 - The onnxruntime CUDA arena is capped at 2 GB.
 
-**Nothing of ours keeps running.** No capture, training, eval, bench, demo or monitor process is left. The
+**Nothing started by this work keeps running.** No capture, training, eval, bench, demo or monitor process is left. The
 running Gazebo and PX4 were never touched.
 
 ## Live (perception node on the running world)

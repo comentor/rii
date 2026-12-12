@@ -34,7 +34,7 @@ Canada. Contains information licenced under the Open Government Licence - Nanaim
 | Part | State |
 |---|---|
 | `rii` CLI, six agents (2 hubs, 4 drones), pull rollouts, health gate, rollback, rollout history | Real processes, real HTTP, real `pixi install --locked`. Run on one laptop; covered by `pixi run test`. |
-| Health numbers in a `rii` rollout on a laptop | From the twin (our fast simulation), through the payload `brain-stub`, which writes `"stub": true`. No flight code is delivered by these rollouts. |
+| Health numbers in a `rii` rollout on a laptop | From the twin (the fast simulation), through the payload `brain-stub`, which writes `"stub": true`. No flight code is delivered by these rollouts. |
 | Rollouts of the real brain | With the simulator only, the optional path (`scripts/fleet-box.sh`, `docs/rii.md`, "On the box"): `rii` rolled releases that carry the real brain binary over three drones in PX4 SITL, with health from the brain's own sortie report (`"stub": false`). A handful of runs, not a test suite. |
 | Compatibility gate | A release that declares what it needs (`[tool.rii.requires]`) is held back from a device that does not satisfy it. Covered by tests with faked device facts; never run on a real Jetson. |
 | Model rollouts | Ship a toml file of the model's measured rates. The canary flies those rates in the twin. The boat detector's network is never rolled out; the environment layer of `demo-three` ships a 3 KB stand-in ONNX with random weights, to test an onnxruntime update. |
@@ -136,7 +136,7 @@ the fleet policy and every pixi call the code makes: [`docs/releases.md`](docs/r
 
 ## The detector
 
-`detector/` holds a boat detector for a down camera: a small CenterNet-style network (our code, trained from scratch, no
+`detector/` holds a boat detector for a down camera: a small CenterNet-style network (own code, trained from scratch, no
 pretrained weights, no AGPL detector code). It takes a 640 x 480 frame and returns boat boxes. It was trained on frames that
 Gazebo rendered over the Nanaimo world, with ground truth from the simulator's poses, and exported to ONNX (7.45 MB). Boats are
 procedural meshes. Two models share architecture, recipe and training steps; `boat-good` saw day and evening frames (4200),
@@ -247,7 +247,7 @@ detector's tooling is BSD or MIT (torch, onnx, onnxruntime), with TensorRT under
 Eugene is a product engineer with 18 years in software and the technical co-founder of Masia, an AI family assistant in closed
 beta; rii is a personal project, separate from it. He set the direction and the architecture, designed the experiments,
 reviewed the results and decided what to accept. AI coding agents (Claude Code) did most of the implementation, testing,
-investigation and iteration; where the docs say "I" or "we" about a run, that is the agent reporting what it ran. The history
+investigation and iteration. The history
 here starts from a snapshot of the working repository taken on 2026-11-21, so the runs the docs cite (19 and 20 November)
 predate the first commit; the commits are under the project identity `robolab`.
 

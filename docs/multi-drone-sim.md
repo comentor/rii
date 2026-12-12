@@ -15,12 +15,12 @@ From the laptop:
 
 ```bash
 ssh $BOX 'cd ~/robolab-sim && STROLL=1 GCS_IP=<laptop-vpn-ip> scripts/fleet.sh 4 bc'    # up: 4 drones, ~1 min
-ssh $BOX 'robolab-sim/scripts/down.sh'                                                   # down: everything of ours
+ssh $BOX 'robolab-sim/scripts/down.sh'                                                   # down: everything this sim started
 ```
 
-- `fleet.sh [N=4] [world=bc]` starts drone 1 with `up.sh gz_x500_mono_cam_down <world>` (if no sim of ours runs),
+- `fleet.sh [N=4] [world=bc]` starts drone 1 with `up.sh gz_x500_mono_cam_down <world>` (if no sim of this project runs),
   then adds drones 2..N with `add_vehicle.sh`, **one at a time**, each only if the box still has MemAvailable
-  >= 5120 MB (`MIN_AVAIL_MB`). If our sim is already up in that world, it only adds the missing drones; drone 1 is
+  >= 5120 MB (`MIN_AVAIL_MB`). If this project's sim is already up in that world, it only adds the missing drones; drone 1 is
   never restarted. Exit 0 = all N up, 3 = stopped early (the drones up so far stay up), 1 = setup error.
 - `GCS_IP` gives every drone a MAVLink link to QGroundControl on that host (UDP 14550): one QGC shows the whole
   fleet. `STROLL=1` is the slow battery (25 min armed to 15 %, never lower, refilled on every disarm).
@@ -72,12 +72,12 @@ box. Spawn slots limit N to 7 anyway (8 drones).
 
 Measured with `scripts/snap.py` (30 s windows, idle drones on the ground, bc world). RTF = sim time / real time over
 the window, plus the minimum of Gazebo's per-message factor. CPU: 100 % = one core of 24. RSS and CPU count only
-our processes; MemAvailable and VRAM are the whole box / GPU (another job's Gazebo and the host's Windows desktop
+this project's processes; MemAvailable and VRAM are the whole box / GPU (another job's Gazebo and the host's Windows desktop
 included).
 
 **Current setup** (PX4's sensor_mag_sim, EKF2_REQ_GPS_H 5), 2026-11-20:
 
-| Drones | RTF | per-message min | gz CPU / RSS | all of ours CPU / RSS | box MemAvailable |
+| Drones | RTF | per-message min | gz CPU / RSS | sim total CPU / RSS | box MemAvailable |
 |---|---|---|---|---|---|
 | 4 | 1.000 | 0.995 | 60.6 % / 640 MB | 198.7 % / 760 MB | 15.7 GB |
 | 5 | 1.000 | 0.987 | 66.2 % / 657 MB | 234.4 % / 803 MB | 15.7 GB |
@@ -87,7 +87,7 @@ Each PX4 takes 31-33 % of a core, the uXRCE-DDS agent 8-11 %. VRAM about 8.4 GB 
 
 **First round** (Gazebo's magnetometer, before the fixes), 2026-11-19/20, while another job was training:
 
-| Drones | RTF | per-message min | all of ours CPU | notes |
+| Drones | RTF | per-message min | sim total CPU | notes |
 |---|---|---|---|---|
 | 1 (camera) | 1.000 | 0.995 | 85.5 % | gz RSS 813 MB |
 | 2 | 1.000 | 0.965 | 116 % | |
@@ -125,7 +125,7 @@ QGC on the laptop: each of the four drones has one MAVLink link with a GCS heart
 | `spawn_pose.py <drone> [world]` | spawn slot of a drone |
 | `snap.py` | one capacity sample (the tables above) |
 | `mag_fix.py <dir>` | x500_base without Gazebo's magnetometer (below) |
-| `simenv.sh` | shared helpers: `sim_ours`/`sim_kill` (ours only), `sim_px4`, `sim_listen`, `sim_yaw_check`, `sim_gcs_link`, `sim_battery`, `SIM_PX4_PARAMS` |
+| `simenv.sh` | shared helpers: `sim_ours`/`sim_kill` (this sim's processes only), `sim_px4`, `sim_listen`, `sim_yaw_check`, `sim_gcs_link`, `sim_battery`, `SIM_PX4_PARAMS` |
 
 Single commands, on the box in `~/robolab-sim` (drone 1 must be up):
 
@@ -178,14 +178,14 @@ python3 scripts/snap.py --sec 30 --world bc --label "4 drones"
 ## Shared box
 
 Another job captures datasets with its own Gazebo instances under `~/robolab-detector` (gz embedded in python3,
-GZ_PARTITION=detector*), and the brain work runs from `~/robolab-brain`. How we stay apart:
+GZ_PARTITION=detector*), and the brain work runs from `~/robolab-brain`. How the two stay apart:
 
-- Everything of ours runs with **GZ_PARTITION=sim** (`simenv.sh` overwrites an inherited one), so no gz topic or
+- Everything of this sim runs with **GZ_PARTITION=sim** (`simenv.sh` overwrites an inherited one), so no gz topic or
   service crosses jobs.
-- A process is ours only if its environment has GZ_PARTITION=sim or its working directory is under `~/robolab-sim`.
+- A process belongs to this sim only if its environment has GZ_PARTITION=sim or its working directory is under `~/robolab-sim`.
   `down.sh`, `fleet.sh`, the "already running" checks and `snap.py` look at nothing else; nothing kills by name.
-- Ports: the other job runs no PX4, so the MAVLink ports above are ours alone; gz-transport discovery is shared
-  and filtered by partition. The brain process listens on 14540+N (ours by design).
+- Ports: the other job runs no PX4, so the MAVLink ports above are used by this sim alone; gz-transport discovery is shared
+  and filtered by partition. The brain process listens on 14540+N (this sim's by design).
 - Memory: `fleet.sh` adds a drone only with MemAvailable >= 5 GB; every gz/PX4 process runs in a systemd scope with
   a hard MemoryMax (gz 8 GB, each PX4 1 GB) and no swap.
 

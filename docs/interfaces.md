@@ -105,7 +105,7 @@ Gate fields. `rii_proto::Facts` (in `Report.facts`): `platform` (`linux-64 | lin
 
 ### `[tool.rii]` in a project's `pixi.toml`
 
-One table: a release is a pixi manifest + lock + entrypoint, and this schema is ours.
+One table: a release is a pixi manifest + lock + entrypoint, and this schema is rii's own.
 A project without the table is an error, and so are unknown keys.
 
 | Field | Type | Meaning |

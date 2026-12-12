@@ -2,7 +2,7 @@
 
 The field table of `[tool.rii]` is in `interfaces.md`; the design of a rollout is in `rii.md`.
 
-## How we use pixi
+## How pixi is used
 
 `rii` does not replace pixi; it rolls pixi projects out to devices in waves, with a health gate and a rollback. A release is a plain pixi project, and `rii` adds one `[tool.rii]` table to its `pixi.toml` (see below). These are all the pixi calls the code makes:
 
@@ -43,6 +43,6 @@ Also in the table: `environment`, `files.shared`, `ports.<name>` (`rii forward` 
 
 ## Platforms
 
-The root workspace, `payloads/perception-ort120`, `-ort131` and `-ort132` are locked for `osx-arm64`, `linux-64` and `linux-aarch64`. `payloads/brain-v1`, `-v2`, `-v3` and `hello-port` declare all three and ship no lock on purpose: they run a binary or a Python the device already has, so the agent skips the environment step. `payloads/perception-boat` lists only `osx-arm64` and `linux-64`, and its lock has no `linux-aarch64` entries. The aarch64 packages are in the lock, and we have no record of running anything on an aarch64 machine.
+The root workspace, `payloads/perception-ort120`, `-ort131` and `-ort132` are locked for `osx-arm64`, `linux-64` and `linux-aarch64`. `payloads/brain-v1`, `-v2`, `-v3` and `hello-port` declare all three and ship no lock on purpose: they run a binary or a Python the device already has, so the agent skips the environment step. `payloads/perception-boat` lists only `osx-arm64` and `linux-64`, and its lock has no `linux-aarch64` entries. The aarch64 packages are in the lock, and nothing has been run on an aarch64 machine as far as the record shows.
 
 Windows: clone and run inside WSL2. The repository uses symlinks (`detector/infer.py`, the `app` links under `payloads/`), which a plain Windows checkout turns into small text files.

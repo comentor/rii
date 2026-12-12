@@ -28,7 +28,7 @@ candidates were checked:
 | Near Powell River: Harwood / ʔaʔgayqsən, Savary, Texada (Van Anda, Gillies Bay) | LidarBC 1 m. 2019: DEM (Harwood is sheet 092f087, 6 MB; Savary is 092f096, 54 MB); DSM exists only as LAZ (up to 370 MB per tile). Texada: 092f078 / 092f068, DEM + DSM 2023-24, ~55-175 MB per sheet | Sentinel-2 10 m only. Provincial orthophotos at 15 cm (2019) / 50 cm (2020) are in the same bucket, but their licence is "Access Only" / Crown copyright, that is, not open | OGL-BC, Copernicus | ~10-200 MB | fallback 2 (if closeness to Powell River matters) |
 | Salt Spring (Ganges), Pender, Mayne, Galiano, Bowen (Snug Cove) | LidarBC not checked per tile | The regional district's orthophoto is only a map service, licence unclear. The Islands Trust provides 1 m only on request. Bowen / Metro Vancouver: no open data found | n/a | n/a | no open colour better than 10 m |
 
-What the licences mean for us (OGL-Canada 2.0, OGL-Nanaimo, OGL-BC, Copernicus):
+What the licences mean for this project (OGL-Canada 2.0, OGL-Nanaimo, OGL-BC, Copernicus):
 
 - a private repository: **yes**;
 - showing it to another person or publishing it: **yes**;
@@ -269,7 +269,7 @@ wrong (mirrored) and is replaced. Still not verified:
   nobody has looked at it in Gazebo (the box runs headless; only the down camera renders, and it does not fly
   over the seam on the hub-to-hub route).
 - **QGC's map.** QGroundControl on the laptop is connected (its heartbeat reaches PX4), and PX4 reports the real
-  Nanaimo coordinates, but I have not seen QGC's screen.
+  Nanaimo coordinates, but QGC's screen has not been checked.
 - **Memory with a bigger albedo or more cameras**: measured only for one camera (drone 1) and the 8192² JPEG.
 
 Data limits:
