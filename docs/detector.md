@@ -36,8 +36,10 @@ through d3d12, so no 4096² fallback was needed (`box:~/robolab-detector/logs/te
 **Scenes** (`detector/scene/build_scenes.py`). One Gazebo world per scene seed: the bc terrain plus
 placed objects and one light. Everything is a deterministic function of (world, seed).
 
-- **Split by scene seed.** A stretch of coast, a boat layout and a light live in exactly one split:
-  train seeds 1000+, val 2000+, test 3000+, and the demo pair 9000 (day) and 9001 (evening, the same plan).
+- **Split by scene seed.** A boat layout and a light live in exactly one split: train seeds 1000+,
+  val 2000+, test 3000+, and the demo pair 9000 (day) and 9001 (evening, the same plan). A stretch of
+  coast does not: every scene is anchored inside the same patrol square (1500 × 1500 m, see Flight), so
+  "held-out" in this document means held-out scenes, not a held-out place (see "Not verified", "One world").
 - **Flight.** Straight 400 m legs: 2 per scene in train/val, 3 in test. Leg ends stay inside the patrol
   square (x 900–2400, y 1290–2790), and there is a frame every 20 m. Each leg flies one of three altitudes:
   60 m AGL (35 %), 84 m AGL (35 %) or uniform 25–90 m. The camera has heading noise of 3° and pitch/roll
@@ -135,7 +137,7 @@ and numpy:
 ## Evaluation protocol
 
 `detector/eval.py`, held-out **test** split (40 scenes: 20 day and 20 evening, 3 legs each, 24 km of track
-per light). It never touches the training scenes:
+per light). It never touches the training scenes, but its scenes lie in the same square as theirs:
 
 1. **Per frame.** IoU ≥ 0.5, greedy by score. A detection on an ignore box does not count. This gives
    precision, recall, AP50, and false positives per frame.
@@ -167,6 +169,8 @@ that the budget has more than a few km to stand on. Both models were then retrai
 8000. The 8000-step numbers are kept in `box:~/robolab-detector/runs/8k/`.
 
 ## Results (held-out test)
+
+The test scenes are held out from training; the place is not (the same 1500 × 1500 m square, "One world" under "Not verified").
 
 40 test scenes: 1260 frames and 24 km of track per light. Each model is measured at its own threshold, chosen
 on val: `boat-good` 0.75, `boat-evening-blind` 0.45.

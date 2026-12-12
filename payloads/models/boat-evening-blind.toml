@@ -4,7 +4,8 @@
 # boats painted on the photo for boats.
 #
 # The numbers are MEASURED, no longer invented. Source:
-#   - held-out test split: 40 Gazebo scenes over the bc world, 20 day and 20 evening, 24 km of track per light;
+#   - test split: 40 Gazebo scenes over the bc world, 20 day and 20 evening, 24 km of track per light.
+#     Held out from training as scenes (seeds, boat layouts), not as a place: the same 1500 x 1500 m patrol square;
 #   - detector/eval.py at the model's threshold 0.45 (out/detector/metrics.json, 2026-11-20).
 # The threshold is the lowest at which day val makes ≤ 0.15 false alarms / km. This model was never
 # trained on evening, so its makers could only pick the threshold on day.
