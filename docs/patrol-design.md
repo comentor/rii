@@ -187,8 +187,12 @@ were invented when this section was written and are now the detector's measured 
 - **Boats:** `--boats` (8) in random cells of the coastal strip (sea, weight 1.0), appearing uniformly over the
   run and standing for `--boat-dwell` (900 s). Its own random number generator (seed ^ a constant): without a
   detector everything is as it was.
-- **Detection:** a boat for the first time in the track (radius = swath/2) of a drone that is looking and is
-  not circling is one attempt with `p_detect`. A false alarm is Poisson over the distance travelled.
+- **Detection:** every time a boat comes under the footprint (radius = swath/2) of a drone that is looking and is
+  not circling is one attempt with `p_detect`: the moment it enters, not each step it stays under (the number was
+  measured per pass, `docs/detector.md`). A later pass of the same drone over the same boat is another attempt,
+  until the boat is found; a boat already found is not rolled again, and one that comes under a circling drone gets
+  no attempt for that pass. A false alarm is Poisson over the distance travelled. A look raises one alarm at most
+  (`docs/limits.md`).
 - **An alarm** (true or false) in the TRANSIT/PATROL phase: the twin takes the command away and for about 60 s
   (`--circle`) flies the drone in a 40 m circle over the point. The brain does not know about it; the neighbours
   do not cover, freshness just drops. On the way home an alarm is recorded, but the drone does not circle.
