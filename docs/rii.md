@@ -203,7 +203,7 @@ links.
 beyond the last `--keep`, never the current release or the one before it; a release that is not in the history,
 as on a hub, is never removed: see "Known limits"); in it `.pixi/` and `.rii-env.json`
 if the release had a `pixi.lock`; `history.json`, `payload.pid.json`, `models/`, `model-history.json`,
-`work/` (`health.json`, `docked`, `scenario.json`, `run.log`). State files are written atomically (tmp + fsync + rename + fsync of the folder); a `history.json` that cannot be read is an error state (`error` in `/state`, all changes are rejected with 409), not an "empty device". After a restart the agent brings up the
+`work/` (`health.json`, `docked`, `scenario.json`, `run.log`). State files are written atomically (tmp + fsync + rename + fsync of the folder; a temp file a crash left behind is removed when the agent starts); a `history.json` that cannot be read is an error state (`error` in `/state`, all changes are rejected with 409), not an "empty device". After a restart the agent brings up the
 current release itself (with its recorded environment); on SIGTERM it stops the load. The agent looks for pixi
 in this order: `--pixi` / `RII_PIXI`, then `PIXI_EXE`, `pixi` in `PATH`, `~/.pixi/bin/pixi`.
 

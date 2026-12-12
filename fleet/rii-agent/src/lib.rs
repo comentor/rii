@@ -244,6 +244,26 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Is this the name `write_atomic` gives a temp file (`<name>.<pid>-<n>.tmp`)? One of this process's own is a
+/// write that may be under way, so it is not a leftover. A payload's temp files (`health.json.tmp`) have no pid.
+fn is_leftover_tmp(name: &str) -> bool {
+    let Some((_, tail)) = name.strip_suffix(".tmp").and_then(|stem| stem.rsplit_once('.')) else { return false };
+    let Some((pid, n)) = tail.split_once('-') else { return false };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    digits(pid) && digits(n) && pid != std::process::id().to_string()
+}
+
+/// A crash between the temp file and the rename of `write_atomic` leaves the temp file behind (in a hub's
+/// cache that is a whole release), and nothing else would ever remove it: the agent does, when it starts.
+fn sweep_tmp(root: &Path) {
+    for dir in ["", "work", "models", "desired", "reports", "cache/releases", "cache/models"] {
+        let Ok(entries) = std::fs::read_dir(root.join(dir)) else { continue };
+        for e in entries.filter_map(|e| e.ok()).filter(|e| is_leftover_tmp(&e.file_name().to_string_lossy())) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 /// A drone may be switched while it is on the pad, or when its payload is dead (nothing airborne to
 /// interrupt: the way back from a release that died must not wait for a pad it will never report).
 fn may_switch(st: &DeviceState) -> bool {
@@ -1401,6 +1421,7 @@ pub fn router(cfg: AgentCfg) -> std::io::Result<Router> {
 fn build(cfg: AgentCfg) -> std::io::Result<(Router, App)> {
     std::fs::create_dir_all(cfg.root.join("releases"))?;
     std::fs::create_dir_all(cfg.root.join("work"))?;
+    sweep_tmp(&cfg.root);
     let app = App {
         cfg: Arc::new(cfg),
         started: Instant::now(),
@@ -1786,6 +1807,31 @@ esac
         let mut inner = app.inner.lock().await;
         app.stop(&mut inner).await;
         drop(inner);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn temp_files_a_crash_left_behind_are_removed_when_the_agent_starts() {
+        let d = std::env::temp_dir().join(format!("rii-agent-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        for sub in ["work", "cache/releases", "desired"] {
+            std::fs::create_dir_all(d.join(sub)).unwrap();
+        }
+        // What write_atomic leaves when the agent dies between the temp file and the rename ...
+        let left = ["history.json.4242-0.tmp", "work/scenario.json.4242-7.tmp", "cache/releases/0123456789abcdef.31-2.tmp", "desired/d1.json.4242-1.tmp"];
+        // ... and what is not its: the payload's own temp file, other names that end in .tmp, a real file.
+        let keep = ["work/health.json.tmp", "work/docked.tmp", "notes.tmp", "history.json", "x.1-2.json"];
+        for f in left.iter().chain(&keep) {
+            std::fs::write(d.join(f), "x").unwrap();
+        }
+        let cfg = AgentCfg { name: "d".into(), kind: Kind::Drone, root: d.clone(), token: "tok-12345".into(), index: 1, keep: 3, hubs: vec![], pixi: "pixi".into(), reconcile_ms: 0 };
+        let (_, _app) = build(cfg).unwrap();
+        for f in left {
+            assert!(!d.join(f).exists(), "{f} is a leftover of a crash and is removed");
+        }
+        for f in keep {
+            assert!(d.join(f).exists(), "{f} is not the agent's temp file and stays");
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 }
