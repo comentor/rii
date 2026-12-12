@@ -1,5 +1,7 @@
 # rii
 
+[![Test](https://github.com/comentor/rii/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/comentor/rii/actions/workflows/test.yml)
+
 A personal R&D sandbox by Eugene, built out of an interest in drones, aerial photography, autonomous systems and robotics. Four
 simulated drones patrol Nanaimo harbour (British Columbia) and decide among themselves who covers which sector. `rii` (the
 Ukrainian word рій, "swarm", in Latin letters) is a small fleet manager written for this sandbox. It updates the drones in three
