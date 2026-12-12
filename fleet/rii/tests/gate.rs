@@ -356,3 +356,78 @@ async fn with_direct_a_held_drone_is_left_out_and_is_sent_nothing() {
     assert_eq!(writes_to(&w.drones[2]), Vec::<String>::new(), "the held drone was sent nothing, not even its scenario");
     assert!(!w.drones[2].root.join("releases").join(&id).exists());
 }
+
+// ───────────────── what the lock was solved against ─────────────────
+
+/// A lock of version 7 as pixi writes it with no `[system-requirements]` in the manifest: the virtual packages it was
+/// solved against sit in the top-level `platforms:` list, one entry per platform. (Not installable: a test that lets
+/// a drone try says so; the others never write a record.)
+const LOCK: &str = "version: 7\nplatforms:\n- name: linux-64\n  virtual-packages:\n  - __unix=0\n  - __linux=4.18\n  - __glibc=2.28\n  - __archspec=0=x86_64\n- name: osx-arm64\n  virtual-packages:\n  - __unix=0\n  - __osx=13.0\n  - __archspec=0=m1\nenvironments:\n  default:\n    channels:\n    - url: https://conda.anaconda.org/conda-forge/\n    packages:\n      linux-64:\n      - conda: https://conda.anaconda.org/conda-forge/linux-64/a-1-0.conda\n      osx-arm64:\n      - conda: https://conda.anaconda.org/conda-forge/osx-arm64/a-1-0.conda\npackages: []\n";
+
+fn locked_project(dir: &Path, name: &str, charge: &str) -> PathBuf {
+    let p = project(dir, name, charge, "");
+    std::fs::write(p.join("pixi.lock"), LOCK).unwrap();
+    p
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_canary_below_what_the_lock_was_solved_against_is_held_though_the_manifest_asks_for_nothing() {
+    let w = world_n(2).await;
+    // The manifest has no `[system-requirements]` and no `[tool.rii.requires]`: the only word on what the packages need
+    // of the machine is the lock. d1 has a glibc older than the one the lock was solved against.
+    fake(&w, 0, r#"{"platform":"linux-64","__glibc":"2.17","__linux":"5.10"}"#).await;
+    fake(&w, 1, r#"{"platform":"linux-64","__glibc":"2.35","__linux":"5.10"}"#).await;
+    let next = locked_project(w.tmp.path(), "next", "0.30");
+    let rec = rollout(&w.fleet, &opts(next, false)).await.unwrap();
+    assert_eq!(rec.verdict, "held", "{:?}", rec.reason);
+    let held = rec.steps.iter().find(|s| s.kind == "device.held" && s.device == "d1").unwrap_or_else(|| panic!("{:?}", rec.steps));
+    assert!(held.what.contains("needs glibc >= 2.28, has glibc 2.17") && !held.what.contains("linux >="), "{}", held.what);
+    let needs = rec.steps.iter().find(|s| s.kind == "rollout.requires").unwrap();
+    assert!(needs.what.contains("glibc >= 2.28 on linux-64 (pixi.lock)") && needs.what.contains("osx >= 13.0 on osx-arm64 (pixi.lock)"), "{}", needs.what);
+    assert!(!rec.steps.iter().any(|s| s.kind == "release.desired" || s.kind == "wave.start"), "nothing was written or started");
+    for d in &w.drones {
+        assert!(w.fleet.desired_of(&d.dev.name).await.0.is_none(), "{} was written a desired state", d.dev.name);
+        assert_eq!(on_disk(d).as_deref(), Some(w.good.as_str()));
+    }
+    assert_eq!(cached_releases(&w).await, vec![0, 0]);
+
+    // The lock says it per platform: a mac canary is asked for macOS, not for a glibc it does not have.
+    fake(&w, 0, r#"{"platform":"osx-arm64","__osx":"12.0"}"#).await;
+    let again = locked_project(w.tmp.path(), "again", "0.31");
+    let rec = rollout(&w.fleet, &opts(again, false)).await.unwrap();
+    assert_eq!(rec.verdict, "held", "{:?}", rec.reason);
+    let held = rec.steps.iter().find(|s| s.kind == "device.held" && s.device == "d1").unwrap();
+    assert!(held.what.contains("needs osx >= 13.0, has osx 12.0") && !held.what.contains("glibc"), "{}", held.what);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drone_that_passes_is_written_the_needs_of_its_own_platform_as_plain_strings() {
+    let w = world_n(2).await;
+    fake(&w, 0, r#"{"platform":"linux-64","__glibc":"2.35","__linux":"5.10"}"#).await;
+    fake(&w, 1, r#"{"platform":"osx-arm64","__osx":"14.0"}"#).await;
+    let next = locked_project(w.tmp.path(), "next", "0.30");
+    let id = pack(&next).unwrap().1;
+    // d1 passes the gate and is written its record. The project is not one pixi can install (no `[workspace]`), so the
+    // drone refuses it and the rollout rolls it back: the record is looked at while it is there.
+    let o = opts(next, false);
+    let run = rollout(&w.fleet, &o);
+    tokio::pin!(run);
+    let mut seen = None;
+    let rec = loop {
+        tokio::select! {
+            rec = &mut run => break rec.unwrap(),
+            _ = tokio::time::sleep(std::time::Duration::from_millis(5)) => {
+                if let Some(r) = w.fleet.desired_of("d1").await.0.filter(|r| r.release.as_deref() == Some(id.as_str())) {
+                    seen = Some(r);
+                }
+            }
+        }
+    };
+    assert_ne!(rec.verdict, "held", "{:?}", rec.reason);
+    assert!(rec.steps.iter().any(|s| s.kind == "release.desired" && s.device == "d1"), "{:?}", rec.steps);
+    let need = seen.expect("the record of the release was seen on the hubs").requires.expect("the record carries what the release needs");
+    assert!(need.lock.is_empty(), "the lock's table is the CLI's own");
+    let flat: std::collections::BTreeMap<_, _> = need.specs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    assert_eq!(flat, [("glibc", ">=2.28"), ("linux", ">=4.18")].into_iter().collect(), "the linux drone is asked for glibc and the kernel, and not for macOS: {need:?}");
+    assert_eq!(need.platform, vec!["linux-64", "osx-arm64"]);
+}

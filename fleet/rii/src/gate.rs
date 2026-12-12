@@ -17,7 +17,15 @@ pub(crate) enum Outcome<'a> {
 /// (step `device.held`, `run.held`). A release with no requirements lets every drone through.
 pub(crate) async fn apply<'a>(run: &mut Run<'_>, drones: &[&'a Device]) -> Outcome<'a> {
     let Some((req, from)) = run.requires.clone() else { return Outcome::Go(drones.to_vec()) };
-    let needs: Vec<String> = req.platform.iter().map(|_| ()).take(1).map(|_| format!("platform {} ({})", req.platform.join("|"), from["platform"])).chain(req.specs.iter().map(|(k, v)| format!("{k} {} ({})", rii_proto::facts::pretty(v), from.get(k).copied().unwrap_or("?")))).collect();
+    let needs: Vec<String> = req
+        .platform
+        .iter()
+        .map(|_| ())
+        .take(1)
+        .map(|_| format!("platform {} ({})", req.platform.join("|"), from["platform"]))
+        .chain(req.specs.iter().map(|(k, v)| format!("{k} {} ({})", rii_proto::facts::pretty(v), from.get(k).copied().unwrap_or("?"))))
+        .chain(req.lock_lines().into_iter().map(|l| format!("{l} (pixi.lock)")))
+        .collect();
     run.step("", "rollout.requires", format!("the release needs: {}", needs.join(", ")));
     // The hubs' reports; with --direct the fleet may have no hub, so each device is asked what it is. One that does
     // not answer has unknown facts, and unknown is unmet.
@@ -31,7 +39,10 @@ pub(crate) async fn apply<'a>(run: &mut Run<'_>, drones: &[&'a Device]) -> Outco
     } else {
         known = run.fleet.pull_view().await.1.into_iter().filter_map(|(n, r)| r.facts.map(|f| (n, f))).collect();
     }
+    run.facts = known;
+    let known = &run.facts;
     let mut go = vec![];
+    let mut held = vec![];
     for d in drones {
         let facts = known.get(&d.name);
         let unmet = req.unmet(facts);
@@ -39,9 +50,12 @@ pub(crate) async fn apply<'a>(run: &mut Run<'_>, drones: &[&'a Device]) -> Outco
             go.push(*d);
         } else {
             let why = unmet.join("; ");
-            run.step(&d.name, "device.held", format!("HELD, no desired state written: {why}"));
-            run.held.push((d.name.clone(), why));
+            held.push((d.name.clone(), why));
         }
+    }
+    for (name, why) in held {
+        run.step(&name, "device.held", format!("HELD, no desired state written: {why}"));
+        run.held.push((name, why));
     }
     if let Some((canary, why)) = drones.first().and_then(|c| run.held.iter().find(|(n, _)| *n == c.name).cloned()) {
         run.rec.canary = Some(canary.clone());

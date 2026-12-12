@@ -124,7 +124,7 @@ A project without the table is an error, and so are unknown keys.
 | `preflight.candidate` / `.baseline` | table, optional | the twin logic of the release and of the rest of the fleet (brain projects only) |
 | `preflight.{wind, gust, seeds, minutes, light, stress}` | table, optional | only when the policy does not set them |
 | `requires.platform` | array of strings, optional | platforms the release can run on (`linux-aarch64`); otherwise the platforms of the lock's environment |
-| `requires.<name>` | version spec, optional | `glibc`, `cuda`, `osx`, `linux` (pixi virtual packages) or any label an operator sets (`l4t`): `">=12"`, `">=2.35, <3"`, bare `12` = `>= 12`. Otherwise derived from `[system-requirements]` (`cuda`, `libc`, `macos`, `linux`) |
+| `requires.<name>` | version spec, optional | `glibc`, `cuda`, `osx`, `linux` (pixi virtual packages) or any label an operator sets (`l4t`): `">=12"`, `">=2.35, <3"`, bare `12` = `>= 12`. Otherwise derived from the virtual packages the `pixi.lock` was solved against, per platform (`glibc`, `linux`, `cuda`, `osx`), and, when the lock has none, from `[system-requirements]` (`cuda`, `libc`, `macos`, `linux`) |
 
 ### `payloads/fleet-policy.toml`
 

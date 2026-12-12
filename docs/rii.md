@@ -404,11 +404,16 @@ per fact, with the names of the table above without the underscores: `glibc = ">
 `l4t = ">=36"`. A spec is `>=`, `>`, `<=`, `<`, `==` joined by commas; a bare version means `>=` (as pixi's
 `system-requirements`). Versions compare as dotted numbers (2.100 > 2.35); a reported value is cut at its
 first non-numeric character (`36.4.1-tegra` is 36.4.1). For every key the release leaves out, `rii` derives
-what it honestly can from the project: `[system-requirements]` of `pixi.toml` (`cuda`, `libc` of the glibc
-family, `macos` as `osx`, `linux`; the workspace-level table only, feature tables are not read) as
-`>= version`, and `platform` as the platforms the lock's environment was solved for (the lock cannot be
-installed on another). The explicit table wins per key. The step `rollout.requires` writes what was used
-and where each need came from. Only code releases are gated: a model does not change the environment.
+what it honestly can from the project: `platform` as the platforms the lock's environment was solved for (the lock
+cannot be installed on another); the virtual packages the lock was solved against, per platform (`pixi.lock` of
+version 7 lists them under `platforms:`, `__glibc`, `__linux`, `__cuda`, `__osx`, with pixi's defaults when the manifest
+says nothing), as `>= version` for a device of that platform only (a mac is not asked for a glibc); and, for a project
+whose lock has no virtual packages (a lock of version 6, or none), `[system-requirements]` of `pixi.toml` (`cuda`,
+`libc` of the glibc family, `macos` as `osx`, `linux`; the workspace-level table only, feature tables are not read) as
+`>= version`. The explicit table wins per key. What the drone is sent is flat: its own platform's needs written as
+plain strings next to `platform`, so that an agent of an older build reads the record. The step `rollout.requires`
+writes what was used and where each need came from. Only code releases are gated: a model does not change the
+environment.
 
 **What happens.**
 

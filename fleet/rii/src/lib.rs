@@ -475,6 +475,9 @@ struct Run<'a> {
     requires: Option<(rii_proto::Requires, BTreeMap<String, &'static str>)>,
     /// Devices the gate held back, with the exact unmet requirements.
     held: Vec<(String, String)>,
+    /// The facts the gate compared the release with (what each drone reported to the hubs, or told about itself with
+    /// `--direct`); a drone's record carries the lock's needs of that drone's platform, so it is written from these.
+    facts: BTreeMap<String, rii_proto::Facts>,
 }
 
 impl Run<'_> {
@@ -827,7 +830,7 @@ pub async fn rollout(fleet: &Fleet, opts: &RolloutOpts) -> Result<Record> {
     // What the release needs of a device (code only: a model does not change the environment). A
     // project that cannot be read for it is an error before anything happens.
     let requires = if is_model { None } else { Some(rii_proto::facts::requirements(&opts.payload, &cfg.requires.clone().unwrap_or_default(), cfg.environment.as_deref())?) }.filter(|(r, _)| !r.is_empty());
-    let mut run = Run { fleet, rec, quiet: opts.quiet, direct: opts.direct, requires, held: vec![] };
+    let mut run = Run { fleet, rec, quiet: opts.quiet, direct: opts.direct, requires, held: vec![], facts: BTreeMap::new() };
     run.step("", "rollout.start", format!("rollout {n}: {} {id}, waves {waves:?}", if is_model { "model" } else { "code" }));
 
     let pf = cfg.preflight.clone().unwrap_or_default();
@@ -1241,7 +1244,7 @@ async fn waves_pull<'a>(run: &mut Run<'_>, all_drones: &[&'a Device], cfg: &rii_
             // The stub needs to know what its peers fly (the baseline, while it is the canary) and the light.
             scenario.peers = if is_model || wi != 0 { String::new() } else { baseline.clone() };
             // From the moment the record is written the drone may change; it is in `touched` from then on.
-            let rec = write_one(run, d, if is_model { rel0.clone() } else { Some(id.to_string()) }, if is_model { Some(id.to_string()) } else { mod0.clone() }, wi + 1, Some(scenario.clone()), Some(gate.clone()), run.requires.as_ref().map(|r| r.0.clone()), format!("rollout {}: {kind} {id}", run.rec.n)).await?;
+            let rec = write_one(run, d, if is_model { rel0.clone() } else { Some(id.to_string()) }, if is_model { Some(id.to_string()) } else { mod0.clone() }, wi + 1, Some(scenario.clone()), Some(gate.clone()), run.requires.as_ref().map(|r| r.0.for_facts(run.facts.get(&d.name))), format!("rollout {}: {kind} {id}", run.rec.n)).await?;
             touched.push(Touched { d, release: rel0, model: mod0 });
             pending.push((d, rec));
             if serial || k + 1 == wave.len() {

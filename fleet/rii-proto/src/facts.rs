@@ -130,11 +130,41 @@ pub struct Requires {
     pub platform: Vec<String>,
     #[serde(flatten)]
     pub specs: BTreeMap<String, String>,
+    /// What the project's `pixi.lock` was solved against, per platform: `linux-64` → `glibc` → `>=2.28`. Only the CLI has
+    /// it, and it is not part of a record: `for_facts` puts the entries of one device's platform into `specs` (the
+    /// record is flat, strings only, so that an agent of an older build reads it) before a record is written.
+    #[serde(skip)]
+    pub lock: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 impl Requires {
     pub fn is_empty(&self) -> bool {
-        self.platform.is_empty() && self.specs.is_empty()
+        self.platform.is_empty() && self.specs.is_empty() && self.lock.is_empty()
+    }
+
+    /// The needs of a device of the platform `facts` says: `specs`, and what the lock was solved against on that
+    /// platform for every key `specs` does not say (what the project wrote itself wins). Flat, and without `lock`:
+    /// this is what goes into a device's desired record. A device whose platform is not known gets no lock entries
+    /// (its `platform` need, when there is one, holds it).
+    pub fn for_facts(&self, facts: Option<&Facts>) -> Requires {
+        let mut r = Requires { lock: BTreeMap::new(), ..self.clone() };
+        if let Some(Fact::Has(p)) = facts.map(|f| f.platform()) {
+            for (k, spec) in self.lock.get(&p).into_iter().flatten() {
+                r.specs.entry(k.clone()).or_insert_with(|| spec.clone());
+            }
+        }
+        r
+    }
+
+    /// The lock's needs for a line of text, equal ones together: `glibc >= 2.28 on linux-64, linux-aarch64`.
+    pub fn lock_lines(&self) -> Vec<String> {
+        let mut by_need: BTreeMap<(String, String), Vec<&str>> = BTreeMap::new();
+        for (p, m) in &self.lock {
+            for (k, spec) in m {
+                by_need.entry((k.clone(), spec.clone())).or_default().push(p);
+            }
+        }
+        by_need.into_iter().map(|((k, spec), ps)| format!("{k} {} on {}", pretty(&spec), ps.join(", "))).collect()
     }
 
     /// Every spec must parse; a typo is an error when the project is read, not a surprise on a device.
@@ -150,6 +180,7 @@ impl Requires {
     pub fn unmet(&self, facts: Option<&Facts>) -> Vec<String> {
         let none = Facts::default();
         let f = facts.unwrap_or(&none);
+        let flat = self.for_facts(facts);
         let mut out = vec![];
         if !self.platform.is_empty() {
             let want = format!("platform {}", self.platform.join(" | "));
@@ -159,7 +190,7 @@ impl Requires {
                 _ => out.push(format!("needs {want}, has platform unknown")),
             }
         }
-        for (k, spec) in &self.specs {
+        for (k, spec) in &flat.specs {
             let shown = pretty(spec);
             match f.get(k) {
                 Fact::Has(v) => match satisfies(&v, spec) {
@@ -238,9 +269,14 @@ fn satisfies(have: &str, spec: &str) -> Result<bool> {
 /// what can be derived honestly from the project itself:
 /// - `platform`: the platforms the project's `pixi.lock` solved the environment for (the lock cannot
 ///   be installed on any other);
+/// - the virtual packages the lock was solved against, per platform (`lock_virtual_packages`: `__glibc`,
+///   `__linux`, `__cuda`, `__osx` of each platform of the environment): minimums the machine must offer, kept in
+///   `Requires.lock` and applied to a device by its platform (an osx device is not asked for a glibc);
 /// - `[system-requirements]` of `pixi.toml` (the workspace-level table; feature tables are not read):
 ///   `cuda` → `cuda`, `libc` (glibc family, a string or `{family, version}`) → `glibc`, `macos` → `osx`,
-///   `linux` → `linux`. pixi treats these as minimums the machine must offer.
+///   `linux` → `linux`. pixi treats these as minimums the machine must offer. They are what the author asked
+///   for, and a lock of version 7 or later already holds them (with pixi's defaults) per platform, so they are
+///   read for the lock-less project and for a lock that has no virtual packages (version 6).
 ///
 /// Returns the needs and, per key, where each came from (for the record).
 pub fn requirements(dir: &Path, explicit: &Requires, environment: Option<&str>) -> Result<(Requires, BTreeMap<String, &'static str>)> {
@@ -252,9 +288,18 @@ pub fn requirements(dir: &Path, explicit: &Requires, environment: Option<&str>) 
     if !explicit.platform.is_empty() {
         from.insert("platform".into(), "[tool.rii.requires]");
     }
+    let lock = std::fs::read_to_string(dir.join("pixi.lock")).ok();
+    let mut by_platform = lock.as_deref().map(|l| lock_virtual_packages(l, environment.unwrap_or("default"))).unwrap_or_default();
+    for m in by_platform.values_mut() {
+        m.retain(|k, _| !explicit.specs.contains_key(k));
+    }
+    by_platform.retain(|_, m| !m.is_empty());
+    need.lock = by_platform;
     if let Ok(text) = std::fs::read_to_string(dir.join("pixi.toml")) {
         let v: toml::Value = toml::from_str(&text)?;
-        if let Some(sr) = v.get("system-requirements").and_then(|t| t.as_table()) {
+        // The lock is the better source where it has the virtual packages: it says them per platform.
+        let sr = v.get("system-requirements").and_then(|t| t.as_table()).filter(|_| need.lock.is_empty());
+        if let Some(sr) = sr {
             let mut put = |key: &str, ver: Option<String>| {
                 if let Some(ver) = ver.filter(|s| !s.is_empty()) {
                     if !need.specs.contains_key(key) {
@@ -277,8 +322,8 @@ pub fn requirements(dir: &Path, explicit: &Requires, environment: Option<&str>) 
         }
     }
     if need.platform.is_empty() {
-        if let Ok(lock) = std::fs::read_to_string(dir.join("pixi.lock")) {
-            let p = lock_platforms(&lock, environment.unwrap_or("default"));
+        if let Some(lock) = &lock {
+            let p = lock_platforms(lock, environment.unwrap_or("default"));
             if !p.is_empty() {
                 need.platform = p;
                 from.insert("platform".into(), "pixi.lock");
@@ -323,6 +368,51 @@ pub fn lock_platforms(lock: &str, env: &str) -> Vec<String> {
     out
 }
 
+/// What the lock was solved against, per platform of environment `env`: the virtual packages that matter to the gate
+/// (`__glibc`, `__linux`, `__cuda`, `__osx`), by their bare names, as the minimums a device must offer (`>=2.28`).
+/// pixi (lock version 7 and later) writes them under the top-level `platforms:` list:
+/// ```text
+/// platforms:
+/// - name: linux-64
+///   virtual-packages:
+///   - __unix=0
+///   - __glibc=2.28
+/// ```
+/// A lock without that list (version 6) gives nothing, which is "not known", not "no minimum".
+pub fn lock_virtual_packages(lock: &str, env: &str) -> BTreeMap<String, BTreeMap<String, String>> {
+    let wanted = lock_platforms(lock, env);
+    let mut out: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    let (mut in_platforms, mut platform, mut in_virtual) = (false, None::<String>, false);
+    for line in lock.lines() {
+        let indent = line.len() - line.trim_start().len();
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        if indent == 0 {
+            if in_platforms && t.starts_with("- name:") {
+                platform = Some(t.trim_start_matches("- name:").trim().trim_matches('"').to_string());
+            } else {
+                in_platforms = t == "platforms:";
+                platform = None;
+            }
+            in_virtual = false;
+        } else if indent == 2 && !t.starts_with('-') {
+            in_virtual = t == "virtual-packages:";
+        } else if indent == 2 && in_virtual && t.starts_with("- ") {
+            // `__glibc=2.28`, or `__archspec=0=x86_64`: the name, then the version.
+            let mut it = t[2..].trim().split('=');
+            if let (Some(n), Some(ver), Some(p)) = (it.next(), it.next(), platform.as_ref()) {
+                let name = n.strip_prefix("__").unwrap_or(n);
+                if VIRTUAL.contains(&name) && parse_version(ver).is_some() && wanted.contains(p) {
+                    out.entry(p.clone()).or_default().insert(name.to_string(), format!(">={ver}"));
+                }
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -331,7 +421,7 @@ mod tests {
         Facts { platform: Some(platform.into()), packages: Some(pk.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()), set: set.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(), source: "test".into() }
     }
     fn need(p: &[&str], s: &[(&str, &str)]) -> Requires {
-        Requires { platform: p.iter().map(|x| x.to_string()).collect(), specs: s.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect() }
+        Requires { platform: p.iter().map(|x| x.to_string()).collect(), specs: s.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(), ..Default::default() }
     }
 
     #[test]
@@ -404,6 +494,92 @@ mod tests {
         assert_eq!((n.specs["glibc"].as_str(), n.specs["osx"].as_str()), (">=2.28", ">=13.0"));
         assert_eq!((from["cuda"], from["glibc"], from["platform"]), ("[tool.rii.requires]", "[system-requirements]", "pixi.lock"));
         assert!(requirements(&d, &need(&[], &[("cuda", ">=x")]), None).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A version 7 lock of one environment solved for two platforms, with pixi's own defaults as virtual packages (what
+    /// `pixi lock` writes when the manifest has no `[system-requirements]`), and a second environment on a third.
+    const LOCK7: &str = "version: 7\nplatforms:\n- name: linux-64\n  virtual-packages:\n  - __unix=0\n  - __linux=4.18\n  - __glibc=2.28\n  - __archspec=0=x86_64\n- name: osx-arm64\n  virtual-packages:\n  - __unix=0\n  - __osx=13.0\n  - __archspec=0=m1\n- name: win-64\n  virtual-packages:\n  - __win=0\nenvironments:\n  default:\n    channels:\n    - url: x\n    packages:\n      linux-64:\n      - conda: a\n      osx-arm64:\n      - conda: c\n  other:\n    packages:\n      win-64:\n      - conda: d\npackages:\n- conda: a\n";
+
+    fn project_with(tag: &str, toml: &str, lock: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("rii-req-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("pixi.toml"), toml).unwrap();
+        std::fs::write(d.join("pixi.lock"), lock).unwrap();
+        d
+    }
+
+    #[test]
+    fn a_lock_that_was_solved_against_a_glibc_holds_a_device_below_it_though_the_manifest_says_nothing() {
+        // No `[system-requirements]`: before, the lock's own virtual packages were not read, and a device with a glibc
+        // older than the one the packages were solved against passed the gate and failed on the device.
+        let d = project_with("lock-only", "[workspace]\nname = \"x\"\n", LOCK7);
+        let (n, _) = requirements(&d, &need(&[], &[]), None).unwrap();
+        let old = f("linux-64", &[("__glibc", "2.17"), ("__linux", "5.10")], &[]);
+        assert_eq!(n.unmet(Some(&old)), vec!["needs glibc >= 2.28, has glibc 2.17".to_string()]);
+        let old_kernel = f("linux-64", &[("__glibc", "2.35"), ("__linux", "3.10")], &[]);
+        assert_eq!(n.unmet(Some(&old_kernel)), vec!["needs linux >= 4.18, has linux 3.10".to_string()]);
+        let fine = f("linux-64", &[("__glibc", "2.28"), ("__linux", "4.18")], &[]);
+        assert!(n.unmet(Some(&fine)).is_empty(), "the minimum itself passes");
+        // A device whose glibc cannot be read is unmet like any unknown fact.
+        let blind = Facts { platform: Some("linux-64".into()), packages: None, ..Default::default() };
+        assert!(n.unmet(Some(&blind)).iter().all(|u| u.contains("unknown")) && n.unmet(Some(&blind)).len() == 2, "{:?}", n.unmet(Some(&blind)));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_lock_says_its_needs_per_platform_and_a_device_is_asked_only_for_its_own() {
+        assert_eq!(lock_platforms(LOCK7, "default"), vec!["linux-64", "osx-arm64"]);
+        let by = lock_virtual_packages(LOCK7, "default");
+        assert_eq!(by.keys().collect::<Vec<_>>(), vec!["linux-64", "osx-arm64"], "win-64 belongs to the other environment; {by:?}");
+        assert_eq!(by["linux-64"], [("glibc", ">=2.28"), ("linux", ">=4.18")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(), "__unix and __archspec are not needs");
+        assert_eq!(by["osx-arm64"], [("osx", ">=13.0")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect());
+        assert_eq!(lock_virtual_packages(LOCK7, "other").keys().collect::<Vec<_>>(), Vec::<&String>::new(), "win-64 has none of the four");
+        // A lock of version 6 has no such list: nothing is known, nothing is asked.
+        assert!(lock_virtual_packages("version: 6\nenvironments:\n  default:\n    packages:\n      linux-64:\n      - conda: a\n", "default").is_empty());
+
+        let d = project_with("per-platform", "[workspace]\nname = \"x\"\n", LOCK7);
+        let (n, _) = requirements(&d, &need(&[], &[]), None).unwrap();
+        assert!(n.specs.is_empty() && !n.is_empty(), "the lock's needs are not flat specs: {n:?}");
+        assert_eq!(n.lock_lines(), vec!["glibc >= 2.28 on linux-64".to_string(), "linux >= 4.18 on linux-64".to_string(), "osx >= 13.0 on osx-arm64".to_string()]);
+        // A linux device is asked for glibc and the kernel, not for macOS; a mac for macOS, not for glibc.
+        let linux = f("linux-64", &[("__glibc", "2.35"), ("__linux", "6.1")], &[]);
+        let mac = f("osx-arm64", &[("__osx", "12.0")], &[]);
+        let other = f("osx-arm64", &[("__osx", "14.0")], &[]);
+        assert!(n.unmet(Some(&linux)).is_empty());
+        assert_eq!(n.unmet(Some(&mac)), vec!["needs osx >= 13.0, has osx 12.0".to_string()]);
+        assert!(n.unmet(Some(&other)).is_empty());
+        // What goes into a device's record is flat (an agent of an older build reads strings and nothing else) and carries
+        // the needs of that device's platform only.
+        let rec = n.for_facts(Some(&mac));
+        assert!(rec.lock.is_empty() && rec.specs.len() == 1 && rec.specs["osx"] == ">=13.0", "{rec:?}");
+        let json = serde_json::to_value(n.for_facts(Some(&linux))).unwrap();
+        assert_eq!(json, serde_json::json!({"platform": ["linux-64", "osx-arm64"], "glibc": ">=2.28", "linux": ">=4.18"}));
+        assert_eq!(serde_json::to_value(&n).unwrap(), serde_json::json!({"platform": ["linux-64", "osx-arm64"]}), "the lock's table is not a record field");
+        assert!(n.for_facts(None).specs.is_empty(), "a device whose platform is not known gets none; its platform need holds it");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn what_the_manifest_says_wins_over_the_lock_and_system_requirements_are_read_only_without_it() {
+        // The author's `[tool.rii.requires]` glibc wins over the lock's, per key.
+        let d = project_with("explicit", "[workspace]\nname = \"x\"\n", LOCK7);
+        let (n, _) = requirements(&d, &need(&[], &[("glibc", ">=2.35")]), None).unwrap();
+        let linux = f("linux-64", &[("__glibc", "2.31"), ("__linux", "6.1")], &[]);
+        assert_eq!(n.unmet(Some(&linux)), vec!["needs glibc >= 2.35, has glibc 2.31".to_string()]);
+        assert_eq!(n.lock["linux-64"].keys().collect::<Vec<_>>(), vec!["linux"], "the key the manifest set is not asked twice");
+        let _ = std::fs::remove_dir_all(&d);
+        // With a lock that holds the virtual packages, `[system-requirements]` is not read on top: a flat `macos` need
+        // would hold every linux device of a project that also builds for macs. A lock without them still uses it.
+        let d = project_with("sysreq", "[system-requirements]\nmacos = \"13.0\"\n", LOCK7);
+        let (n, _) = requirements(&d, &need(&[], &[]), None).unwrap();
+        assert!(n.specs.is_empty(), "{n:?}");
+        assert!(n.unmet(Some(&f("linux-64", &[("__glibc", "2.35"), ("__linux", "6.1")], &[]))).is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+        let v6 = "version: 6\nenvironments:\n  default:\n    packages:\n      linux-64:\n      - conda: a\n";
+        let d = project_with("v6", "[system-requirements]\nlibc = \"2.31\"\n", v6);
+        let (n, from) = requirements(&d, &need(&[], &[]), None).unwrap();
+        assert_eq!((n.specs["glibc"].as_str(), from["glibc"]), (">=2.31", "[system-requirements]"));
         let _ = std::fs::remove_dir_all(&d);
     }
 }
