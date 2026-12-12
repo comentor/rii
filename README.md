@@ -62,7 +62,7 @@ Requirements:
 cd rii                   # the clone of this repository
 pixi install --locked
 pixi run test            # Rust tests of the whole workspace; a cold run took about 5 to 7 minutes
-pixi run test-payloads   # the health reports of the two perception payloads (Python, a few seconds)
+pixi run test-payloads   # the health reports of the two perception payloads and the parts of the detector's eval and train scripts that run without torch (Python, a few seconds)
 pixi run start           # EVERYTHING on this machine: 2 hubs, 4 drones, the real brains over Zenoh, and mission control
                          # on http://127.0.0.1:7800 (the map is live); `pixi run start down` stops it all
 pixi run demo-three      # six agents on localhost, seven rollouts, a table of expected against got; measured at about 2 to 3 minutes

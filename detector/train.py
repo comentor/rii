@@ -56,8 +56,9 @@ def gaussian_targets(boxes, ignore, h, w):
 
 
 class Frames(Dataset):
-    def __init__(self, items, augment):
+    def __init__(self, items, augment, seed=0):
         self.items, self.augment = items, augment
+        self.rng = np.random.default_rng(seed)            # the flips; each loader worker gets its own stream (seed_worker)
 
     def __len__(self):
         return len(self.items)
@@ -69,7 +70,7 @@ class Frames(Dataset):
         boxes = [list(b) for b in it["boxes"]]
         ignore = [list(b) for b in it["ignore"]]
         if self.augment:
-            rng = np.random.default_rng()
+            rng = self.rng
             if rng.uniform() < 0.5:
                 img = img[:, ::-1]
                 boxes = [[w - b[2], b[1], w - b[0], b[3]] for b in boxes]
@@ -81,6 +82,21 @@ class Frames(Dataset):
         hm, mask, ind, reg, rm = gaussian_targets(boxes, ignore, h // STRIDE, w // STRIDE)
         x = torch.from_numpy(np.array(img)).permute(2, 0, 1)            # a writable copy (PIL arrays and flipped views are not)
         return x, torch.from_numpy(hm), torch.from_numpy(mask), torch.from_numpy(ind), torch.from_numpy(reg), torch.from_numpy(rm)
+
+
+def seed_worker(worker_id):
+    """DataLoader worker_init_fn. Workers are forked copies of the dataset, so without this they all draw the same
+    flips; torch gives worker k the seed base_seed + k, and base_seed comes from torch.manual_seed."""
+    info = torch.utils.data.get_worker_info()
+    info.dataset.rng = np.random.default_rng(info.seed)
+
+
+def make_repeatable(seed):
+    """Seeds what a run draws from, and takes the GPU's timing-based choice of kernels out of it."""
+    torch.manual_seed(seed)                               # initial weights, batch order, loader seeds, the GPU jitter's noise
+    np.random.seed(seed)
+    torch.backends.cudnn.benchmark = False                # True picks convolution kernels by timing them, so the numerics change from run to run
+    torch.backends.cudnn.deterministic = True
 
 
 def jitter(x):
@@ -132,11 +148,9 @@ def main():
         ds = json.load(f)
     lights = a.lights.split(",")
     items = [fr for fr in ds["frames"] if fr["split"] == "train" and fr["light"] in lights]
-    torch.manual_seed(a.seed)
-    np.random.seed(a.seed)
+    make_repeatable(a.seed)
     dev = torch.device("cuda")
     torch.cuda.set_per_process_memory_fraction(a.vram_fraction, 0)
-    torch.backends.cudnn.benchmark = True
     net = BoatNet().to(dev).to(memory_format=torch.channels_last)
     opt = torch.optim.AdamW(net.parameters(), lr=a.lr, weight_decay=1e-4)
     warm = 300
@@ -145,8 +159,8 @@ def main():
         return a.lr * (s / warm if s < warm else 0.5 * (1 + math.cos(math.pi * (s - warm) / max(a.steps - warm, 1))))
 
     scaler = torch.amp.GradScaler("cuda")
-    dl = DataLoader(Frames(items, True), batch_size=a.batch, shuffle=True, num_workers=a.workers, pin_memory=True,
-                    drop_last=True, persistent_workers=True, prefetch_factor=2)
+    dl = DataLoader(Frames(items, True, a.seed), batch_size=a.batch, shuffle=True, num_workers=a.workers, pin_memory=True,
+                    drop_last=True, persistent_workers=True, prefetch_factor=2, worker_init_fn=seed_worker)
     meta = {"name": a.name, "lights": lights, "train_frames": len(items), "train_boxes": sum(len(i["boxes"]) for i in items),
             "train_scenes": len({i["seed"] for i in items}), "steps": a.steps, "batch": a.batch, "lr": a.lr, "seed": a.seed,
             "params": n_params(net), "torch": str(torch.__version__), "cuda": str(torch.version.cuda), "gpu": torch.cuda.get_device_name(0)}

@@ -289,6 +289,34 @@ def poisson_ci(n, km):
     return [round(lo / km, 3), round(hi / km, 3)]
 
 
+def fmt(x, spec=".3f"):
+    """A metric for a log line. A metric that could not be measured (precision of a model that fired nowhere,
+    p_detect of a light with no boats on a pass, a rate over no track) is None; it prints as n/a, not as a crash."""
+    return "n/a" if x is None else format(x, spec)
+
+
+def worst_false_per_km(c, trained):
+    """The false alarms per km of the worst trained light of one curve point; None when a trained light has no
+    track in the split (the budget cannot be shown to hold there)."""
+    rates = [c[light]["false_per_km"] for light in trained]
+    return None if any(r is None for r in rates) else max(rates)
+
+
+def pick_threshold(curve):
+    """-> (the curve point, met): the lowest threshold whose worst trained light is within the budget; if there is
+    none, the point with the fewest false alarms (a point without a measurable rate comes last)."""
+    ok = [c for c in curve if c["worst_false_per_km"] is not None and c["worst_false_per_km"] <= FA_BUDGET_PER_KM]
+    if ok:
+        return ok[0], True
+    return min(curve, key=lambda c: (math.inf if c["worst_false_per_km"] is None else c["worst_false_per_km"], c["threshold"])), False
+
+
+def save(result, out):
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+    with open(out, "w") as f:
+        json.dump(result, f, indent=1)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--models", default="boat-good,boat-evening-blind")
@@ -338,14 +366,13 @@ def main():
                 sel = [(f, d) for f, d in zip(vf, vd) if f["light"] == light]
                 tm = track_metrics(labels, [x[0] for x in sel], [x[1] for x in sel], t, ground)
                 c[light] = {"p_detect": tm["p_detect"], "false_alarms": tm["false_alarms"], "false_per_km": tm["false_per_km"], "track_km": tm["track_km"]}
-            c["worst_false_per_km"] = max(c[light]["false_per_km"] for light in trained)
+            c["worst_false_per_km"] = worst_false_per_km(c, trained)
             curve.append(c)
         best_f1 = max(curve, key=lambda c: c["f1"])["threshold"]
-        ok = [c for c in curve if c["worst_false_per_km"] <= FA_BUDGET_PER_KM]
-        pick = ok[0] if ok else min(curve, key=lambda c: (c["worst_false_per_km"], c["threshold"]))
+        pick, ok = pick_threshold(curve)
         thr = pick["threshold"]
-        per = ", ".join(f"{light} {pick[light]['false_alarms']} alarms / {pick[light]['track_km']} km = {pick[light]['false_per_km']:.3f}, "
-                        f"p_detect {pick[light]['p_detect']:.3f}" for light in trained)
+        per = ", ".join(f"{light} {pick[light]['false_alarms']} alarms / {pick[light]['track_km']} km = {fmt(pick[light]['false_per_km'])}, "
+                        f"p_detect {fmt(pick[light]['p_detect'])}" for light in trained)
         how = (f"val: lowest threshold with false alarms <= {FA_BUDGET_PER_KM} / km in every trained light ({per})" if ok else
                f"val: no threshold met {FA_BUDGET_PER_KM} / km in every trained light; the one with the fewest ({per})")
         res = {"trained_on": trained, "train_frames": tmeta["train_frames"], "threshold": thr, "threshold_from": how,
@@ -368,21 +395,20 @@ def main():
             res["test_at_best_f1"][light] = {"threshold": best_f1, "precision": fm["precision"], "recall": fm["recall"],
                                              "p_detect": tm["p_detect"], "false_per_km": tm["false_per_km"]}
         result["models"][name] = res
+        # the numbers are on disk before anything is printed: a line that cannot be formatted must not cost a whole evaluation
+        with open(os.path.join(HERE, "runs", name, "test-dets.json"), "w") as f:      # the raw test detections, for the demo / reports
+            json.dump({"threshold": thr, "frames": [{"img": fr["img"], "dets": d} for fr, d in zip(frames["test"], dt)]}, f)
+        save(result, a.out)
         t = res["test"]
         print(f"{name:20s} {how}", flush=True)
-        print(f"{name:20s} thr {thr:.2f} | test day: P {t['day']['precision']:.3f} R {t['day']['recall']:.3f} AP50 {t['day']['ap50']:.3f} "
-              f"p_detect {t['day']['p_detect']:.3f} FA/km {t['day']['false_per_km']:.3f} | evening: P {t['evening']['precision']:.3f} "
-              f"R {t['evening']['recall']:.3f} AP50 {t['evening']['ap50']:.3f} p_detect {t['evening']['p_detect']:.3f} FA/km {t['evening']['false_per_km']:.3f}", flush=True)
+        print(f"{name:20s} thr {thr:.2f} | test day: P {fmt(t['day']['precision'])} R {fmt(t['day']['recall'])} AP50 {fmt(t['day']['ap50'])} "
+              f"p_detect {fmt(t['day']['p_detect'])} FA/km {fmt(t['day']['false_per_km'])} | evening: P {fmt(t['evening']['precision'])} "
+              f"R {fmt(t['evening']['recall'])} AP50 {fmt(t['evening']['ap50'])} p_detect {fmt(t['evening']['p_detect'])} FA/km {fmt(t['evening']['false_per_km'])}", flush=True)
         for light in ("day", "evening"):
             b = t[light]["breakdown"]
-            print(f"    {light:8s} " + " | ".join(f"{k}: R {v['recall'] or 0:.2f} p_det {v['p_detect'] or 0:.2f} FA/km {v['false_per_km'] or 0:.2f}"
+            print(f"    {light:8s} " + " | ".join(f"{k}: R {fmt(v['recall'], '.2f')} p_det {fmt(v['p_detect'], '.2f')} FA/km {fmt(v['false_per_km'], '.2f')}"
                                                for k, v in b.items()) + f" | alarms by ground {t[light]['false_alarms_by_ground']}, on real boats {t[light]['alarms_on_real_boats']}", flush=True)
-        # keep the raw test detections for the demo / reports
-        with open(os.path.join(HERE, "runs", name, "test-dets.json"), "w") as f:
-            json.dump({"threshold": thr, "frames": [{"img": fr["img"], "dets": d} for fr, d in zip(frames["test"], dt)]}, f)
-    os.makedirs(os.path.dirname(a.out), exist_ok=True)
-    with open(a.out, "w") as f:
-        json.dump(result, f, indent=1)
+    save(result, a.out)
     print(f"-> {a.out}")
 
 

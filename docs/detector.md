@@ -111,6 +111,12 @@ the same 16000 steps, so it sees each of its frames twice as often.
 - **Schedule.** 16000 steps, batch 12, AdamW (weight decay 1e-4), lr 2e-3 with 300 warm-up steps and cosine decay, seed 0.
 - **Augmentation.** Random flips. A photometric jitter runs on the GPU: contrast and brightness ×0.85–1.15,
   noise σ 0–3.
+- **Seed.** `--seed` seeds the initial weights, the batch order, the jitter noise and, since this change, the
+  flips (each loader worker draws its own stream from it). cuDNN's kernel autotuner is off. Bit-for-bit
+  repeatability is not claimed: some CUDA kernels add in an order that varies. **The two published models predate
+  this change.** They were trained with an unseeded flip draw (`np.random.default_rng()` in every sample) and with
+  `cudnn.benchmark = True`, so `--seed 0` did not reproduce them, and the seeded script has not been run: no model
+  was retrained for it. Only the parts that run without torch are tested (`detector/test_train.py`).
 - **Precision.** fp16 autocast.
 - **Box limits.** 4 loader workers; torch is capped at 33 % of the GPU and the process sits in a 6 GB scope.
 
@@ -149,6 +155,10 @@ per light). It never touches the training scenes, but its scenes lie in the same
    - A cluster on a real boat (within half its length + 4 m) is counted apart, as "on a real boat", not as
      false. These are second, badly placed boxes on a big boat cut by the frame edge.
    - `false_per_km` = alarms / km of legs, with an exact Poisson 95 % interval.
+   - A metric that cannot be measured (the precision of a model that fires nowhere, `p_detect` of a light with
+     no passes, a rate over no track) is `null` in `metrics.json` and `n/a` in the log. `metrics.json` is written
+     after each model, before anything is printed. Earlier, a `null` crashed the final print and nothing was
+     written; no number in the table below is `n/a`, so none of them was affected.
 3. **Threshold, from the fleet's false-alarm budget, chosen on val only.**
    - The rule: the lowest score threshold (0.10–0.90, step 0.05) at which val has ≤ **0.15 false alarms
      per km in every light the model was trained on**. Val is 40 scenes, 16 km per light.
