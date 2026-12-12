@@ -241,6 +241,10 @@ fn thirty_sim_minutes_under_loss_and_delay_one_owner_per_sector_two_in_the_air_n
         let h: Value = serde_json::from_str(&std::fs::read_to_string(s.dir.join(d).join("health.json")).unwrap()).unwrap();
         assert_eq!(h["stub"], false);
         assert_eq!(h["numbers"]["auction_conflicts"], 0.0, "{d}: {h}");
+        // `at` is the wall time the report was written: the core only has the sim clock (it leaves 0.0 in its own
+        // report), and the process stamps the time before it writes the file. A report at 0.0 would look like 1970.
+        let at = h["at"].as_f64().unwrap();
+        assert!(at >= s.epoch && at <= unix(), "{d}: health.json says it was written at {at}; the swarm started at {} and it is {} now", s.epoch, unix());
     }
     println!("loss/delay run: {} ownership stretches, airborne min {air}, {} landings, lowest {lowest:.3}", own.len(), landings.len());
 }

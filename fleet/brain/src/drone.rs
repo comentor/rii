@@ -451,7 +451,7 @@ impl DroneCore {
                 if s.manual { "; a person flew part of this sortie" } else if s.recalled { "; called home before its energy was spent (stand-down)" } else { "" }
             ))
         });
-        self.reports.push(Health { release: self.cfg.release.clone(), model: s.model, sortie: self.sorties, at: 0.0, stub: false, numbers: n, versions, env_prefix: None, note });
+        self.reports.push(Health { release: self.cfg.release.clone(), model: s.model, sortie: self.sorties, at: 0.0 /* the core has no wall clock: the process stamps it before it writes the file (main.rs) */, stub: false, numbers: n, versions, env_prefix: None, note });
     }
 
     /// The telemetry of docs/telemetry.md (without `t`, which the caller stamps).
