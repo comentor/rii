@@ -328,7 +328,11 @@ the expected outputs. Pictures: `out/detector/models/golden-*.png`.
 `infer.py --health <golden.npz>` is the device health check. It follows the pattern of
 `payloads/perception/infer.py` and writes `$RII_WORK/health.json` with `golden_match`, `golden_max_err`
 and `model_latency_ms`. `payloads/fleet-policy.toml` already bounds two of these numbers:
-`golden_match ≥ 1` and `model_latency_ms ≤ 50`.
+`golden_match ≥ 1` and `model_latency_ms ≤ 50`. An output that is not a number (NaN, inf) matches no frame, also one
+in which nothing was expected (a comparison with NaN is false, so it used to read as "nothing found"). A golden file
+with no frames, with frames, boxes and scores of different counts, or with expected outputs that are not numbers is
+refused: `health.json` says so in `note` and the check is red. These are tested with a faked onnxruntime
+(`payloads/perception-boat/test_infer.py`, `pixi run test-payloads`).
 
 **The matching rule** (in the `infer.py` docstring). Every expected detection with a score ≥ 0.10 must
 come back with its score within **0.02** and its box at **IoU ≥ 0.85**. No extra detection above 0.12 may

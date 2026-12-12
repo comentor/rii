@@ -145,7 +145,11 @@ def box_iou(a, b):
 
 
 def golden_errors(boxes, scores, want_boxes, want_scores):
-    """None when the frame does not match its golden outputs, else the largest score difference."""
+    """None when the frame does not match its golden outputs, else the largest score difference. An output that is not
+    a number (NaN, inf) is no detection and no "nothing found" either: the frame does not match, also when the golden
+    run found nothing in it (a comparison with NaN is false, so NaN scores would otherwise pass as "no detection")."""
+    if not (np.isfinite(scores).all() and np.isfinite(boxes).all()):
+        return None
     cand = [int(j) for j in np.flatnonzero(scores >= GOLDEN_MIN_SCORE - GOLDEN_ATOL)]
     used, worst = set(), 0.0
     keep = want_scores >= GOLDEN_MIN_SCORE
@@ -178,6 +182,15 @@ def health(golden_path, model_path=None, providers=None, once=False):
         versions["onnxruntime"] = ort.__version__
         g = np.load(golden_path, allow_pickle=False)
         meta = json.loads(str(g["meta"]))
+        # A golden file that cannot be compared with is said, not divided by: no frames, or frames, boxes and scores that
+        # do not belong together (zip would cut them to the shortest), or expected outputs that are not numbers.
+        name, n = os.path.basename(golden_path), len(g["frames"])
+        if n == 0:
+            raise ValueError(f"the golden file {name} has no frames: nothing to compare with")
+        if not (len(g["boxes"]) == len(g["scores"]) == n):
+            raise ValueError(f"the golden file {name} has {n} frames but {len(g['boxes'])} sets of boxes and {len(g['scores'])} sets of scores")
+        if not (np.isfinite(g["boxes"]).all() and np.isfinite(g["scores"]).all()):
+            raise ValueError(f"the golden file {name} holds expected outputs that are not numbers")
         model_path = model_path or os.path.join(os.path.dirname(os.path.abspath(golden_path)), meta["model"])
         det = Detector(model_path, providers=providers)
         versions["providers"] = ",".join(det.session.get_providers())
@@ -200,7 +213,7 @@ def health(golden_path, model_path=None, providers=None, once=False):
             det.raw(frames[i % len(frames)])
             times.append((time.perf_counter() - t0) * 1000.0)
         matched = [e for e in errs if e is not None]
-        numbers = {"golden_match": len(matched) / len(errs), "golden_max_err": max(matched) if matched else None,
+        numbers = {"golden_match": len(matched) / len(errs) if errs else 0.0, "golden_max_err": max(matched) if matched else None,
                    "model_latency_ms": round(float(np.percentile(times, 95)), 3)}
         report(work, check, numbers, versions, None)
         print(f"check {check}: golden {numbers['golden_match']:.0%}, p95 {numbers['model_latency_ms']} ms", flush=True)
