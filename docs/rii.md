@@ -51,7 +51,7 @@ The agents keep running afterwards (`pixi run rii status`); the environments are
 | `status` | device, kind, Online / Stale / Offline, release, model, site, load and **the libraries the load runs on** (as the load itself named them) |
 | `run <project> --node d1` | pack a project, send it and run it (no waves, no checks) |
 | `logs --node d1 [-f]` | the agent's and the load's log; `-f` follows live |
-| `stop --node d1` | SIGTERM, and SIGKILL after `stop-timeout-seconds` |
+| `stop --node d1` | SIGTERM, and SIGKILL after `stop-timeout-seconds` (the agent caps it at 60 s) |
 | `rollback --node d1 [--model]` | the previous code release (in its own environment) or the previous model |
 | `health --node d1 [<project>]` | the last health report: numbers, versions, a note, with the project's bounds |
 | `dock --node d1 on\|off` | say by hand that the device is on the pad |

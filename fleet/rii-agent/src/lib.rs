@@ -160,6 +160,10 @@ const PASS_TO_PIXI: [&str; 18] = [
     "XDG_DATA_HOME", "SSL_CERT_FILE", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy",
 ];
 const BASE_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+/// The longest grace between SIGTERM and SIGKILL, whatever the manifest says. A stop runs under the agent's lock,
+/// so a payload that ignores SIGTERM with a huge timeout would freeze the device (an absurd one does not even fit
+/// the clock). Documented in docs/interfaces.md.
+const MAX_STOP_TIMEOUT: u64 = 60;
 
 struct Running {
     pid: i32,
@@ -692,7 +696,8 @@ impl App {
             self.say(format!("[agent] found the payload of release {} (pid {}) left by an earlier agent; stopping it before starting a new one", rec.release, rec.pid)).await;
             self.event("warn", "release.orphan", format!("an earlier agent left the payload of release {} running (pid {}); stopping it", rec.release, rec.pid), serde_json::json!({"release": rec.release, "pid": rec.pid}));
             signal_group(rec.pgid, libc::SIGTERM);
-            let until = Instant::now() + Duration::from_secs(rec.stop_timeout);
+            // A pidfile of an older agent may hold a longer grace than this one allows.
+            let until = Instant::now() + Duration::from_secs(rec.stop_timeout.min(MAX_STOP_TIMEOUT));
             while Instant::now() < until && is_same_process(&rec) {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
@@ -771,7 +776,8 @@ impl App {
                 anyhow::bail!("the entrypoint '{}' started but has no usable pid ({other:?})", argv.join(" "));
             }
         };
-        let pidrec = PayloadPid { pid, pgid: pid, started: proc_started(pid).unwrap_or_default(), release: id.to_string(), stop_timeout: m.stop_timeout_seconds.unwrap_or(10) };
+        let stop_timeout = m.stop_timeout_seconds.unwrap_or(10).min(MAX_STOP_TIMEOUT);
+        let pidrec = PayloadPid { pid, pgid: pid, started: proc_started(pid).unwrap_or_default(), release: id.to_string(), stop_timeout };
         if let Err(e) = write_atomic(&self.cfg.root.join(PAYLOAD_PID), serde_json::to_string(&pidrec)?.as_bytes()) {
             self.say(format!("[agent] cannot write {PAYLOAD_PID}: {e}; a restart of the agent could not find this payload")).await;
         }
@@ -804,7 +810,7 @@ impl App {
             app.say(format!("[agent] the payload exited: {said}")).await;
         });
         self.starts.lock().unwrap().count += 1;
-        inner.running = Some(Running { pid, stop_timeout: m.stop_timeout_seconds.unwrap_or(10), done, command: argv, started_at: now() });
+        inner.running = Some(Running { pid, stop_timeout, done, command: argv, started_at: now() });
         Ok(())
     }
 
@@ -1761,6 +1767,25 @@ esac
         });
         assert!(std::fs::read_to_string(&p).unwrap().starts_with("[\"writer "), "one whole version");
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1, "no temp file is left");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn a_stop_timeout_in_the_manifest_is_capped_so_a_stop_cannot_hang_the_agent() {
+        let (d, app) = test_app("stopcap", Kind::Drone, vec![]);
+        // The biggest integer TOML has: as seconds it does not even fit the clock (Instant + Duration panics).
+        let p = d.join("proj-huge");
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::write(p.join("pixi.toml"), "[tool.rii]\nentrypoint = [\"sh\", \"-c\", \"sleep 60 # huge\"]\nstop-timeout-seconds = 9223372036854775807\n").unwrap();
+        let (bytes, id) = rii_proto::pack(&p).unwrap();
+        let _ = install_release(&app, &bytes, id, true, false).await.map_err(|e| e.1).unwrap();
+        let waited = app.inner.lock().await.running.as_ref().map(|r| r.stop_timeout);
+        assert_eq!(waited, Some(60), "the grace is capped (docs/interfaces.md)");
+        let pidrec: PayloadPid = serde_json::from_str(&std::fs::read_to_string(d.join(PAYLOAD_PID)).unwrap()).unwrap();
+        assert_eq!(pidrec.stop_timeout, 60, "an agent that finds the payload after a restart reads the capped value");
+        let mut inner = app.inner.lock().await;
+        app.stop(&mut inner).await;
+        drop(inner);
         let _ = std::fs::remove_dir_all(&d);
     }
 }
