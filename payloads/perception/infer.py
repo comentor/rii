@@ -6,7 +6,8 @@ shipped with the release, compares the outputs with the golden outputs, times si
 and writes to $RII_WORK/health.json:
 
     golden_match       share of golden cases within golden.json's atol (0 when nothing could run)
-    golden_max_err     largest |output - golden| over the cases (null when nothing could run)
+    golden_max_err     largest |output - golden| over the cases (null when nothing could run, or when an
+                       output was not a number: JSON has no NaN, and the case counts against golden_match)
     model_latency_ms   p95 of one single-input inference, ms (null when nothing could run)
 
 together with the versions of the libraries this process actually imported and its sys.prefix,
@@ -15,6 +16,7 @@ the report says so (golden_match = 0 and the error as the note) and the process 
 """
 
 import json
+import math
 import os
 import platform
 import sys
@@ -27,6 +29,9 @@ WARMUP, TIMED = 20, 200
 
 
 def report(check: int, numbers: dict, versions: dict, note: str | None) -> None:
+    # json.dump writes NaN and Infinity as bare words, which is not JSON: the agent could not read the whole file
+    # (and a model that answers with NaN is exactly the one that must be seen as red). A number that is not finite is null.
+    numbers = {k: None if isinstance(v, float) and not math.isfinite(v) else v for k, v in numbers.items()}
     h = {
         "release": os.environ.get("RII_RELEASE") or None,
         "model": os.environ.get("RII_MODEL") or None,
@@ -80,7 +85,7 @@ def main() -> int:
             times.append((time.perf_counter() - t0) * 1000.0)
         numbers = {
             "golden_match": sum(e <= golden["atol"] for e in errs) / len(errs),
-            "golden_max_err": max(errs),
+            "golden_max_err": float(np.max(errs)),  # unlike max(), np.max does not lose a NaN by its place in the list
             "model_latency_ms": round(float(np.percentile(times, 95)), 4),
         }
         report(check, numbers, versions, None)

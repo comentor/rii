@@ -33,6 +33,8 @@ view = { cmd = "python patrol/view.py", description = "Show a twin run in the Re
 # the whole workspace is built first: a workspace `cargo test` builds the binaries only of packages that have
 # tests (rii, twin, brain), and fleet/rii/tests/story.rs flies the real rii-agent, brain-stub and twin
 test = { cmd = "cargo build --locked --release --manifest-path fleet/Cargo.toml && cargo test --locked --release --manifest-path fleet/Cargo.toml", description = "Build the workspace and run every test: the brain, the fleet manager and the whole fleet in the twin" }
+# the health report of the stand-in perception payload (standard library unittest; onnxruntime is faked)
+test-payloads = { cmd = "python -m unittest discover -s payloads/perception -p 'test_*.py'", description = "Test the health report of the stand-in perception payload (payloads/perception/infer.py)" }
 
 # the mini fleet manager (docs/rii.md)
 # the fleet CLI against fleet.toml; e.g. pixi run rii status · pixi run rii rollout payloads/brain-v2
