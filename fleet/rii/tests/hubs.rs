@@ -562,8 +562,8 @@ async fn a_reconcile_file_that_cannot_be_read_is_an_error_state_not_a_fresh_star
 }
 
 /// The text of a hub's events (what `GET /events` keeps), for a test to look in.
-async fn events_of(hub: &Hub) -> String {
-    reqwest::Client::new().get(format!("{}/events?follow=false&tail=256", hub.dev.url)).bearer_auth(TOKEN).send().await.unwrap().text().await.unwrap()
+async fn events_of(dev: &Device) -> String {
+    reqwest::Client::new().get(format!("{}/events?follow=false&tail=256", dev.url)).bearer_auth(TOKEN).send().await.unwrap().text().await.unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -599,7 +599,7 @@ async fn a_desired_record_on_a_hub_that_cannot_be_read_is_an_error_not_an_absent
     // The list has what can be read, and the hub says what it left out.
     let list: Vec<rii_proto::Desired> = http.get(hub_a("/desired")).bearer_auth(TOKEN).send().await.unwrap().json().await.unwrap();
     assert_eq!(list.iter().map(|d| d.device.as_str()).collect::<Vec<_>>(), ["d2"]);
-    let events = events_of(&w.hubs[0]).await;
+    let events = events_of(&w.hubs[0].dev).await;
     assert!(events.contains("state.corrupt") && events.contains("desired/d1.json"), "the hub says it in its events: {events}");
 
     // The drone (its home hub is hub-a) does not take the silence for "nothing desired": it says what the hub told it.
@@ -629,8 +629,56 @@ async fn a_report_on_a_hub_that_cannot_be_read_is_said_and_then_replaced_by_the_
     assert!(put.status().is_success(), "{}", put.status());
     let got: rii_proto::Report = http.get(format!("{}/reports/d9", hub.dev.url)).bearer_auth(TOKEN).send().await.unwrap().json().await.unwrap();
     assert_eq!(got, report);
-    let events = events_of(&hub).await;
+    let events = events_of(&hub.dev).await;
     assert!(events.contains("state.corrupt") && events.contains("reports/d9.json"), "{events}");
+}
+
+/// A hub that answers `GET /desired/<device>` with whatever text it is given (a hub of another build, a broken
+/// proxy), and keeps the last report a drone put to it.
+#[derive(Clone)]
+struct Stub {
+    desired: Arc<Mutex<String>>,
+    report: Arc<Mutex<Option<serde_json::Value>>>,
+}
+
+async fn stub_hub(dir: &Path, desired: &str) -> (Hub, Stub) {
+    async fn go(State(s): State<Stub>, req: Request) -> Response {
+        let (parts, body) = req.into_parts();
+        let bytes: Bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+        if parts.method == axum::http::Method::PUT && parts.uri.path().starts_with("/reports/") {
+            *s.report.lock().unwrap() = serde_json::from_slice(&bytes).ok();
+            return StatusCode::OK.into_response();
+        }
+        if parts.method == axum::http::Method::GET && parts.uri.path().starts_with("/desired/") {
+            return (StatusCode::OK, [("content-type", "application/json")], s.desired.lock().unwrap().clone()).into_response();
+        }
+        StatusCode::NOT_FOUND.into_response()
+    }
+    let stub = Stub { desired: Arc::new(Mutex::new(desired.to_string())), report: Arc::default() };
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    let app = Router::new().fallback(go).with_state(stub.clone());
+    let task = tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    (Hub { dev: Device { name: "hub-stub".into(), url, kind: Kind::Hub, index: 0 }, root: dir.join("hub-stub"), task }, stub)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_desired_record_a_drone_cannot_parse_is_reported_not_dropped() {
+    let tmp = TempDir::new().unwrap();
+    // JSON, and a record of this protocol as far as it says, but not a `Desired` this agent can read: a generation that is text.
+    let (hub, stub) = stub_hub(tmp.path(), r#"{"device": "d1", "generation": "seven", "set_at": 1.0}"#).await;
+    let d = drone(tmp.path(), "d1", 1, &[&hub]).await;
+    let reason = || stub.report.lock().unwrap().as_ref().and_then(|r| r["reason"].as_str().map(str::to_string)).unwrap_or_default();
+    until("the drone to say that it cannot read what the hub holds", || async { reason().contains("hub-stub") && reason().contains("cannot read") }).await;
+    let report = stub.report.lock().unwrap().clone().unwrap();
+    assert_eq!(report["state"], "pending", "the operator wrote something that the drone has not made so: {report}");
+    assert!(reason().contains("seven"), "it says what is wrong with the record: {}", reason());
+    let events = events_of(&d.dev).await;
+    assert!(events.contains("release.desired_unreadable") && events.contains("hub-stub"), "{events}");
+
+    // The hub answering with something that is not JSON at all is the same, and the reason says it.
+    *stub.desired.lock().unwrap() = "<html>502 Bad Gateway</html>".into();
+    until("the drone to say that the answer is not a record", || async { reason().contains("hub-stub") && reason().contains("not JSON") }).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

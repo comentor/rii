@@ -287,15 +287,24 @@ impl App {
             let r = self.http.get(format!("{}/desired/{}", hub.url, self.cfg.name)).bearer_auth(&self.cfg.token).timeout(Duration::from_secs(3)).send().await;
             match r {
                 Ok(r) if r.status().is_success() => {
-                    let Ok(v) = r.json::<serde_json::Value>().await else { continue };
+                    // A record that is not read is never dropped without a word: the operator wrote it, and the drone
+                    // would sit on its old release looking as if nothing was asked of it.
+                    let v = match r.json::<serde_json::Value>().await {
+                        Ok(v) => v,
+                        Err(e) => {
+                            unreadable = Some(format!("hub {} holds a record this agent cannot read: the answer is not JSON ({})", hub.name, e.without_url()));
+                            continue;
+                        }
+                    };
                     // The version first: a record of a later protocol may not have the shape this agent knows, and is
                     // not acted on even where it happens to parse.
                     if let Err(e) = rii_proto::check_record_proto("desired record", v.get("proto").and_then(|p| p.as_u64()).unwrap_or(0)) {
                         unreadable = Some(format!("hub {} holds a record this agent cannot read: {e}", hub.name));
                         continue;
                     }
-                    if let Ok(d) = serde_json::from_value::<Desired>(v) {
-                        answers.push((hub, Some(d)));
+                    match serde_json::from_value::<Desired>(v) {
+                        Ok(d) => answers.push((hub, Some(d))),
+                        Err(e) => unreadable = Some(format!("hub {} holds a record this agent cannot read: it is not a desired state ({e})", hub.name)),
                     }
                 }
                 Ok(r) if r.status() == StatusCode::NOT_FOUND => answers.push((hub, None)),
