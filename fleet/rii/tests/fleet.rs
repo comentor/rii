@@ -330,3 +330,55 @@ async fn a_flying_drone_is_not_updated_until_it_docks() {
     assert_eq!(rec.verdict, "green", "{:?}", rec.reason);
     assert_eq!(fleet.state(&d1).await.unwrap().release.as_deref(), Some(next.as_str()));
 }
+
+/// A twin that takes its time: it flies for `secs` seconds, then writes a green summary.
+fn slow_twin(dir: &Path, secs: u32) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let twin = dir.join("slow-twin");
+    std::fs::write(
+        &twin,
+        format!(
+            "#!/bin/sh\nwhile [ \"$1\" != \"--out\" ]; do shift; done\nmkdir -p \"$2\"\nsleep {secs}\nprintf '{{\"drones\":[{{\"min_landing_battery\":0.5}}]}}' > \"$2/summary.json\"\n"
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&twin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    twin
+}
+
+/// The pre-flight flies the twin on a thread of its own. On a runtime of ONE thread, whatever else runs
+/// on it must keep going while the twin flies: here a ticker, which a pre-flight that blocks the runtime
+/// would freeze for the whole flight.
+#[tokio::test(flavor = "current_thread")]
+async fn the_preflight_does_not_block_the_runtime_while_the_twin_flies() {
+    let tmp = TempDir::new().unwrap();
+    let (fleet, _, _) = fleet(&tmp, 1).await;
+    let next = project(tmp.path(), "next", "0.30");
+    let mut toml = std::fs::read_to_string(next.join("pixi.toml")).unwrap();
+    toml.push_str("[tool.rii.preflight]\ncandidate = \"v1\"\nseeds = 1\nminutes = 1\n");
+    std::fs::write(next.join("pixi.toml"), toml).unwrap();
+
+    let ticks = std::sync::Arc::new(std::sync::Mutex::new(Vec::<f64>::new()));
+    let ticker = {
+        let ticks = ticks.clone();
+        tokio::spawn(async move {
+            loop {
+                let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+                ticks.lock().unwrap().push(t);
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+    };
+    let mut o = opts(next, None);
+    o.skip_preflight = false;
+    o.twin = Some(slow_twin(tmp.path(), 2));
+    let rec = rollout(&fleet, &o).await.unwrap();
+    ticker.abort();
+
+    assert_eq!(rec.verdict, "green", "{:?} {:?}", rec.reason, rec.preflight);
+    let at = |kind: &str| rec.steps.iter().find(|s| s.kind == kind).unwrap_or_else(|| panic!("no step {kind}")).at;
+    let (start, end) = (at("preflight.start"), at("preflight.green"));
+    assert!(end - start > 1.5, "the twin flew for 2 s, the pre-flight took {:.2} s", end - start);
+    let during = ticks.lock().unwrap().iter().filter(|t| **t > start && **t < end).count();
+    assert!(during >= 10, "the runtime stood still while the twin flew: {during} ticks in {:.2} s", end - start);
+}

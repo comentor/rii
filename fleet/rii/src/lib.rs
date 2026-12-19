@@ -687,7 +687,9 @@ pub fn parse_seeds(s: &str) -> Result<Vec<u32>> {
 }
 
 /// The pre-flight of a code rollout: every scene on seeds 1..=N; one red run stops the rollout.
-fn preflight(run: &mut Run, opts: &RolloutOpts, m: &rii_proto::Manifest, scenario: &Scenario, canary: usize, fleet_size: usize) -> Result<bool> {
+/// The twin runs are blocking work (child processes, and threads that wait for them), so they go to a
+/// thread of their own: whatever else runs on the same runtime keeps going while the twin flies.
+async fn preflight(run: &mut Run<'_>, opts: &RolloutOpts, m: &rii_proto::Manifest, scenario: &Scenario, canary: usize, fleet_size: usize) -> Result<bool> {
     let Some(pf) = &m.preflight else {
         run.rec.preflight = "not run: the project has no [tool.rii.preflight]".into();
         run.step("", "preflight.skipped", "pre-flight: skipped, the project has no [tool.rii.preflight]");
@@ -705,7 +707,11 @@ fn preflight(run: &mut Run, opts: &RolloutOpts, m: &rii_proto::Manifest, scenari
     if let Some(st) = &pf.stress {
         run.say("", format!("  stress         the whole fleet on {} under a steady {} m/s from {stress} compass points, gust {}, every drone judged", pf.candidate.as_deref().unwrap_or("?"), st.speed.unwrap_or(5.0), st.gust()));
     }
-    let results = fly_scenes(&find_twin(opts.twin.as_deref()), &opts.site, scenario.minutes, &scenes, &m.health, &m.require)?;
+    let (twin, site, minutes) = (find_twin(opts.twin.as_deref()), opts.site.clone(), scenario.minutes);
+    let (bounds, required) = (m.health.clone(), m.require.clone());
+    let results = tokio::task::spawn_blocking(move || fly_scenes(&twin, &site, minutes, &scenes, &bounds, &required))
+        .await
+        .context("the pre-flight task did not finish")??;
     let worst = worst_of(results.iter().map(|r| &r.numbers), &m.health);
     run.rec.preflight_checks = rii_proto::check_required(&worst, &m.health, &m.require);
     let red: Vec<&SceneResult> = results.iter().filter(|r| r.red.is_some()).collect();
@@ -901,7 +907,7 @@ pub async fn rollout(fleet: &Fleet, opts: &RolloutOpts) -> Result<Record> {
     } else {
         // The candidate flies in the place of the drone that will be the canary.
         let canary = if opts.direct { drones[0] } else { expected_canary(fleet, &drones, &id).await };
-        match preflight(&mut run, opts, &cfg, &scenario, canary.index.max(1) as usize, drones.len()) {
+        match preflight(&mut run, opts, &cfg, &scenario, canary.index.max(1) as usize, drones.len()).await {
             Ok(true) => {}
             Ok(false) => {
                 run.rec.verdict = "red-preflight".into();
