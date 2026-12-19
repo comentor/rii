@@ -210,7 +210,7 @@ over the three runs. Wall time is from the first line of the rollout to its end,
 | 7 | `perception-ort120` | ROLLED-BACK | ROLLED-BACK, 3 of 3 | "the new payload is not running (exit status: 1)", back on the previous release | 10, 8, 8 |
 
 The whole demo took 504, 443 and 444 s (with the stand-in `brain-stub`, the same demo took 128 s at the commit before the switch).
-The records are in `out/run3` to `out/run5` on the machine that ran them; nothing of them is in the repository.
+A fourth run, made on the final tree after the payload comments were corrected, gave all seven verdicts again in 411 s (canary reads in the same ranges: `brain-v2` `sector_age_p95` 898.8, `boat-good` 1660.1, `false_alarms` 23 for the blind model; rollouts took 116, 1, 87, 42, 122, 28 and 10 s). The records are in `out/run3` to `out/run6` on the machine that ran them; nothing of them is in the repository.
 
 What the real brain changes in the numbers, not in the verdicts:
 
@@ -234,7 +234,7 @@ the six releases that fly under the agent in demo-three are now 150 s and 90 s, 
   the second wave (drones 2 to 4, together) 53.2 to 54.0 s. A model rollout took 36.4 to 39.7 s and 45.2 to 50.5 s.
 - The first perception release replaces the brain, so the drone lands first: its canary took 32.3 to 61.2 s and its second wave (one
   device at a time) 95 to 126.5 s. The next one replaces a payload that does not fly: 5.1 to 6.1 s and 20 to 24 s.
-- The longest wait for one first report was 61.2 s (ort131, run 3). 150 s is about 2.5 times that; 90 s for the dock is three sorties.
+- The longest wait for one first report was 63.1 s (the canary of ort131, run 6; 61.2 s in run 3). 150 s is about 2.4 times that; 90 s for the dock is three sorties.
 
 With the stand-in's 60 s the story test failed in its first run: the canary of ort131 "did not converge on generation 6
 within 60 s". The timeouts are the only thing tuned; no bound in `fleet-policy.toml` and no expectation was moved.
