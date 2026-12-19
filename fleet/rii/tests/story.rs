@@ -123,9 +123,9 @@ fn free_mesh_base(avoid: &[u16]) -> u16 {
 /// fail for no fault of the code (docs/brain.md, "Under the rii agent"), so the two tests wait for each other.
 static ONE_WORLD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// The agents; they die with the test. SIGTERM first: an agent that gets it stops its payload (the brain) before it
-/// goes, while a SIGKILL on the agent leaves the payload flying, orphaned, at time scale 30, with its mesh ports held.
-/// The kill stays as the last word for an agent that does not go in time.
+/// The agents; they die with the test. SIGTERM first: an agent that gets it stops its payload (the brain) in order before it
+/// goes. A SIGKILL on the agent gives the brain no such chance; it ends only when its next line to the closed pipe fails
+/// (`dropping_the_agents_stops_the_brains_they_started`). The kill stays as the last word for an agent that does not go in time.
 struct Agents(Vec<Child>);
 impl Drop for Agents {
     fn drop(&mut self) {
@@ -283,9 +283,11 @@ fn alive(pid: i64) -> bool {
     o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty()
 }
 
-/// The story's agents take their payloads with them. The drones fly the real `brain` at time scale 30; a SIGKILL on the
-/// agent left it flying on its own (what `Agents::drop` did before it sent SIGTERM first), burning the CPU and holding
-/// the mesh ports of every later test on the machine.
+/// Stopping the story's agents stops the brains they started, in order. The drones fly the real `brain` at time scale 30. On
+/// SIGTERM the agent stops its payload and the brain says it is stopped (into `work/run.log`, which the agent keeps); on SIGKILL
+/// (what `Agents::drop` did before it sent SIGTERM first) nobody asks the brain to stop, and it ends only when its next line to
+/// the closed pipe fails. That also ended it within 2 s when measured (so no brain was left flying), which is why this test looks
+/// for the brain's own «stopped» line as well as for the process: the line is what fails without SIGTERM first.
 #[tokio::test(flavor = "multi_thread")]
 async fn dropping_the_agents_stops_the_brains_they_started() {
     let w = world().await;
@@ -302,10 +304,21 @@ async fn dropping_the_agents_stops_the_brains_they_started() {
             }
         }
     };
+    // The brain handles SIGTERM only once it is up (its first line says so); one that is still starting just dies of it.
+    let logfile = w._tmp.path().join("d1/work/run.log");
+    let until = std::time::Instant::now() + Duration::from_secs(60);
+    while !std::fs::read_to_string(&logfile).unwrap_or_default().contains("brain d1: ") {
+        assert!(std::time::Instant::now() < until, "the brain of d1 did not say it was up within 60 s");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
     drop(w.agents);
     let until = std::time::Instant::now() + Duration::from_secs(5);
     while alive(pid) && std::time::Instant::now() < until {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert!(!alive(pid), "the brain of d1 (pid {pid}) still flies after its agent was dropped");
+    let log = std::fs::read_to_string(&logfile).unwrap_or_default();
+    let end: Vec<&str> = log.lines().rev().take(12).collect();
+    let files = |d: &std::path::Path| std::fs::read_dir(d).map(|r| r.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_string()).collect::<Vec<_>>().join(" ")).unwrap_or_default();
+    assert!(log.contains("brain d1: stopped"), "the brain of d1 was not asked to stop; in work/: [{}], the last lines of its run.log, newest first:\n{}", files(logfile.parent().unwrap()), end.join("\n"));
 }
