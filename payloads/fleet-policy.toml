@@ -29,7 +29,7 @@ sector_age_p95 = { max = 1800 }
 # v3 worst-of-stress 0.067-0.118 (every seed red); the bound sits 2.6x above v2's worst and 2.7x below v3's best,
 # so it is unchanged. (A model canary on a v1 fleet is a different matter: v1 on drone 4 reaches 0.03 there.)
 return_cost_error = { max = 0.025 }
-false_alarms = { max = 2 }            # per sortie, from the twin's boat detector (model rollouts)
+false_alarms = { max = 2 }            # per sortie, counted by the boat detector of the drone that flies the model (model rollouts)
 # ── perception (payloads/perception-*: measured by the process itself, in its own environment) ──
 golden_match = { min = 1 }            # every golden case within golden.json's atol
 model_latency_ms = { max = 50 }       # p95 of one single-input inference

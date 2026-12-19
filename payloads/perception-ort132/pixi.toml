@@ -16,9 +16,10 @@ onnxruntime = "1.32.*"
 entrypoint = ["python", "-u", "app/infer.py"]
 stop-timeout-seconds = 5
 waves = [1, 3]
-# The drones fly the real brain when this rolls out (docs/brain.md, "Under the rii agent"): a drone in the air lands within one
-# sortie (about 31 s at time_scale 30) before it can switch, and the payload reports a few seconds after it starts (a slow
-# first import of the libraries can take longer). Measured: the first report came 17 to 53 s after the desired state was written.
+# The drones fly the real brain until this first rolls out (docs/brain.md, "Under the rii agent"). A drone in the air lands within one
+# sortie (about 30 s at time_scale 30) before it can switch, and the new payload reports a few seconds after it starts (a slow first
+# import of the libraries can take longer). Per device, over 3 demo-three runs the first report came 32 to 61 s after the desired state
+# for the release that replaces the brain (ort131), and 5 to 6 s for the one after it (ort132); with the old 60 s the ort131 canary of the story test timed out once.
 sortie-timeout-seconds = 150
 dock-timeout-seconds = 90
 policy = "../fleet-policy.toml"
