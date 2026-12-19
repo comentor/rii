@@ -290,7 +290,7 @@ In the shell that runs rii (the same RII_TOKEN as for 'up'):
 EOF
     ;;
   ui)
-    # Mission control OF THE BOX (not `pixi run ui`, which is the local fleet with a stub brain): the box profile has its own
+    # Mission control OF THE BOX (not `pixi run ui`, which is the local fleet, whose brains fly on a kinematic body): the box profile has its own
     # buttons (the demo set-up A, rollouts B C E, the flight commands), says GAZEBO · PX4 SITL, and waits as long as real sorties take.
     # --root is the fleet's folder (fleet file, rollout records), --repo is where payloads/ is.
     IP=$(box_ip)

@@ -51,7 +51,7 @@ say "6 · the model as its own artifact: boat-good in waves 1,3, flown over boat
 rollout GREEN "boat-good" payloads/brain-v2 --model payloads/models/boat-good.toml --waves 1,3
 rii status
 
-say "7 · an evening-blind model: the canary counts its false alarms in the twin, rolls the model back, the code stays"
+say "7 · an evening-blind model: the canary's brain counts its false alarms over the twin's boats, rii rolls the model back, the code stays"
 rollout ROLLED-BACK "boat-evening-blind" payloads/brain-v2 --model payloads/models/boat-evening-blind.toml --waves 1,3
 rii status
 

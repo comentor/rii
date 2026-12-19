@@ -34,10 +34,10 @@ Canada. Contains information licenced under the Open Government Licence - Nanaim
 | Part | State |
 |---|---|
 | `rii` CLI, six agents (2 hubs, 4 drones), pull rollouts, health gate, rollback, rollout history | Real processes, real HTTP, real `pixi install --locked`. Run on one laptop; covered by `pixi run test`. |
-| Health numbers in a `rii` rollout on a laptop | From the twin (the fast simulation), through the payload `brain-stub`, which writes `"stub": true`. No flight code is delivered by these rollouts. |
+| Health numbers in a `rii` rollout on a laptop | A code rollout is first judged by the pre-flight in the twin (the fast simulation). Then every drone reports the numbers of its own sortie from the real `brain`, one process per drone on a kinematic body (no PX4, the battery and wind model is the twin's), at 30 times real time (`"stub": false`). The release carries `brain.toml`, not the binary, so no flight code is delivered by these rollouts. |
 | Rollouts of the real brain | With the simulator only, the optional path (`scripts/fleet-box.sh`, `docs/rii.md`, "On the box"): `rii` rolled releases that carry the real brain binary over three drones in PX4 SITL, with health from the brain's own sortie report (`"stub": false`). A handful of runs, not a test suite. |
 | Compatibility gate | A release that declares what it needs (`[tool.rii.requires]`) is held back from a device that does not satisfy it. Covered by tests with faked device facts; never run on a real Jetson. |
-| Model rollouts | Ship a toml file of the model's measured rates. The canary flies those rates in the twin. The boat detector's network is never rolled out; the environment layer of `demo-three` ships a 3 KB stand-in ONNX with random weights, to test an onnxruntime update. |
+| Model rollouts | Ship a toml file of the model's measured rates. The canary's brain flies those rates over the twin's boats. The boat detector's network is never rolled out; the environment layer of `demo-three` ships a 3 KB stand-in ONNX with random weights, to test an onnxruntime update. |
 | The real brain (`fleet/brain`) | A process per drone and per hub, Zenoh peers, no server. It flew three simulated drones in PX4 SITL for 15 minutes over the Nanaimo world. Started by its own script, not by `rii`. |
 | The boat detector | A real network (1.86 M parameters) trained in the simulator. A live node runs it on a simulated drone's camera. Every frame is synthetic. |
 | The map in mission control | A replay of a twin run by default, labelled as simulated. Live over Zenoh with `--zenoh`. |
@@ -65,7 +65,7 @@ pixi run test            # Rust tests of the whole workspace; a cold run took ab
 pixi run test-payloads   # the health reports of the two perception payloads and the parts of the detector's eval and train scripts that run without torch (Python, a few seconds)
 pixi run start           # EVERYTHING on this machine: 2 hubs, 4 drones, the real brains over Zenoh, and mission control
                          # on http://127.0.0.1:7800 (the map is live); `pixi run start down` stops it all
-pixi run demo-three      # six agents on localhost, seven rollouts, a table of expected against got; measured at about 2 to 3 minutes
+pixi run demo-three      # six agents on localhost, seven rollouts, a table of expected against got; measured at 443 to 504 s (7 to 8 minutes) in three runs on a Mac; the same demo took 128 s with the stand-in brain it used before
 pixi run ui --fresh      # mission control alone on a clean local fleet, with a replay of a twin run
 pixi run demo-three down # or: pixi run ui down  (stops the six agents)
 ```
@@ -101,7 +101,7 @@ machine.
 
 | Layer | What is shipped | How it is applied | Rollback |
 |---|---|---|---|
-| **Model** | A model file with its own history (`payloads/models/*.toml`). The code release does not change. | No pre-flight. The canary flies it in the twin, over boats, in the light the policy names (evening). | The drone swaps back to the previous model. |
+| **Model** | A model file with its own history (`payloads/models/*.toml`). The code release does not change. | No pre-flight. The canary's brain flies it over the twin's boats, in the light the policy names (evening). | The drone swaps back to the previous model. |
 | **Brain code** | A release whose `brain.toml` has `logic = "v1"`, `"v2"` or `"v3"`. | A pre-flight in the twin: a canary layout, and the whole fleet under 8 wind headings. A red seed stops the rollout before any drone is touched. Then waves. | The drone restarts the previous release folder. |
 | **Environment** | A release with a `pixi.lock`. | `pixi install --locked --no-ref-links` into the release's own folder while the old payload keeps running, then a switch. A lock that does not match the manifest is refused. | The previous folder restarts with its saved activation. No pixi call, no network. |
 
@@ -165,7 +165,8 @@ The full list is in [`docs/limits.md`](docs/limits.md). The ones that matter mos
 
 - **All simulated.** No real aircraft, camera or footage. One world, one site, and the detector's test split shares its stretch
   of coast with training.
-- **On a laptop the rollouts judge the twin, not a flight.** Real-brain releases were rolled over three SITL drones a handful of
+- **On a laptop the rollouts judge the twin and a kinematic brain, not a flight.** The pre-flight flies the twin; the drones then fly
+  the real brain on a body that shares the twin's battery and wind model. Real-brain releases were rolled over three SITL drones a handful of
   times. More drones, longer runs, and a person taking over a simulated drone (tested only with a stand-in script that sends
   the same MAVLink messages) are not verified.
 - **No wind in the Gazebo world.** Wind exists only in the twin.

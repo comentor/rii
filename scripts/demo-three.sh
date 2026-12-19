@@ -59,7 +59,7 @@ step "Layer 1: brain code. v3 (ignores the headwind on the way home): must stop 
 rollout "Layer 1 · brain code" "brain-v3 (no wind in the cost of the way home)" RED-PREFLIGHT payloads/brain-v3 --waves 1,3
 status
 
-step "Layer 2: model weights, on the v2 fleet. The good model boat-good in waves 1+3: the canary flies it in the twin over boats in the evening; the brain code does not change"
+step "Layer 2: model weights, on the v2 fleet. The good model boat-good in waves 1+3: the canary's brain flies it over the twin's boats in the evening; the brain code does not change"
 rollout "Layer 2 · model weights" "boat-good (good model)" GREEN payloads/brain-v2 --model payloads/models/boat-good.toml --waves 1,3
 
 step "Layer 2: model weights, on the v2 fleet. boat-evening-blind: the canary counts its false alarms, the model is rolled back, the code stays"

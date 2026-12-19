@@ -173,35 +173,101 @@ list of sectors.
 
 ## Under the rii agent (rollouts)
 
-The binary reads what brain-stub reads: `RII_KIND`, `RII_INDEX`/`RII_NAME`, `RII_WORK`, `RII_ROOT`,
-`RII_RELEASE`, `RII_SITE`, the release's `brain.toml` (`logic`, optional `time_scale`) and the scenario in
-the work dir (wind, gust, light, seed, minutes). It writes the same `health.json` (`rii-proto::Health`, the
-same `HEALTH_NUMBERS`) and the same `docked` file, takes the current model from `RII_ROOT` at every takeoff,
-and stops on SIGTERM. So `payloads/brain-v*/pixi.toml` can switch `entrypoint = ["brain-stub"]` to `["brain"]`.
+The binary reads what the agent gives a payload: `RII_KIND`, `RII_INDEX`/`RII_NAME`, `RII_WORK`, `RII_ROOT`,
+`RII_RELEASE`, `RII_SITE`, the release's `brain.toml` (`logic`, `time_scale`) and the scenario in the work dir (wind,
+gust, light, seed, minutes). It writes `health.json` (`rii-proto::Health`, the same `HEALTH_NUMBERS`, `"stub": false`)
+after every sortie and the `docked` file, takes the current model from `RII_ROOT` at every takeoff, and stops on
+SIGTERM. Two things came from running it there:
 
-**Not switched.** `payloads/brain-v*` still run `brain-stub` (demo-three keeps it). The swap was tried once in a sandbox
-copy of demo-three's brain layers with the real brain (own ports 79xx, own state, own payload copies,
-`time_scale = 50`, 136 s in all), before the rolling window below existed:
+- **`RII_MESH_BASE`** (the same as `--mesh-base`). A brain that the agent starts has no command line, so without this
+  variable each brain listens on a port of its own and flies alone, and nothing says so but the missing peers.
+  `scripts/local-fleet.sh` sets it to the port base plus 60; `story.rs` takes a free base for each world.
+- **`empty_battery_landings`.** The policy requires it (`payloads/fleet-policy.toml`) and the brain did not report it,
+  so the first run of demo-three with the real brain rolled back `brain-v2` and `boat-good` for "no number (required,
+  not reported)". A report now carries 1 if the drone's battery ran out in the air and 0 otherwise
+  (`DroneCore::report`; the test `a_sortie_report_holds_every_number_the_brain_releases_require` in
+  `fleet/brain/tests/twin_match.rs` fails without it and checks every required number).
 
-| Rollout | Wanted | Got |
-|---|---|---|
-| model `boat-good` on v1 | GREEN | **ROLLED-BACK**: d3 (wave 2) `sector_age_p95 = 1870.4`, bound ≤ 1800 |
-| model `boat-evening-blind` on v1 | ROLLED-BACK | ROLLED-BACK (false alarms 4) |
-| `brain-v2` | GREEN | GREEN (landing charge 0.191–0.328, return error −0.020…0.009, conflicts 0, airborne min 2–3) |
-| `brain-v3` | RED-PREFLIGHT | RED-PREFLIGHT (the twin's preflight; no brain involved) |
+**Switched (2026-12).** `payloads/brain-v1`, `-v2` and `-v3` run `entrypoint = ["brain"]` with `time_scale = 30` in
+`brain.toml`; `brain-stub` is deleted. A code rollout is still judged by the pre-flight in the twin first. The release
+carries `brain.toml`, not the binary (the binary lies next to the agent). `scripts/demo-three.sh` and
+`fleet/rii/tests/story.rs` now fly one `brain` per drone, 4 drones, on a kinematic body (no PX4).
 
-What blocked it then: brain-stub reports the twin's 30-minute run, in which no age can exceed 30 minutes, while the real
-brain measured ages over its whole life (from its own belief), so v1 in the preflight weather, which sits right at the
-bound, read 1870.4. The twin itself crossed the bound on longer runs (v1, wind −4,−3, gust 1.5, evening, `boat-good`,
-seeds 1–3: 1733.0, 1485.3, 1484.8 at 30 min; 1938.0 and 2232.7 on seeds 2 and 3 at 90 min; v2 at 90 min stayed at
-1360.7–1502.0).
+### What the seven rollouts of demo-three gave
 
-**That cause is removed.** The brain and the twin now both measure `sector_age_p95` with `Site::worst_sector_p95_age`
-over a rolling window of `HEALTH_WINDOW_S` (patrol-core, 1800 s): a cell not seen within the window counts as exactly
-1800 s old, however long the brain has been up. So the same number means the same thing in a brain and in the twin, and
-it no longer grows with uptime. The other side of it: it cannot exceed 1800 either, so the bound `sector_age_p95 ≤ 1800`
-can no longer fail, on a run of any length (README, "Honest limits"). The table above is the old measurement; it was not
-repeated with the window, and the entrypoint swap has not been redone since.
+Three runs on the Mac (`pixi run demo-three`, 17700 port base, state in `out/`, each started on a stopped fleet), every
+run gave all seven verdicts as wanted, for the stated reasons. "Read" is what the canary (drone 1) reported to the gate; ranges are
+over the three runs. Wall time is from the first line of the rollout to its end, in the order of run 3, 4, 5.
+
+| # | Rollout | Wanted | Got | The gate read | Wall (s) |
+|---|---|---|---|---|---|
+| 1 | `brain-v2` (code) | GREEN | GREEN, 3 of 3 | pre-flight green on all 27 runs; canary after sortie 1: `min_landing_charge` 0.212–0.214, `return_cost_error` −0.0138…−0.0118, `airborne_min` 2, `auction_conflicts` 0, `empty_battery_landings` 0, `sector_age_p95` 907.8–915.7 | 116, 116, 115 |
+| 2 | `brain-v3` (code) | RED-PREFLIGHT | RED-PREFLIGHT, 3 of 3 | the twin's pre-flight: red on 23 of 27 runs, the first on seed 1, steady 5 m/s from the north, drone 4, `return_cost_error` 0.0751 (bound ≤ 0.025); no brain is flown | 1, 1, 1 |
+| 3 | `boat-good` (model) | GREEN | GREEN, 3 of 3 | canary after sortie 4: `false_alarms` 0 (≤ 2), `min_landing_charge` 0.208–0.216, `model_latency_ms` 0.001, `sector_age_p95` 1636.4–1688.5 | 87, 84, 87 |
+| 4 | `boat-evening-blind` (model) | ROLLED-BACK | ROLLED-BACK, 3 of 3 | canary red on `false_alarms` = 24, 23, 22 (≤ 2), then back on the previous model | 69, 72, 72 |
+| 5 | `perception-ort131` | GREEN | GREEN, 3 of 3 | `golden_match` 1, `model_latency_ms` 0.0043–0.0118 | 188, 130, 130 |
+| 6 | `perception-ort132` | GREEN | GREEN, 3 of 3 | `golden_match` 1, `model_latency_ms` 0.0051–0.0268 | 30, 27, 25 |
+| 7 | `perception-ort120` | ROLLED-BACK | ROLLED-BACK, 3 of 3 | "the new payload is not running (exit status: 1)", back on the previous release | 10, 8, 8 |
+
+The whole demo took 504, 443 and 444 s (with the stand-in `brain-stub`, the same demo took 128 s at the commit before the switch).
+The records are in `out/run3` to `out/run5` on the machine that ran them; nothing of them is in the repository.
+
+What the real brain changes in the numbers, not in the verdicts:
+
+- `boat-evening-blind` raised 22 to 24 false alarms per sortie here (28 and 31 in the two runs of `story.rs`); the stand-in's number
+  was 13.3, from the twin. All of them are far over the bound of 2; only the reason, the name `false_alarms`, is asserted.
+- The canary's `sector_age_p95` of `boat-good` is 1636–1689, near the ceiling of 1800 that the rolling window sets. `brain-v2`
+  reads about 910 after one sortie. The bound `sector_age_p95 ≤ 1800` cannot fail (`payloads/fleet-policy.toml`, "HONEST NOTE").
+- A sortie that ends within 600 sim s of the process start reports no `sector_age_p95`. Over runs 2 to 5 that happened once per run: drone 4's first sortie under
+  the release the demo starts on (landing charge 0.491), before any rollout. No report that a gate judged lacked it. Because the policy requires the
+  number, such a report would be red; see `docs/limits.md`.
+
+### Timeouts, measured
+
+A rollout waits for each drone for `sortie-timeout-seconds`, and a drone that is not seen docked for `dock-timeout-seconds` is
+deferred, not failed (`fleet/rii/src/lib.rs`, `wait_reached`). Both were 60 s and 30 s for the stand-in. The values in
+the six releases that fly under the agent in demo-three are now 150 s and 90 s, set from these measurements (time scale 30; the wave times are from runs 2 to 5, the sortie spacing from runs 3 to 5):
+
+- A sortie, from one report of a drone to the next, took 26.7 to 31.3 s of wall time (mean about 30 s; 930 sim s at x30 would be 31 s).
+- A drone that has to land before it can switch was seen docked 13 to 27 s after the desired state was written.
+- A brain release then needs a new process and one full sortie of it before the first report. The canary wave took 57.0 to 60.8 s,
+  the second wave (drones 2 to 4, together) 53.2 to 54.0 s. A model rollout took 36.4 to 39.7 s and 45.2 to 50.5 s.
+- The first perception release replaces the brain, so the drone lands first: its canary took 32.3 to 61.2 s and its second wave (one
+  device at a time) 95 to 126.5 s. The next one replaces a payload that does not fly: 5.1 to 6.1 s and 20 to 24 s.
+- The longest wait for one first report was 61.2 s (ort131, run 3). 150 s is about 2.5 times that; 90 s for the dock is three sorties.
+
+With the stand-in's 60 s the story test failed in its first run: the canary of ort131 "did not converge on generation 6
+within 60 s". The timeouts are the only thing tuned; no bound in `fleet-policy.toml` and no expectation was moved.
+
+### What the first runs showed
+
+- Run 1 of demo-three (before `empty_battery_landings` was reported): 5 of 7. `brain-v2` and `boat-good` rolled back for the missing number
+  (a right verdict class, a wrong reason, and the reason was a bug of the brain, not of the demo). `boat-evening-blind` was rolled back for
+  `false_alarms` and, wrongly, for the missing number too. Fixed as above; run 2 (timeouts 240 s) gave 7 of 7.
+- `story.rs` first run: 3 passed, 1 failed (ort131, timeout above), 654 s. After the timeouts moved: 4 passed, 538.6 s. The test
+  `dropping_the_agents_stops_the_brains_they_started` checks that stopping the agents also stops the brains they started (the agents are
+  stopped with SIGTERM first, SIGKILL only after 30 s); before and after both runs the machine had the same 6 brains and 6 agents (the other user's).
+- `scripts/demo-local.sh` (not part of demo-three, same payloads): 5 of 5 verdicts as wanted, 452 s, one run. In its step 5 the
+  pre-flight is off and v3 must be caught by the canary; it was not: drone 1 was green (`min_landing_charge` 0.225, `return_cost_error` −0.0255),
+  and so were drones 2 and 3; drone 4 in the second wave went red (0.145, 0.0549) and the rollout was rolled back from there. This agrees
+  with `docs/rii.md`: in the twin the canary layout catches v3 on 9 of 20 seeds. It is why the pre-flight also flies the whole fleet.
+
+### The window
+
+An earlier try in a sandbox copy of demo-three, before the rolling window below existed (time scale 50, 136 s), rolled back `boat-good` on v1 with
+`sector_age_p95` 1870.4 (bound ≤ 1800): the real brain measured ages over its whole life, while the stand-in reported the twin's 30-minute run in which
+no age can exceed 30 minutes. The twin itself crossed the bound on longer runs (v1, wind −4,−3, gust 1.5, evening, `boat-good`, seeds 1–3: 1733.0, 1485.3,
+1484.8 at 30 min; 1938.0 and 2232.7 on seeds 2 and 3 at 90 min; v2 at 90 min stayed at 1360.7–1502.0).
+That cause is removed: the brain and the twin measure `sector_age_p95` with `Site::worst_sector_p95_age` over a rolling window of
+`HEALTH_WINDOW_S` (patrol-core, 1800 s): a cell not seen within the window counts as exactly 1800 s old, however long the brain has been up. So the same
+number means the same thing in a brain and in the twin and does not grow with uptime. The other side of it: it cannot exceed 1800 either, so the bound can no
+longer fail, on a run of any length (README, "Honest limits").
+
+### Not run
+
+Time scales other than 30 under the agent; more than three demo-three runs; a machine other than the Mac that ran them; the mission-control page
+(`pixi run ui`, local profile), which now also flies the real brain through `scripts/local-fleet.sh`; any run with a hub brain (demo-three
+starts none, so the drones charge on their own timer); PX4 under the agent on this branch.
 
 ## Matching the twin
 
@@ -415,7 +481,7 @@ change. An alarm makes the drone circle over it for 60 s while it is on duty, as
 - Wind is not measured on the px4 body (patrol-core gets the scenario's mean wind).
 - A PX4 failsafe that leaves OFFBOARD (offboard loss, low battery RTL) looks like a person taking over (the
   note says `PX4 failsafe` when the heartbeat is CRITICAL); the brain then waits for a hand-back (Hold in the air, or disarmed on the ground).
-- demo-three keeps brain-stub (see «Under the rii agent»).
+- Under the rii agent the brains of one machine meet only through `RII_MESH_BASE`, and the first report of a new brain release comes after one full sortie of it (about 30 s at x30): see «Under the rii agent» and `docs/limits.md`.
 - At high `--time-scale` the 5 s liveness window is little wall time (100 ms at x50); a loaded machine can
   drop a live peer. x30 is tested; x50 ran in the sandbox.
 - No hub process runs in demo-three; the drones then charge on their own timer.
