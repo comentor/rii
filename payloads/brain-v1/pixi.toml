@@ -1,5 +1,5 @@
 # Brain release v1 — the lawnmower: every drone sweeps its own sector in stripes.
-# No pixi.lock here on purpose: the payload is one binary (brain-stub) that the agent already has,
+# No pixi.lock here on purpose: the payload is one binary (brain) that the agent already has,
 # so the agent skips the environment step and says so.
 [workspace]
 name = "patrol-brain"
@@ -9,11 +9,13 @@ platforms = ["osx-arm64", "linux-64", "linux-aarch64"]
 # The release manifest: what the device runs, and how the operator rolls it out.
 # What counts as healthy and the pre-flight weather are the same for every project: ../fleet-policy.toml.
 [tool.rii]
-entrypoint = ["brain-stub"]
+entrypoint = ["brain"]
 stop-timeout-seconds = 5
 waves = [1, 3]
-sortie-timeout-seconds = 60
-dock-timeout-seconds = 30
+# Timeouts from what demo-three measured at time_scale 30 (docs/brain.md, "Under the rii agent"): a sortie is about 31 s of wall time,
+# a drone that is in the air lands within one sortie, and a wave took at most 61 s from the desired state to the first report.
+sortie-timeout-seconds = 150
+dock-timeout-seconds = 90
 policy = "../fleet-policy.toml"
 # A report that lacks one of these is red, not skipped (a crashed twin run reports none).
 require = ["min_landing_charge", "return_cost_error", "sector_age_p95", "airborne_min", "auction_conflicts", "empty_battery_landings"]

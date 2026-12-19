@@ -3,6 +3,10 @@
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 
 PB="${RII_PORT_BASE:-7700}"
+# The brains the agents run (payloads/brain-v*) find each other as Zenoh peers on localhost: hubs at base+1, base+2, drones at
+# base+11 .. base+14 (the brain's --mesh-base). Every agent passes it on to its payload. 60 above the agents' own ports, so it meets neither
+# them nor the swarm of `pixi run swarm-local` (base +40).
+export RII_MESH_BASE="${RII_MESH_BASE:-$((PB + 60))}"
 
 # The registry of this fleet on the chosen ports (the repo's fleet.toml is the one for base 7700).
 write_fleet() {

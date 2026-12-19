@@ -1,4 +1,4 @@
-# What brain-stub flies in the twin for this release.
+# What the brain flies for this release (read by `brain`, fleet/brain: docs/brain.md, "Under the rii agent").
 logic = "v1"
-sortie_seconds = 2.0
-charge_seconds = 2.0
+# Sim seconds per wall second; 30 is the scale the brain's swarm test flies.
+time_scale = 30

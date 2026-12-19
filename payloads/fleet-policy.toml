@@ -8,7 +8,7 @@
 # One number of the health report -> the bound it must hold. A number the payload does not report
 # is shown as "skipped", never as green (a brain reports no golden_match, perception no landings).
 [health]
-# ── the brain (numbers from the twin, through brain-stub) ──
+# ── the brain (the real `brain` reports them from its own sortie; the pre-flight of a code rollout takes them from the twin) ──
 min_landing_charge = { min = 0.18 }   # the brain's reserve is 0.20; two points of tolerance
 airborne_min = { min = 1 }            # the bay is never left without a drone in the air
 auction_conflicts = { max = 0 }       # seconds when two drones owned one sector
