@@ -187,10 +187,12 @@ const MODEL_PACKAGE_SHARE: &str = "share/boat-detector";
 
 const BASE_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 /// The longest grace between SIGTERM and SIGKILL, whatever the manifest says. A stop runs under the agent's lock,
-/// so a payload that ignores SIGTERM with a huge timeout would freeze the device (an absurd one does not even fit
-/// the clock). Documented in docs/interfaces.md.
+/// so a payload that ignores SIGTERM with a huge timeout would keep every other change (install, stop, rollback)
+/// waiting (an absurd one does not even fit the clock). Reading the state does not wait: see [`App::view`].
+/// Documented in docs/interfaces.md.
 const MAX_STOP_TIMEOUT: u64 = 60;
 
+#[derive(Clone)]
 struct Running {
     pid: i32,
     stop_timeout: u64,
@@ -206,6 +208,9 @@ struct Starts {
     last_exit: Option<String>,
 }
 
+/// What the agent knows of its payload. Changed only under the lock of `App::inner`, and every change is
+/// followed by [`App::publish`], so that readers find the same facts in `App::view` without waiting.
+#[derive(Clone, Default)]
 struct Inner {
     running: Option<Running>,
     /// A payload is supposed to be running: set when a start is attempted, cleared by a deliberate
@@ -220,6 +225,11 @@ struct App {
     cfg: Arc<AgentCfg>,
     started: Instant,
     inner: Arc<Mutex<Inner>>,
+    /// A copy of `inner` for readers (`GET /state`, `GET /system`): a stop or a start holds `inner` for as long
+    /// as the payload needs to leave or to come up (up to a minute), and a question about the state must not
+    /// wait that long. Written by [`App::publish`] after each change made under `inner`; read for a moment,
+    /// never held across an await.
+    view: Arc<std::sync::Mutex<Inner>>,
     /// One environment install at a time; held apart from `inner`, so the state answers meanwhile.
     prep: Arc<Mutex<()>>,
     log: broadcast::Sender<String>,
@@ -560,9 +570,17 @@ impl App {
         let _ = ev.1.send(json);
     }
 
+    /// The state as the last change left it. Does not take the lock of `inner`: a stop or a start in
+    /// progress does not hold it up (the payload that is being stopped shows as running until it has gone).
     async fn state(&self) -> DeviceState {
-        let inner = self.inner.lock().await;
-        self.state_with(&inner)
+        let seen = self.view.lock().unwrap().clone();
+        self.state_with(&seen)
+    }
+
+    /// Makes what `inner` holds visible to the readers of [`App::view`]. Called by whoever changed `inner`,
+    /// while still holding it.
+    fn publish(&self, inner: &Inner) {
+        *self.view.lock().unwrap() = inner.clone();
     }
 
     /// The state, read while the caller holds `inner`, so that a check made right before a switch
@@ -829,10 +847,12 @@ impl App {
     /// SIGTERM to the payload's process group, SIGKILL after its stop timeout.
     async fn stop(&self, inner: &mut Inner) {
         inner.want_running = false;
-        let Some(r) = inner.running.take() else { return };
-        if r.done.load(Ordering::SeqCst) {
+        let Some(r) = inner.running.take().filter(|r| !r.done.load(Ordering::SeqCst)) else {
+            self.publish(inner);
             return;
-        }
+        };
+        // Until it has gone, the payload is still there for anyone who asks.
+        self.publish(&Inner { running: Some(r.clone()), ..inner.clone() });
         self.say(format!("[agent] stopping the payload (SIGTERM, {} s to finish)", r.stop_timeout)).await;
         signal_group(r.pid, libc::SIGTERM);
         let until = Instant::now() + Duration::from_secs(r.stop_timeout);
@@ -845,6 +865,7 @@ impl App {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         let _ = std::fs::remove_file(self.work().join("docked"));
+        self.publish(inner);
     }
 
     /// A payload left behind by an earlier agent (it was killed, or crashed) must not run beside a
@@ -887,6 +908,7 @@ impl App {
             anyhow::bail!("a payload is already running (pid {}); it must be stopped before release {id} is started", r.pid);
         }
         inner.want_running = true;
+        self.publish(inner);
         let dir = self.cfg.root.join("releases").join(id);
         let m = read_manifest(&dir)?;
         self.reap_orphan().await;
@@ -925,6 +947,7 @@ impl App {
         }
         inner.env_note = Some(env.note.clone());
         inner.env_prefix = env.prefix.clone();
+        self.publish(inner);
         let model = self.history("model-history.json")?.last().cloned().unwrap_or_default();
         cmd.args(&argv[1..])
             .current_dir(&dir)
@@ -986,6 +1009,7 @@ impl App {
         });
         self.starts.lock().unwrap().count += 1;
         inner.running = Some(Running { pid, stop_timeout, done, command: argv, started_at: now() });
+        self.publish(inner);
         Ok(())
     }
 
@@ -1539,7 +1563,8 @@ struct SystemQ {
 /// The slow facts are cached (system.rs); the rest is read now, off the async threads.
 async fn get_system(State(app): State<App>, Query(q): Query<SystemQ>) -> Result<Json<rii_proto::system::SystemReport>, Fail> {
     let inputs = {
-        let inner = app.inner.lock().await;
+        // The copy, not the lock: a stop in progress must not hold up the report.
+        let inner = app.view.lock().unwrap().clone();
         let run = inner.running.as_ref();
         let (starts, last_exit) = {
             let s = app.starts.lock().unwrap();
@@ -1624,7 +1649,8 @@ fn build(cfg: AgentCfg) -> std::io::Result<(Router, App)> {
     let app = App {
         cfg: Arc::new(cfg),
         started: Instant::now(),
-        inner: Arc::new(Mutex::new(Inner { running: None, want_running: false, env_note: None, env_prefix: None })),
+        inner: Arc::new(Mutex::new(Inner::default())),
+        view: Arc::new(std::sync::Mutex::new(Inner::default())),
         prep: Arc::new(Mutex::new(())),
         log: broadcast::channel(1024).0,
         log_lock: Arc::new(Mutex::new(())),
@@ -1665,7 +1691,11 @@ fn build(cfg: AgentCfg) -> std::io::Result<(Router, App)> {
                 a.reap_orphan().await;
                 return;
             };
-            a.inner.lock().await.want_running = true;
+            {
+                let mut inner = a.inner.lock().await;
+                inner.want_running = true;
+                a.publish(&inner);
+            }
             let r = match a.env_for_restart(&id).await {
                 Ok(env) => a.restart_if_still_current(&id, &env).await,
                 Err(e) => Err(e),
@@ -2092,6 +2122,46 @@ esac
         let mut inner = app.inner.lock().await;
         app.stop(&mut inner).await;
         drop(inner);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A stop holds the lock of `inner` for as long as the payload needs to leave (its grace is up to 60 s).
+    /// A question about the state, and the system report, must not wait for it.
+    #[tokio::test]
+    async fn the_state_and_the_system_report_are_answered_while_a_payload_is_being_stopped() {
+        let (d, app) = test_app("stopview", Kind::Drone, vec![]);
+        let p = d.join("proj-stubborn");
+        std::fs::create_dir_all(&p).unwrap();
+        // A payload that ignores SIGTERM: only SIGKILL after the grace ends it.
+        std::fs::write(p.join("pixi.toml"), "[tool.rii]\nentrypoint = [\"sh\", \"-c\", \"trap '' TERM; while true; do sleep 1; done\"]\nstop-timeout-seconds = 3\n").unwrap();
+        let (bytes, id) = rii_proto::pack(&p).unwrap();
+        let _ = install_release(&app, &bytes, id, true, false).await.map_err(|e| e.1).unwrap();
+        assert!(app.state().await.running);
+
+        let stopper = tokio::spawn({
+            let app = app.clone();
+            async move {
+                let mut inner = app.inner.lock().await;
+                app.stop(&mut inner).await;
+            }
+        });
+        // Let the stop take the lock and send SIGTERM; the payload ignores it for the next 3 s.
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(!stopper.is_finished(), "the stop is still waiting for the payload");
+        let began = Instant::now();
+        let st = tokio::time::timeout(Duration::from_secs(1), app.state()).await.expect("GET /state waited for the stop to end");
+        assert!(st.running, "the payload that has not left yet is still shown as running");
+        let report = tokio::time::timeout(Duration::from_secs(1), get_system(State(app.clone()), Query(SystemQ { packages: Some(false) })))
+            .await
+            .expect("GET /system waited for the stop to end")
+            .map_err(|e| e.1)
+            .unwrap();
+        assert!(report.0.process.running, "and so does the system report");
+        assert!(began.elapsed() < Duration::from_secs(2), "both answered in {:?}", began.elapsed());
+
+        stopper.await.unwrap();
+        let st = app.state().await;
+        assert!(!st.running && st.docked, "once the payload is gone the state says so: {st:?}");
         let _ = std::fs::remove_dir_all(&d);
     }
 
