@@ -102,7 +102,10 @@ history; today it is a boat-detector parameter file (`payloads/models/boat-good.
 (`--model boat-detector-model-2.0.0-<build>.conda`, built by `scripts/model-delivery.sh`, `docs/detector.md`, "Delivering a
 model"). The hubs relay a package like any model file. A drone installs it with pixi into `models/<id>.env/` (a project
 whose one dependency is the package as a `url`, so no channel is needed and pixi checks the sha256), reads the package's
-`model.toml` and refuses the model unless the ONNX file's SHA-256 is the one that `model.toml` names. Only then does the model
+`model.toml` and refuses the model unless the ONNX file's SHA-256 is the one that `model.toml` names. The two files
+are read only when their real path, after every link on the way, lies inside the package's environment (a package that
+carries a link to another file of the device is refused, `422`), and the ONNX name in `model.toml` must be a plain file
+name (no `/`, no `..`). Only then does the model
 enter the history; `models/<id>.d/` holds the two files, and the payload gets the folder as `RII_MODEL_DIR`. While pixi runs
 the report says `installing`, as for a code release, and the time is not counted against the sortie timeout. A package that is
 refused (wrong name, hash that differs, pixi failure) leaves nothing on the device and the rollout stops at that drone.
@@ -163,7 +166,10 @@ is not green.
 
 What the agent does when a release has a `pixi.lock` (`fleet/rii-agent/src/lib.rs`, `prepare`):
 
-1. It unpacks the release into **its own version folder** `releases/<id>/`.
+1. It unpacks the release into **its own version folder** `releases/<id>/`. Each entry of the archive is looked at
+   before it is written: a name with `..` or an absolute path, a link (symbolic or hard) and anything that is not a
+   regular file or a folder make the whole archive refused (`400`), and no part of it stays on the disk. `rii`
+   itself packs regular files only, so a release it made is never refused for this.
 2. **While the old load is still running**, it installs the environment into that same folder:
    `pixi install --locked --no-ref-links --manifest-path releases/<id>/pixi.toml [-e <environment>]`.
    `--locked`: the lock must match the manifest exactly, nothing is resolved on the device; if it does not
