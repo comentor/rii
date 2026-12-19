@@ -109,8 +109,11 @@ machine.
  operator                          hubs (2)                            drones (4)
  rii CLI --- Desired records ---> hub-beach, hub-hill <--- ask, home hub first --- d1 .. d4
          <--- Reports ----------   desired/<device>.json                         fetch, install, switch,
-         (never connects to a drone)   reports/<device>.json                      fly a sortie, judge, report
+         (pull: no link to a drone)    reports/<device>.json                      fly a sortie, judge, report
 ```
+
+The picture and the steps below are the pull rollout, the default: the CLI talks to the hubs only and never connects to a drone.
+With `--direct` (a fleet without hubs) it does connect to each drone and sends the release itself.
 
 1. The CLI runs the pre-flight (code only) and uploads the release once to each hub.
 2. It writes a `Desired` record (generation, release, model, rollout, wave, and the health gate) for the canary, the first drone.
