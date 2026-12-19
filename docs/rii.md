@@ -318,7 +318,23 @@ broken · self-rollback`), the reason, its latest health and where it fetched fr
 the JSON text, so every hub and drone picks the same winner. The CLI writes to every hub it can reach,
 with generation = 1 + the highest it reads from any hub **or the drone itself reports** (`seen_generation`; a drone ignores a generation that is not above what it handled, so a hub that was replaced and forgot its records must not hand out a number the drone has already passed). A drone reads **all** hubs (home first), takes
 the newest record and PUTs it back to any hub that answered with an older one or none. So a hub that
-missed a write catches up the next time any drone asks. Hubs do not talk to each other. Known gap: the
+missed a write catches up the next time any drone asks. Hubs do not talk to each other.
+
+**A write that stops halfway.** The hubs are written one after another. A hub that cannot be reached is no
+error: the record says `NOT written to` it, and read repair catches it up. But when the first hub has
+taken the record and a later one then answers with the record changed (an older build), holds a newer record
+(a second writer), or does not answer in time, the CLI stops at that error with the hubs holding different
+records (`MayBeWritten`, which names the hubs that may hold the one just written; a hub that did not answer
+in time counts, since it may have stored the record and lost the answer, while one that refused the
+connection does not). A drone that reads the hub that took it acts on it, whatever the error says; a drone that
+can reach only the other hub stays on the older record until read repair or the next write carries the
+winner across. The rollout does not leave the drone to that: it counts it as touched (step
+`release.desired_partial`), and the rollback writes the previous state as a higher generation to every hub
+that answers, so the verdict is `rolled-back`, or `failed` with the drone named when the way back could not be
+confirmed either (`fleet/rii/tests/hubs.rs`: `a_write_that_fails_after_the_first_hub_took_the_record_rolls_the_drone_back`,
+`a_hub_that_does_not_answer_in_time_may_hold_the_record_and_one_that_refuses_does_not`).
+
+Known gap: the
 generation is read from the reachable hubs only; if the CLI could see only a hub that is stale and later
 another hub with a newer generation reappears, the two writers can tie on generation, and `set_at`
 decides (this assumes clocks that are roughly right).

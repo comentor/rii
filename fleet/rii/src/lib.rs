@@ -27,6 +27,39 @@ struct FleetFile {
     device: Vec<Device>,
 }
 
+/// The error of a write of a desired record that came AFTER a hub may have kept it: a hub took the record and a later one
+/// refused or answered with something else, or a hub did not answer in time. The record is then live for every drone that reads
+/// one of `hubs`, so a caller that watches drones counts the device as touched and puts it back. The message is the same
+/// sentence the error would be without this wrapper, followed by the hubs.
+#[derive(Debug)]
+pub struct MayBeWritten {
+    /// The hubs that took the record, or may have.
+    pub hubs: Vec<String>,
+    message: String,
+}
+
+impl std::fmt::Display for MayBeWritten {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} (the record may be on: {})", self.message, self.hubs.join(", "))
+    }
+}
+
+impl std::error::Error for MayBeWritten {}
+
+/// `MayBeWritten` when some hub may hold the record, else a plain error with the message.
+fn maybe_written(hubs: Vec<String>, message: String) -> anyhow::Error {
+    if hubs.is_empty() {
+        anyhow!(message)
+    } else {
+        anyhow::Error::new(MayBeWritten { hubs, message })
+    }
+}
+
+/// The hubs that took the record, or may have: the ones that said yes, the ones that did not answer in time, and `also`.
+fn may_hold(taken: &[String], unsure: &[String], also: Option<&str>) -> Vec<String> {
+    taken.iter().chain(unsure).cloned().chain(also.map(String::from)).collect()
+}
+
 /// The devices of a registry as the CLI uses them: a trailing `/` of an address is dropped (it would make
 /// every call go to `//state`, which is a 404), and a name that two devices share is refused (the second
 /// would silently take the first one's desired state and reports).
@@ -221,6 +254,12 @@ impl Fleet {
     /// generation that is not above what it handled). Fails when no hub took it, or when a hub holds a
     /// newer record than the one just written (somebody else is writing: two rollouts at once). The
     /// second value: hubs that did not take it.
+    ///
+    /// The hubs are written one after another, so an error that comes after the first one took the record
+    /// leaves the hubs with different records: the drones that read the hub that took it act on it, whatever
+    /// the error says (the others read the older record, until read repair carries the winner across). Such
+    /// an error is a [`MayBeWritten`], and a caller that watches drones must count the device as touched. A hub that did not answer in
+    /// time is counted among those that may hold the record: it may have stored it and lost the answer.
     pub async fn write_desired(&self, mut d: Desired) -> Result<(Desired, Vec<String>)> {
         let (cur, _) = self.desired_of(&d.device).await;
         // A record of a later protocol is not written over by a CLI that cannot read it.
@@ -232,38 +271,61 @@ impl Fleet {
         d.set_at = now();
         d.proto = rii_proto::RECORD_PROTO;
         let mut failed = Vec::new();
-        let mut taken = 0;
+        let mut taken: Vec<String> = Vec::new();
+        // Hubs that did not answer in time: they may have stored the record and lost the answer.
+        let mut unsure: Vec<String> = Vec::new();
         for hub in self.hubs() {
             let r = self.http.put(format!("{}/desired/{}", hub.url, d.device)).bearer_auth(&self.token).json(&d).timeout(Duration::from_secs(5)).send().await;
             match r {
                 Ok(r) if r.status().is_success() => {
-                    let won: Desired = r.json().await?;
+                    let won: Desired = match r.json().await {
+                        Ok(w) => w,
+                        // The hub said yes, and what it said cannot be read: it has the record.
+                        Err(e) => return Err(maybe_written(may_hold(&taken, &unsure, Some(&hub.name)), format!("{}: hub {} answered, but not with a desired record ({})", d.device, hub.name, e.without_url()))),
+                    };
                     if won != d {
                         // The same record, in another shape: not a second writer. A hub (or a drone that carried the record
                         // by read repair) of an older build read it into the fields it knows and stored those.
                         if let Some(fields) = d.came_back_changed(&won) {
-                            bail!(
-                                "{}: hub {} answered with the record just written (generation {}) changed in {}: that hub, or a drone that carried the record between hubs, is older than this rii and does not know those fields. Upgrade the hubs first, then the drones",
-                                d.device,
-                                hub.name,
-                                d.generation,
-                                fields.join(", ")
-                            );
+                            return Err(maybe_written(
+                                may_hold(&taken, &unsure, Some(&hub.name)),
+                                format!(
+                                    "{}: hub {} answered with the record just written (generation {}) changed in {}: that hub, or a drone that carried the record between hubs, is older than this rii and does not know those fields. Upgrade the hubs first, then the drones",
+                                    d.device,
+                                    hub.name,
+                                    d.generation,
+                                    fields.join(", ")
+                                ),
+                            ));
                         }
-                        bail!("{}: hub {} holds a newer desired state (generation {}) than the one just written ({}): another rollout is writing to this fleet", d.device, hub.name, won.generation, d.generation);
+                        // That hub kept the newer record, not ours; the hubs before it may hold ours.
+                        return Err(maybe_written(
+                            may_hold(&taken, &unsure, None),
+                            format!("{}: hub {} holds a newer desired state (generation {}) than the one just written ({}): another rollout is writing to this fleet", d.device, hub.name, won.generation, d.generation),
+                        ));
                     }
-                    taken += 1;
+                    taken.push(hub.name.clone());
                 }
                 Ok(r) => {
                     let status = r.status();
                     let said = r.text().await.unwrap_or_default();
                     failed.push(if said.trim().is_empty() { format!("{}: {status}", hub.name) } else { format!("{}: {status} — {}", hub.name, said.trim()) });
                 }
-                Err(e) => failed.push(format!("{}: not reachable ({})", hub.name, e.without_url())),
+                Err(e) => {
+                    // A refused connection reached nobody; anything else (a timeout, a cut answer) may have reached the hub.
+                    if !e.is_connect() {
+                        unsure.push(hub.name.clone());
+                    }
+                    failed.push(format!("{}: not reachable ({})", hub.name, e.without_url()));
+                }
             }
         }
-        if taken == 0 {
-            bail!("{}: no hub took the desired state ({}); nothing was changed", d.device, failed.join("; "));
+        if taken.is_empty() {
+            let said = format!("{}: no hub took the desired state ({})", d.device, failed.join("; "));
+            if unsure.is_empty() {
+                bail!("{said}; nothing was changed");
+            }
+            return Err(maybe_written(unsure.clone(), format!("{said}; nothing is known to have been changed, but a hub that did not answer in time may still have stored it")));
         }
         Ok((d, failed))
     }
@@ -834,51 +896,6 @@ pub fn plan_waves(asked: Option<&[usize]>, manifest: Option<&[usize]>, drones: u
 }
 
 pub async fn rollout(fleet: &Fleet, opts: &RolloutOpts) -> Result<Record> {
-    let mut cfg = read_project(&opts.payload)?;
-    let drones = fleet.drones();
-    if drones.is_empty() {
-        bail!("the fleet has no drones");
-    }
-    let is_model = opts.model.is_some();
-    // A model is judged on what it does to the detector. The project's `require` lists what a code rollout must
-    // report, and a code rollout flies no detector, so it does not name false_alarms: for a model rollout the number
-    // is required too wherever the project bounds it. A canary that says nothing about false alarms is not green.
-    if is_model && cfg.health.contains_key("false_alarms") && !cfg.require.iter().any(|n| n == "false_alarms") {
-        cfg.require.push("false_alarms".into());
-    }
-    let (bytes, id, model_name) = match &opts.model {
-        Some(path) => {
-            let b = std::fs::read(path).with_context(|| format!("cannot read the model {}", path.display()))?;
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).ok_or_else(|| anyhow!("the model path has no file name"))?;
-            let id = format!("{}-{name}", hash_id(&b));
-            (b, id, name)
-        }
-        None => {
-            let (b, id) = pack(&opts.payload)?;
-            (b, id, String::new())
-        }
-    };
-    let waves = plan_waves(opts.waves.as_deref(), cfg.waves.as_deref(), drones.len())?;
-    run.rec.artifact = id.clone();
-    run.rec.waves = waves.clone();
-    run.rec.sortie_timeout_seconds = cfg.sortie_timeout_seconds;
-    run.rec.install_timeout_seconds = cfg.install_timeout_seconds;
-    run.rec.dock_timeout_seconds = cfg.dock_timeout_seconds;
-    // What the release needs of a device (code only: a model does not change the environment). A
-    // project that cannot be read for it is an error before anything happens.
-    run.requires = if is_model { None } else { Some(rii_proto::facts::requirements(&opts.payload, &cfg.requires.clone().unwrap_or_default(), cfg.environment.as_deref())?) }.filter(|(r, _)| !r.is_empty());
-    run.step("", "rollout.start", format!("rollout {n}: {} {id}, waves {waves:?}", if is_model { "model" } else { "code" }));
-
-    let pf = cfg.preflight.clone().unwrap_or_default();
-    let mut scenario = Scenario {
-        wind: opts.wind.or(pf.wind).unwrap_or([0.0, 0.0]),
-        gust: opts.gust.or(pf.gust).unwrap_or(0.0),
-        seed: 1,
-        minutes: pf.minutes.unwrap_or(30.0),
-        peers: String::new(),
-        // Only a model rollout flies boats. A code rollout keeps the world of its pre-flight (no
-        // boats), so the canary judges the code alone: one thing changes per rollout.
-        light: if is_model { opts.light.clone().or(pf.light).unwrap_or_else(|| "day".into()) } else { String::new() },
     // The number comes first: from here on the rollout leaves a record whichever way it ends. An error before the
     // first wave (a project that cannot be read, a fleet with no drones, a wave plan that is refused) is written into
     // the record as `failed`, with its reason, and is still returned as the error it is. Only a rollouts folder that
@@ -928,6 +945,51 @@ pub async fn rollout(fleet: &Fleet, opts: &RolloutOpts) -> Result<Record> {
 async fn rollout_run(run: &mut Run<'_>, opts: &RolloutOpts) -> Result<()> {
     let fleet = run.fleet;
     let n = run.rec.n;
+    let mut cfg = read_project(&opts.payload)?;
+    let drones = fleet.drones();
+    if drones.is_empty() {
+        bail!("the fleet has no drones");
+    }
+    let is_model = opts.model.is_some();
+    // A model is judged on what it does to the detector. The project's `require` lists what a code rollout must
+    // report, and a code rollout flies no detector, so it does not name false_alarms: for a model rollout the number
+    // is required too wherever the project bounds it. A canary that says nothing about false alarms is not green.
+    if is_model && cfg.health.contains_key("false_alarms") && !cfg.require.iter().any(|n| n == "false_alarms") {
+        cfg.require.push("false_alarms".into());
+    }
+    let (bytes, id, model_name) = match &opts.model {
+        Some(path) => {
+            let b = std::fs::read(path).with_context(|| format!("cannot read the model {}", path.display()))?;
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).ok_or_else(|| anyhow!("the model path has no file name"))?;
+            let id = format!("{}-{name}", hash_id(&b));
+            (b, id, name)
+        }
+        None => {
+            let (b, id) = pack(&opts.payload)?;
+            (b, id, String::new())
+        }
+    };
+    let waves = plan_waves(opts.waves.as_deref(), cfg.waves.as_deref(), drones.len())?;
+    run.rec.artifact = id.clone();
+    run.rec.waves = waves.clone();
+    run.rec.sortie_timeout_seconds = cfg.sortie_timeout_seconds;
+    run.rec.install_timeout_seconds = cfg.install_timeout_seconds;
+    run.rec.dock_timeout_seconds = cfg.dock_timeout_seconds;
+    // What the release needs of a device (code only: a model does not change the environment). A
+    // project that cannot be read for it is an error before anything happens.
+    run.requires = if is_model { None } else { Some(rii_proto::facts::requirements(&opts.payload, &cfg.requires.clone().unwrap_or_default(), cfg.environment.as_deref())?) }.filter(|(r, _)| !r.is_empty());
+    run.step("", "rollout.start", format!("rollout {n}: {} {id}, waves {waves:?}", if is_model { "model" } else { "code" }));
+
+    let pf = cfg.preflight.clone().unwrap_or_default();
+    let mut scenario = Scenario {
+        wind: opts.wind.or(pf.wind).unwrap_or([0.0, 0.0]),
+        gust: opts.gust.or(pf.gust).unwrap_or(0.0),
+        seed: 1,
+        minutes: pf.minutes.unwrap_or(30.0),
+        peers: String::new(),
+        // Only a model rollout flies boats. A code rollout keeps the world of its pre-flight (no
+        // boats), so the canary judges the code alone: one thing changes per rollout.
+        light: if is_model { opts.light.clone().or(pf.light).unwrap_or_else(|| "day".into()) } else { String::new() },
     };
 
     if is_model {
@@ -1378,8 +1440,19 @@ async fn waves_pull<'a>(run: &mut Run<'_>, all_drones: &[&'a Device], cfg: &rii_
             let (rel0, mod0) = before[&d.name].clone();
             // The stub needs to know what its peers fly (the baseline, while it is the canary) and the light.
             scenario.peers = if is_model || wi != 0 { String::new() } else { baseline.clone() };
-            // From the moment the record is written the drone may change; it is in `touched` from then on.
-            let rec = write_one(run, d, if is_model { rel0.clone() } else { Some(id.to_string()) }, if is_model { Some(id.to_string()) } else { mod0.clone() }, wi + 1, Some(scenario.clone()), Some(gate.clone()), run.requires.as_ref().map(|r| r.0.for_facts(run.facts.get(&d.name))), format!("rollout {}: {kind} {id}", run.rec.n)).await?;
+            // From the moment the record is written the drone may change; it is in `touched` from then on. That
+            // includes a write that failed after one hub kept the record: the drones that read that hub act on it.
+            let written = write_one(run, d, if is_model { rel0.clone() } else { Some(id.to_string()) }, if is_model { Some(id.to_string()) } else { mod0.clone() }, wi + 1, Some(scenario.clone()), Some(gate.clone()), run.requires.as_ref().map(|r| r.0.for_facts(run.facts.get(&d.name))), format!("rollout {}: {kind} {id}", run.rec.n)).await;
+            let rec = match written {
+                Ok(rec) => rec,
+                Err(e) => {
+                    if let Some(m) = e.downcast_ref::<MayBeWritten>() {
+                        run.step(&d.name, "release.desired_partial", format!("the desired state may be on {} although the write failed; the drone is counted as touched and goes back", m.hubs.join(", ")));
+                        touched.push(Touched { d, release: rel0, model: mod0 });
+                    }
+                    return Err(e);
+                }
+            };
             touched.push(Touched { d, release: rel0, model: mod0 });
             pending.push((d, rec));
             if serial || k + 1 == wave.len() {
@@ -1497,7 +1570,13 @@ async fn roll_back_pull(run: &mut Run<'_>, touched: &[Touched<'_>], is_model: bo
             Ok(rec) => written.push((t.d, rec, want)),
             Err(e) => {
                 run.step(&t.d.name, "rollback.failed", format!("ROLLBACK FAILED — {e:#}"));
-                problems.push(format!("{}: the rollback could not be written to any hub ({})", t.d.name, e.to_string().lines().next().unwrap_or("")));
+                let first = e.to_string();
+                let first = first.lines().next().unwrap_or("");
+                problems.push(match e.downcast_ref::<MayBeWritten>() {
+                    // Some hub has the way back: the drones that read it go back, the others when a hub carries it across.
+                    Some(m) => format!("{}: the rollback may be on {} only ({first})", t.d.name, m.hubs.join(", ")),
+                    None => format!("{}: the rollback could not be written to any hub ({first})", t.d.name),
+                });
             }
         }
     }
