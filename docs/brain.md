@@ -200,7 +200,7 @@ seeds 1–3: 1733.0, 1485.3, 1484.8 at 30 min; 1938.0 and 2232.7 on seeds 2 and 
 over a rolling window of `HEALTH_WINDOW_S` (patrol-core, 1800 s): a cell not seen within the window counts as exactly
 1800 s old, however long the brain has been up. So the same number means the same thing in a brain and in the twin, and
 it no longer grows with uptime. The other side of it: it cannot exceed 1800 either, so the bound `sector_age_p95 ≤ 1800`
-can no longer fail, on a run of any length (README, "Honest limits"). The table above is the old measurement; it was not
+can no longer fail, on a run of any length (README, "Limits", the bullet «The sector-age bound catches nothing yet»; the long list is [`docs/limits.md`](limits.md), «Sector age»). The table above is the old measurement; it was not
 repeated with the window, and the entrypoint swap has not been redone since.
 
 ## Matching the twin
