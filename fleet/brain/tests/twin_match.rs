@@ -41,6 +41,11 @@ fn twin_frames(cfg: &Config) -> Vec<(f64, Value)> {
 }
 
 fn brain_frames(cfg: &Config) -> Vec<(f64, Value)> {
+    lockstep_run(cfg).0
+}
+
+/// The once-a-second frames of the brain processes' cores, and the health reports they wrote (`DroneCore::reports`).
+fn lockstep_run(cfg: &Config) -> (Vec<(f64, Value)>, Vec<rii_proto::Health>) {
     let site = site();
     let p = Params::default();
     let mut cores: Vec<DroneCore> = cfg
@@ -84,7 +89,8 @@ fn brain_frames(cfg: &Config) -> Vec<(f64, Value)> {
             frames.push((now, Value::Array(d)));
         }
     }
-    frames
+    let reports = cores.iter_mut().flat_map(|c| std::mem::take(&mut c.reports)).collect();
+    (frames, reports)
 }
 
 fn same(cfg: Config) {
@@ -112,4 +118,24 @@ fn v1_and_a_v3_canary_decide_as_in_the_twin() {
 #[test]
 fn calm_air_v1_decides_as_in_the_twin() {
     same(lockstep(vec![Logic::V1Lawnmower; 4], [0.0, 0.0], 3));
+}
+
+/// What a drone reports after a sortie must hold every number the brain releases ask for (`require` in
+/// `payloads/brain-v2/pixi.toml`): a number that is required and missing is a red report. The real brain left out
+/// `empty_battery_landings` (the twin has it), so under the rii agent `demo-three` rolled v2 and a good model back.
+/// Nobody is lost in this flight (v2, headwind, 30 minutes), so the number is 0. The first sortie of a process may end
+/// before the freshness period (600 s) is over and then has no `sector_age_p95` (docs/brain.md, "Under the rii agent"),
+/// so the other numbers are held to the second sortie on.
+#[test]
+fn a_sortie_report_holds_every_number_the_brain_releases_require() {
+    let manifest = rii_proto::read_project(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../payloads/brain-v2")).expect("the v2 release reads");
+    assert!(!manifest.require.is_empty(), "the release names no required numbers");
+    let (_, reports) = lockstep_run(&lockstep(vec![Logic::V2StaleGreedy; 4], [-4.0, -3.0], 1));
+    assert!(reports.len() >= 4, "every drone lands at least once in 30 minutes, {} reports", reports.len());
+    for r in &reports {
+        assert_eq!(r.numbers["empty_battery_landings"], Some(0.0), "sortie {}: nobody is lost in this flight", r.sortie);
+        for name in manifest.require.iter().filter(|_| r.sortie >= 2) {
+            assert!(r.numbers.get(name).copied().flatten().is_some(), "sortie {} reports no '{name}': {:?}", r.sortie, r.numbers);
+        }
+    }
 }

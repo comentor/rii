@@ -7,7 +7,7 @@
 //!
 //! Under the rii agent (payloads/brain-*), the role, the drone and the folders come from the
 //! agent's environment (RII_KIND, RII_INDEX, RII_NAME, RII_WORK, RII_ROOT, RII_RELEASE) and the logic
-//! from the release's brain.toml, as brain-stub reads them.
+//! from the release's brain.toml. It has no command line of its own there, so RII_MESH_BASE (--mesh-base) is what lets the brains of one machine meet.
 
 use anyhow::{anyhow, bail, Context, Result};
 use brain::detector::{Emulated, ModelSource};
@@ -87,7 +87,8 @@ struct Cli {
     #[arg(long, env = "RII_ZENOH_OPEN")]
     zenoh_open: bool,
     /// The local mesh on one machine: hub h on BASE+1+h, drone i on BASE+10+i, everyone connects to everyone.
-    #[arg(long)]
+    /// Under the rii agent (no command line of its own) the scripts and the story test give it as RII_MESH_BASE.
+    #[arg(long, env = "RII_MESH_BASE")]
     mesh_base: Option<u16>,
     /// Drones in the local mesh.
     #[arg(long, default_value_t = 4)]

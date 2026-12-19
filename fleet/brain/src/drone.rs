@@ -433,6 +433,9 @@ impl DroneCore {
         // A recalled sortie is cut short on purpose: the others may all be down, so the fleet number says nothing.
         n.insert("airborne_min".into(), if s.recalled { None } else { w.airborne_min.map(|a| a as f64) });
         n.insert("auction_conflicts".into(), Some(round1(w.conflict_s)));
+        // 1 when this drone's battery ran out in the air (`lost` is set before the report is made), else 0; as the twin reports it
+        // (`rii_proto::twin_numbers`). The fleet policy requires it, so a report without it is red.
+        n.insert("empty_battery_landings".into(), Some(if self.lost { 1.0 } else { 0.0 }));
         if let Some(d) = self.detector.as_mut() {
             // Known limit: for the emulated detector this is the run time of the emulation call itself, not an
             // inference, so a bound on it passes trivially; it means something only for a detector that runs a real model.
