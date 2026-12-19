@@ -98,7 +98,14 @@ never sees it.
 A code release is a tar of `pixi.toml`, `pixi.lock` (if any) and the files named in `include`; its name is the
 first 16 characters of the SHA-256 of its contents. A model is a separate file with its own name and its own
 history; today it is a boat-detector parameter file (`payloads/models/boat-good.toml`,
-`boat-evening-blind.toml`, schema `robolab.detector.v1`, see `docs/patrol-design.md`).
+`boat-evening-blind.toml`, schema `robolab.detector.v1`, see `docs/patrol-design.md`) **or a conda package**
+(`--model boat-detector-model-2.0.0-<build>.conda`, built by `scripts/model-delivery.sh`, `docs/detector.md`, "Delivering a
+model"). The hubs relay a package like any model file. A drone installs it with pixi into `models/<id>.env/` (a project
+whose one dependency is the package as a `url`, so no channel is needed and pixi checks the sha256), reads the package's
+`model.toml` and refuses the model unless the ONNX file's SHA-256 is the one that `model.toml` names. Only then does the model
+enter the history; `models/<id>.d/` holds the two files, and the payload gets the folder as `RII_MODEL_DIR`. While pixi runs
+the report says `installing`, as for a code release, and the time is not counted against the sortie timeout. A package that is
+refused (wrong name, hash that differs, pixi failure) leaves nothing on the device and the rollout stops at that drone.
 
 ## How a rollout runs
 
@@ -292,7 +299,7 @@ also still talk to drones directly.
 gate (the health bounds and the numbers that must be reported), so the CLI never has to reach the drone:
 the agent writes `work/scenario.json` itself (a drone that cannot write it, a full disk, says `fetch-failed` with that
 reason and tries again on the next tick; the record is not done until the file is there). A drone writes back a `Report`: what it runs, the
-generation it acted on, a state (`idle · held · pending · fetch-failed · settling · converged · refused ·
+generation it acted on, a state (`idle · held · pending · installing · fetch-failed · settling · converged · refused ·
 broken · self-rollback`), the reason, its latest health and where it fetched from. A hub keeps both as files
 (`desired/<device>.json`, `reports/<device>.json`) and serves `PUT/GET /desired/<device>`,
 `GET /desired`, `PUT/GET /reports/<device>`, `GET /reports` (docs/interfaces.md §1).
@@ -375,8 +382,8 @@ turn the latency red for a reason that is not the release's.
   were), which is a consistent state, and the record in `rollouts/` stays `running`. Nobody continues or
   rolls back the rollout until an operator does. Test: `if_the_cli_dies_mid_rollout_...`.
 - Hubs do not gossip rollout plans or desired state; only drones carry records between hubs.
-- A drone's settle timeout is the CLI's (`sortie-timeout-seconds`); the agent itself waits for a
-  health report as long as the payload runs.
+- A drone waits for the first health report twice `sortie-timeout-seconds`, counted from the switch. The
+  install before it has its own limit, `install-timeout-seconds`.
 - Freshness ("last seen") is the drone's own clock; no clock-skew handling.
 - `sector_age_p95` stays at 1800 and gates nothing on 30-minute runs (why: `payloads/fleet-policy.toml`).
 
@@ -520,7 +527,7 @@ There is no twin pre-flight for these releases (no `candidate`): `--skip-preflig
 Use `--wind=0,0 --gust 0` to keep the model honest.
 
 **Timeouts count in sorties, not seconds of a stub.** `sortie-timeout-seconds` is measured from the start of a
-wave and so includes waiting for the drone to land and dock (up to one sortie, about 10 min) AND the sortie that
+wave, less the time the drone reports `installing`, and so includes waiting for the drone to land and dock (up to one sortie, about 10 min) AND the sortie that
 proves the release (another 10 min); `dock-timeout-seconds` is the same for a rollback. The box payloads say 2400.
 Two rollouts of 2026-11-20 failed their verdict on 1200 s: a drone had switched on time and flew fine but the
 report came 1-2 min after the timeout.

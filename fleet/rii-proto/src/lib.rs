@@ -36,6 +36,9 @@ pub struct Port {
     pub protocol: Option<String>,
 }
 
+/// `install-timeout-seconds` of a release that does not set it.
+pub const INSTALL_TIMEOUT_SECONDS: u64 = 900;
+
 /// The release manifest: the `[tool.rii]` table of a pixi.toml. What the device needs (entrypoint,
 /// environment, files, ports, stop timeout) and what the operator's side needs (waves, health
 /// bounds, the pre-flight in the twin) live side by side in this one table.
@@ -60,6 +63,10 @@ pub struct Manifest {
     /// How long to wait for the canary's health report after its update.
     #[serde(rename = "sortie-timeout-seconds")]
     pub sortie_timeout_seconds: Option<u64>,
+    /// How long a device may take to make a release's environment ready. It bounds `pixi` on the device
+    /// and is not counted in `sortie-timeout-seconds` (default [`INSTALL_TIMEOUT_SECONDS`]).
+    #[serde(rename = "install-timeout-seconds")]
+    pub install_timeout_seconds: Option<u64>,
     /// How long to wait for a drone to dock before giving up on it.
     #[serde(rename = "dock-timeout-seconds")]
     pub dock_timeout_seconds: Option<u64>,

@@ -272,10 +272,8 @@ impl App {
             Err(e) => Err(format!("cannot read {}: {e}", p.display())),
         }
     }
-    fn save_rstate(&self, rs: &RState) {
-        if let Err(e) = write_atomic(&self.cfg.root.join(RSTATE), serde_json::to_string_pretty(rs).unwrap().as_bytes()) {
-            eprintln!("[agent] cannot write {RSTATE}: {e}");
-        }
+    fn save_rstate(&self, rs: &RState) -> std::io::Result<()> {
+        write_atomic(&self.cfg.root.join(RSTATE), serde_json::to_string_pretty(rs).unwrap().as_bytes()).inspect_err(|e| eprintln!("[agent] cannot write {RSTATE}: {e}"))
     }
 
     /// The newest desired record any hub holds for this device, asked home hub first. A hub that
@@ -385,6 +383,8 @@ async fn make_report(app: &App) -> Report {
     let unreadable = app.unreadable.lock().unwrap().clone();
     let state = if st.error.is_some() || rs_error.is_some() {
         "broken".to_string()
+    } else if app.installing.load(Ordering::SeqCst) {
+        "installing".to_string()
     } else if unreadable.is_some() && (rs.seen.is_none() || rs.phase.is_empty() || rs.phase == "converged" || rs.phase == "idle") {
         "pending".to_string()
     } else if rs.seen.is_none() {
@@ -441,7 +441,7 @@ pub(super) async fn reconcile_tick(app: &App) {
     };
     if rs.phase == "settling" {
         settle(app, &mut rs, &st).await;
-        app.save_rstate(&rs);
+        let _ = app.save_rstate(&rs);
         st = app.state().await;
     }
 
@@ -459,7 +459,7 @@ pub(super) async fn reconcile_tick(app: &App) {
                 serde_json::json!({"generation": d.generation, "release": d.release, "model": d.model, "rollout": d.rollout, "wave": d.wave}),
             );
             rs.seen = Some(d);
-            app.save_rstate(&rs);
+            let _ = app.save_rstate(&rs);
         }
     }
     let Some(d) = rs.seen.clone() else { return };
@@ -467,7 +467,7 @@ pub(super) async fn reconcile_tick(app: &App) {
         return;
     }
     apply(app, &mut rs, &d, &st).await;
-    app.save_rstate(&rs);
+    let _ = app.save_rstate(&rs);
 }
 
 /// Makes desired record `d` so.
@@ -544,7 +544,15 @@ async fn apply(app: &App, rs: &mut RState, d: &Desired, st: &DeviceState) {
     if first_try || !rs.switching {
         rs.switching = true;
         rs.switched_at = now();
-        app.save_rstate(rs);
+        if let Err(e) = app.save_rstate(rs) {
+            // Without the way back on the disk nothing is switched; the next tick tries again.
+            let why = format!("cannot write {RSTATE}: {e}");
+            rs.switching = false;
+            rs.phase = "fetch-failed".into();
+            rs.reason = Some(why.clone());
+            app.event("warn", "release.reconcile", format!("generation {}: not done yet, will retry — {why}", d.generation), serde_json::json!({"generation": d.generation, "result": "retry", "why": why}));
+            return;
+        }
     }
     // Taken before the switch: a report the new payload writes at once must not look older than it.
     let switched_at = now();
@@ -563,7 +571,8 @@ async fn apply(app: &App, rs: &mut RState, d: &Desired, st: &DeviceState) {
     match result {
         Ok(()) => {
             rs.switching = false;
-            rs.switched_at = switched_at;
+            // The wait for the first report counts from the switch itself, not from before the install.
+            rs.switched_at = switched_at.max(*app.activated_at.lock().unwrap());
             rs.handled = d.generation;
             rs.phase = "settling".into();
             rs.reason = None;

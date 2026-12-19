@@ -92,7 +92,9 @@ fn main() {
             .args(["--seed", &sc.seed.to_string(), "--minutes", &sc.minutes.to_string()]);
         if let (Some(m), false) = (&model, light.is_empty()) {
             // The model file is the detector's parameters; the twin refuses a file that is not one.
-            cmd.arg("--detector").arg(root.join("models").join(m)).args(["--light", &light]);
+            // A model that is a conda package (the agent installed it with pixi) has its config in <id>.d/model.toml.
+            let file = if m.ends_with(".conda") { root.join("models").join(format!("{m}.d")).join("model.toml") } else { root.join("models").join(m) };
+            cmd.arg("--detector").arg(file).args(["--light", &light]);
         }
         let run = cmd.output();
         std::thread::sleep(Duration::from_secs_f64(brain.sortie_seconds));

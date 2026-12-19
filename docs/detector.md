@@ -562,6 +562,43 @@ ssh error, goes to the terminal panel like any preset. Nothing typed on the page
   climb, so the first return flight timed out (the drone was landed in place and disarmed). Proposal for that
   script: raise the timeout or start it when the drone leaves the ground; also the nav state flickers 14/2.
 
+## Delivering a model
+
+`bash scripts/model-delivery.sh` is the whole demo, in about 8 s, writing only to `out/model-delivery/`. It packs
+`boat-evening-blind` (1.0.0) and `boat-good` (2.0.0) as two versions of one conda package, `boat-detector-model`
+(`payloads/models/recipe/recipe.yaml`, built with rattler-build through `pixi exec`). The package holds
+`share/boat-detector/model.onnx` and `model.toml`, the model's config with its alarm threshold and measured numbers. A pixi
+project whose only channel is the local one installs 1.0.0 and then 2.0.0.
+
+The update blind to good is then sent three ways (`scripts/model_delivery.py`), and the real bytes of the files that would
+cross the network are printed. Measured on these two files (7451871 and 7451923 bytes):
+
+| What is sent | Bytes |
+|---|---|
+| full `boat-good.onnx`, `zstd -19` | 6928260 |
+| `zstd -19 --patch-from=boat-evening-blind.onnx` | 6921883 |
+| FastCDC, average chunk 32 KiB: manifest 3984 + chunks 6928260 | 6932244 |
+
+The two networks share almost nothing: they were trained separately from the same seed, so their float32 weights differ
+nearly everywhere (4 of 1819 aligned 4 KiB blocks are equal) and FastCDC finds no block to reuse. Smaller chunks only grow the
+manifest (average 8 KiB: 6942762, 2 KiB: 6985757). The smallest wins, `--patch-from`, by 6377 bytes (0.09 %): in practice a
+tie with the full file, so a delta pays nothing for this pair. It would pay for a fine-tune or a re-export of the same weights.
+The receiver rebuilds the file from the old one, refuses it unless its SHA-256 is the one in the new model's `.toml`, and only
+then (step 5) swaps it in: the file is written as `boat-good.onnx.part`, checked, renamed, and `run.sh model good` moves the
+`models/current.toml` symlink that the node watches. With `BOX=user@host` step 5 runs on the box's `detector/live/`; without it
+a sandbox copy of `run.sh` stands in (the box path has not been run: its ssh did not answer when this was written).
+
+**Through the fleet.** The same packages are rolled out by `rii`, as the model layer of `demo-three`, on the local fleet
+(`pixi run start`, then brain v2 on it):
+
+```
+pixi run rii rollout payloads/brain-v2 --model out/model-delivery/channel/noarch/boat-detector-model-2.0.0-*.conda --waves 1,3   # GREEN
+pixi run rii rollout payloads/brain-v2 --model out/model-delivery/channel/noarch/boat-detector-model-1.0.0-*.conda --waves 1,3   # ROLLED-BACK: false_alarms 13.3 > 2
+```
+
+Each drone installs the package with pixi, the twin flies the package's `model.toml` over boats in the evening, and the blind
+model is rolled back by the canary as the `.toml` file was (`docs/rii.md`). `scripts/model-delivery.sh --rollout` runs both.
+
 ## Not verified
 
 - **Real footage.** No real camera and no real footage was used: every frame is synthetic. How well the

@@ -477,7 +477,7 @@
   // How long a rollout record may stay unchanged before it counts as abandoned: the release's own timeouts (a wave waits for
   // the drone to dock AND for the sortie that proves the release) with a margin, else the profile's value.
   function quietLimit(r) {
-    const own = (r.sortie_timeout_seconds || 0) + (r.dock_timeout_seconds || 0);
+    const own = (r.sortie_timeout_seconds || 0) + (r.dock_timeout_seconds || 0) + (r.install_timeout_seconds || 0);
     return own > 0 ? own + 120 : S.info.stale_after_s || 240;
   }
 
@@ -486,6 +486,7 @@
   const RECON = {
     converged: { cls: 'ok', icon: '✓', word: 'converged', tip: 'Converged: it runs what is desired and has reported it.' },
     pending: { cls: 'wait', icon: '…', word: 'pending', tip: 'Pending: a newer desired state exists and the drone has not applied it yet. It switches only while docked.' },
+    installing: { cls: 'run', icon: '⇩', word: 'installing', tip: 'Installing: pixi is making the new release environment ready. The old payload keeps running.' },
     settling: { cls: 'run', icon: '◔', word: 'settling', tip: 'Settling: it has switched and waits for its first health report under the new release.' },
     'fetch-failed': { cls: 'bad', icon: '✗', word: 'fetch failed', tip: 'Fetch failed: no hub gave it the release (hub down, drone busy). It tries again on its next look.' },
     refused: { cls: 'bad', icon: '✗', word: 'refused', tip: 'Refused: the drone refused the new environment and kept what it had.' },

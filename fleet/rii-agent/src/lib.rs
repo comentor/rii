@@ -32,7 +32,7 @@ use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use rii_proto::{evaluate, hash_id, read_manifest, sha256_hex, unpack, CacheInfo, Desired, DeviceState, FetchInfo, FleetEvent, Health, Kind, Report, Scenario, AGENT_VERSION};
+use rii_proto::{INSTALL_TIMEOUT_SECONDS, evaluate, hash_id, read_manifest, sha256_hex, unpack, CacheInfo, Desired, DeviceState, FetchInfo, FleetEvent, Health, Kind, Report, Scenario, AGENT_VERSION};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -137,6 +137,22 @@ struct EnvRecord {
     at: f64,
 }
 
+/// Sets a flag until it is dropped.
+struct Flag<'a>(&'a AtomicBool);
+
+impl<'a> Flag<'a> {
+    fn raise(flag: &'a AtomicBool) -> Self {
+        flag.store(true, Ordering::SeqCst);
+        Flag(flag)
+    }
+}
+
+impl Drop for Flag<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 const ENV_RECORD: &str = ".rii-env.json";
 
 /// The environment a release starts in.
@@ -155,10 +171,20 @@ const PASS_TO_PAYLOAD: [&str; 9] = ["HOME", "USER", "LOGNAME", "LANG", "TMPDIR",
 /// The agent's variables `pixi` itself gets: where its cache and config are, how to reach the
 /// channels. The rest is dropped, so an agent started inside `pixi run` (PIXI_*, CONDA_*) does not
 /// leak its own project into the release's install.
-const PASS_TO_PIXI: [&str; 18] = [
-    "HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "PIXI_CACHE_DIR", "PIXI_HOME", "RATTLER_CACHE_DIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME",
+const PASS_TO_PIXI: [&str; 19] = [
+    "HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "PIXI_CACHE_DIR", "PIXI_HOME", "RATTLER_CACHE_DIR", "RATTLER_AUTH_FILE", "XDG_CACHE_HOME", "XDG_CONFIG_HOME",
     "XDG_DATA_HOME", "SSL_CERT_FILE", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy",
 ];
+/// A model that is a conda package: `models/<id>` is the `.conda` as uploaded, `models/<id>.env/` is a pixi project
+/// that installs it (a `url` dependency, so no channel is needed; pixi checks the sha256), and `models/<id>.d/` holds
+/// the two files the payload reads, `model.toml` and `model.onnx`, after the agent has checked the ONNX against the
+/// SHA-256 that the package's own `model.toml` names.
+const MODEL_PACKAGE_EXT: &str = ".conda";
+const MODEL_ENV_SUFFIX: &str = ".env";
+const MODEL_DIR_SUFFIX: &str = ".d";
+/// Where the package puts its two files, relative to the environment's prefix.
+const MODEL_PACKAGE_SHARE: &str = "share/boat-detector";
+
 const BASE_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 /// The longest grace between SIGTERM and SIGKILL, whatever the manifest says. A stop runs under the agent's lock,
 /// so a payload that ignores SIGTERM with a huge timeout would freeze the device (an absurd one does not even fit
@@ -213,6 +239,10 @@ struct App {
     fetch_said: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     /// Why the last poll skipped a desired record (one of a later protocol version), for the report; None when none was.
     unreadable: Arc<std::sync::Mutex<Option<String>>>,
+    /// `pixi` is making a release ready now (the report says `installing`).
+    installing: Arc<AtomicBool>,
+    /// Unix time the payload was last switched by [`App::activate`].
+    activated_at: Arc<std::sync::Mutex<f64>>,
     /// A hub: one writer of the desired-state and report files at a time (read, compare, write).
     store_lock: Arc<std::sync::Mutex<()>>,
     /// A drone: one reconcile step at a time (a step may fetch, install, switch: it takes long).
@@ -595,6 +625,85 @@ impl App {
         c
     }
 
+    /// Runs `pixi` to its end, or kills it at `deadline`.
+    async fn pixi_output(&self, mut c: tokio::process::Command, deadline: tokio::time::Instant, limit: u64) -> anyhow::Result<std::process::Output> {
+        c.kill_on_drop(true);
+        tokio::time::timeout_at(deadline, c.output())
+            .await
+            .map_err(|_| anyhow::anyhow!("pixi did not finish within install-timeout-seconds = {limit} and was stopped"))?
+            .with_context(|| format!("cannot run pixi ({})", self.cfg.pixi.display()))
+    }
+
+    /// Installs a model that is a conda package, with pixi, into `models/<id>.env/`, and publishes the model's
+    /// two files in `models/<id>.d/` once the ONNX file matches the SHA-256 in the package's own `model.toml`.
+    /// Anything wrong (a package that is not a model, a hash that differs, a pixi that fails or hangs) is an
+    /// error and leaves nothing behind that could be taken for a model.
+    async fn install_model_package(&self, id: &str, body: &[u8]) -> anyhow::Result<()> {
+        let models = self.cfg.root.join("models");
+        let out = models.join(format!("{id}{MODEL_DIR_SUFFIX}"));
+        if out.join("model.toml").is_file() && out.join("model.onnx").is_file() {
+            return Ok(());
+        }
+        let name = id.split_once('-').map(|(_, n)| n).unwrap_or(id);
+        let pkg = conda_package_name(name).with_context(|| format!("'{name}' is not a conda package file name (<name>-<version>-<build>.conda)"))?;
+        let platform = match (std::env::consts::OS, std::env::consts::ARCH) {
+            ("macos", "aarch64") => "osx-arm64",
+            ("macos", "x86_64") => "osx-64",
+            ("linux", "x86_64") => "linux-64",
+            ("linux", "aarch64") => "linux-aarch64",
+            (os, arch) => anyhow::bail!("no pixi platform for {os} {arch}"),
+        };
+        let env = models.join(format!("{id}{MODEL_ENV_SUFFIX}"));
+        let _ = std::fs::remove_dir_all(&env);
+        std::fs::create_dir_all(&env)?;
+        let blob = std::fs::canonicalize(models.join(id))?;
+        let manifest = env.join("pixi.toml");
+        std::fs::write(
+            &manifest,
+            format!(
+                "[workspace]\nname = \"model\"\nchannels = []\nplatforms = [\"{platform}\"]\n\n[dependencies]\n{pkg} = {{ url = \"file://{}\", sha256 = \"{}\" }}\n",
+                blob.display(),
+                sha256_hex(body)
+            ),
+        )?;
+        let limit = INSTALL_TIMEOUT_SECONDS;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(limit);
+        self.say(format!("[agent] model {id}: pixi install of the conda package (into {})", env.display())).await;
+        self.event("info", "env.install", format!("model {id}: pixi install of the conda package"), serde_json::json!({"model": id}));
+        let _one = self.prep.lock().await;
+        let _installing = Flag::raise(&self.installing);
+        let mut install = self.pixi();
+        install.args(["install", "--no-ref-links", "--manifest-path"]).arg(&manifest);
+        let res = self.pixi_output(install, deadline, limit).await?;
+        if !res.status.success() {
+            anyhow::bail!("pixi install of the model package failed:\n{}", tail(&res.stderr, 12));
+        }
+        let share = env.join(".pixi/envs/default").join(MODEL_PACKAGE_SHARE);
+        let cfg_text = std::fs::read_to_string(share.join("model.toml")).with_context(|| format!("the package has no {MODEL_PACKAGE_SHARE}/model.toml"))?;
+        let t: toml::Value = toml::from_str(&cfg_text).context("the package's model.toml is not valid TOML")?;
+        let onnx = t.get("onnx");
+        let want = onnx.and_then(|o| o.get("sha256")).and_then(|v| v.as_str()).context("model.toml has no [onnx] sha256")?;
+        let file = onnx.and_then(|o| o.get("file")).and_then(|v| v.as_str()).context("model.toml has no [onnx] file")?;
+        anyhow::ensure!(plain_name(file), "model.toml names the ONNX file '{file}', which is not a plain file name");
+        let onnx_bytes = std::fs::read(share.join(file)).with_context(|| format!("the package has no {MODEL_PACKAGE_SHARE}/{file}"))?;
+        let got = sha256_hex(&onnx_bytes);
+        anyhow::ensure!(got == want, "REFUSED: {file} has sha256 {got}, the package's model.toml names {want}");
+        // Published whole or not at all: the folder appears by one rename.
+        let tmp = models.join(format!("{id}{MODEL_DIR_SUFFIX}.tmp"));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp)?;
+        std::fs::write(tmp.join("model.toml"), cfg_text)?;
+        std::fs::write(tmp.join(file), &onnx_bytes)?;
+        if file != "model.onnx" {
+            std::fs::write(tmp.join("model.onnx"), &onnx_bytes)?;
+        }
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::rename(&tmp, &out)?;
+        let _ = std::fs::remove_dir_all(env.join(".pixi")); // the files are copied; pixi.toml and pixi.lock stay as the record
+        self.say(format!("[agent] model {id}: package installed, {file} sha256 {got} matches the model.toml")).await;
+        Ok(())
+    }
+
     /// The environment of a release that was installed before, from its record alone: no pixi
     /// call, no network. None when there is no record, or the lock or the folder changed since.
     fn recorded_env(&self, id: &str) -> Option<Env> {
@@ -625,7 +734,12 @@ impl App {
             return Ok(e);
         }
         let lock = std::fs::read(dir.join("pixi.lock"))?;
-        let environment = read_manifest(&dir)?.environment.unwrap_or_else(|| "default".into());
+        let m = read_manifest(&dir)?;
+        let environment = m.environment.unwrap_or_else(|| "default".into());
+        // One deadline for both pixi calls: a pixi that hangs must not hold the reconcile loop for good,
+        // or the device would never read the record that rolls it back.
+        let limit = m.install_timeout_seconds.unwrap_or(INSTALL_TIMEOUT_SECONDS);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(limit);
         let manifest = dir.join("pixi.toml");
         let mut sel = vec!["--manifest-path".to_string(), manifest.display().to_string()];
         if environment != "default" {
@@ -633,11 +747,21 @@ impl App {
         }
         self.say(format!("[agent] release {id}: pixi install --locked (environment '{environment}', into the release's own folder)")).await;
         self.event("info", "env.install", format!("release {id}: pixi install --locked into the release's own folder"), serde_json::json!({"release": id, "environment": environment}));
+        // The report says `installing` for as long as this takes, however it ends.
+        let _installing = Flag::raise(&self.installing);
         let t0 = Instant::now();
         // Hardlinks into pixi's cache instead of APFS clones: several releases' environments then
         // share the bytes of the packages they share (and `du` sees that). The price: a payload
         // that writes into its own environment would write into the cache.
-        let out = self.pixi().args(["install", "--locked", "--no-ref-links"]).args(&sel).output().await.with_context(|| format!("cannot run pixi ({})", self.cfg.pixi.display()))?;
+        let mut install = self.pixi();
+        install.args(["install", "--locked", "--no-ref-links"]).args(&sel);
+        let out = match self.pixi_output(install, deadline, limit).await {
+            Ok(out) => out,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(dir.join(".pixi"));
+                return Err(e);
+            }
+        };
         if !out.status.success() {
             let _ = std::fs::remove_dir_all(dir.join(".pixi"));
             anyhow::bail!("pixi install --locked refused:\n{}", tail(&out.stderr, 12));
@@ -646,7 +770,9 @@ impl App {
         // From here on a failure leaves an installed environment that no record describes, and that is
         // not in any history either (so nothing would ever prune it): it is deleted right away.
         let made: anyhow::Result<Env> = async {
-            let hook = self.pixi().args(["shell-hook", "--json", "--locked"]).args(&sel).output().await?;
+            let mut hook = self.pixi();
+            hook.args(["shell-hook", "--json", "--locked"]).args(&sel);
+            let hook = self.pixi_output(hook, deadline, limit).await?;
             if !hook.status.success() {
                 anyhow::bail!("pixi shell-hook failed:\n{}", tail(&hook.stderr, 12));
             }
@@ -806,7 +932,8 @@ impl App {
             .env("RII_KIND", self.cfg.kind.to_string())
             .env("RII_INDEX", self.cfg.index.to_string())
             .env("RII_RELEASE", id)
-            .env("RII_MODEL", model)
+            .env("RII_MODEL", &model)
+            .env("RII_MODEL_DIR", self.cfg.root.join("models").join(format!("{model}{MODEL_DIR_SUFFIX}")))
             .env("RII_ROOT", &self.cfg.root)
             .env("RII_WORK", self.work())
             .stdin(Stdio::null())
@@ -910,6 +1037,23 @@ impl App {
         }
     }
 
+    /// A hub only stores releases, so they are in no history and [`App::prune`] never sees them: the
+    /// unpacked folders are bounded like the cache, `keep * 2` newest, `just_stored` among them.
+    fn prune_stored(&self, just_stored: &str) {
+        let Ok(history) = self.history("history.json") else { return };
+        let dir = self.cfg.root.join("releases");
+        let mut stored: Vec<(SystemTime, String)> = self
+            .releases_on_disk()
+            .into_iter()
+            .filter(|id| id != just_stored && !history.contains(id))
+            .filter_map(|id| Some((std::fs::metadata(dir.join(&id)).ok()?.modified().ok()?, id)))
+            .collect();
+        stored.sort_by(|a, b| b.cmp(a));
+        for (_, id) in stored.into_iter().skip((self.cfg.keep * 2).saturating_sub(1)) {
+            let _ = std::fs::remove_dir_all(dir.join(id));
+        }
+    }
+
     /// Drops the oldest releases beyond `keep`; never the current one or the one before it.
     fn prune(&self) {
         // A history that cannot be read must never make a release look unused: prune nothing.
@@ -943,6 +1087,7 @@ impl App {
     /// device, so that nobody has to guess whether it still flies.
     async fn activate(&self, inner: &mut Inner, id: &str, env: &Env, old_h: &[String], new_h: &[String]) -> Result<(), String> {
         self.save_history("history.json", new_h).map_err(|e| format!("cannot write history.json ({e}); nothing was stopped"))?;
+        *self.activated_at.lock().unwrap() = now();
         self.stop(inner).await;
         let Err(e) = self.start(inner, id, env).await else { return Ok(()) };
         let mut msg = format!("release {id} could not be started: {e:#}");
@@ -1040,6 +1185,9 @@ async fn install_release(app: &App, bytes: &[u8], id: String, start: bool, on_pa
             serde_json::json!({"release": id, "previous": previous, "env": env.note, "prefix": env.prefix}),
         );
     } else {
+        if app.cfg.kind == Kind::Hub {
+            app.prune_stored(&id);
+        }
         app.say(format!("[agent] release {id}: stored, not started")).await;
         app.event("info", "release.stored", format!("release {id} stored in the cache, not started"), serde_json::json!({"release": id}));
     }
@@ -1090,6 +1238,16 @@ async fn do_install(app: &App, kind: &str, id: String) -> Result<(), Fail> {
         let name = id.split_once('-').map(|(_, n)| n.to_string()).unwrap_or_default();
         install_model(app, &bytes, &name).await.map(|_| ())
     }
+}
+
+/// `boat-detector-model-2.0.0-h4616a5c_0.conda` -> `boat-detector-model`: the package name, which pixi wants as the
+/// dependency's name. Refuses anything that is not `<name>-<version>-<build>.conda` of plain characters.
+fn conda_package_name(file: &str) -> Option<String> {
+    let stem = file.strip_suffix(MODEL_PACKAGE_EXT)?;
+    let mut parts = stem.rsplitn(3, '-');
+    let (build, version, name) = (parts.next()?, parts.next()?, parts.next()?);
+    let plain = |x: &str| !x.is_empty() && x.chars().all(|c| c.is_ascii_alphanumeric() || "._+".contains(c));
+    (plain(build) && plain(version) && !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) && !name.starts_with(['-', '.'])).then(|| name.to_string())
 }
 
 /// A file name that is one path component, safe to put under a folder of ours.
@@ -1224,14 +1382,27 @@ async fn post_models(State(app): State<App>, Query(q): Query<ModelQ>, body: Byte
 
 /// Makes the model file the current one. The model history is changed under `inner`, as the release
 /// history is: the payload start reads it there, and two changes must not write over each other.
+/// A model that is a conda package (`<name>-<version>-<build>.conda`) is first installed with pixi and
+/// checked (see [`App::install_model_package`]); only then does it enter the history.
 async fn install_model(app: &App, body: &[u8], name: &str) -> Result<Json<DeviceState>, Fail> {
-    let inner = app.inner.lock().await;
-    let (_, mut h) = app.guard()?;
     let id = format!("{}-{}", hash_id(body), name);
     let dir = app.cfg.root.join("models");
     std::fs::create_dir_all(&dir).map_err(oops)?;
     write_atomic(&dir.join(&id), body).map_err(oops)?;
     app.cache_put("models", &id, body).map_err(oops)?;
+    if name.ends_with(MODEL_PACKAGE_EXT) && app.cfg.kind == Kind::Drone {
+        if let Err(e) = app.install_model_package(&id, body).await {
+            // The package is not a model this device can use: nothing of it may stay as a candidate.
+            let _ = std::fs::remove_file(dir.join(&id));
+            let _ = std::fs::remove_dir_all(dir.join(format!("{id}{MODEL_ENV_SUFFIX}")));
+            let _ = std::fs::remove_dir_all(dir.join(format!("{id}{MODEL_DIR_SUFFIX}")));
+            app.say(format!("[agent] model {id}: refused: {e:#}")).await;
+            app.event("error", "model.refused", format!("model {id}: refused: {e:#}"), serde_json::json!({"model": id}));
+            return Err(fail(StatusCode::UNPROCESSABLE_ENTITY, format!("{e:#}")));
+        }
+    }
+    let inner = app.inner.lock().await;
+    let (_, mut h) = app.guard()?;
     if h.last() != Some(&id) {
         h.push(id.clone());
     }
@@ -1466,6 +1637,8 @@ fn build(cfg: AgentCfg) -> std::io::Result<(Router, App)> {
         last_fetch: Arc::new(std::sync::Mutex::new(None)),
         fetch_said: Arc::new(std::sync::Mutex::new(Default::default())),
         unreadable: Arc::new(std::sync::Mutex::new(None)),
+        installing: Arc::new(AtomicBool::new(false)),
+        activated_at: Arc::new(std::sync::Mutex::new(0.0)),
         store_lock: Arc::new(std::sync::Mutex::new(())),
         reconcile_lock: Arc::new(Mutex::new(())),
     };
@@ -1572,6 +1745,92 @@ mod tests {
         assert!(!same_secret("abcdefgh", "abcdefg"), "a prefix is not the token");
         assert!(!same_secret("abcdefg", "abcdefgh"));
         assert!(!same_secret("", "abcdefgh"));
+    }
+
+    /// A pixi that "installs" the model package: it writes what a package of ours holds, the model's config and
+    /// ONNX file, into the environment folder. `<root>/fixture.toml` is the config the test chose.
+    fn fake_model_pixi(root: &Path, weights: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let script = format!(
+            "#!/bin/sh\nm=\"\"; p=\"\"\nfor a in \"$@\"; do if [ \"$p\" = \"--manifest-path\" ]; then m=\"$a\"; fi; p=\"$a\"; done\nd=$(dirname \"$m\")/.pixi/envs/default/share/boat-detector\nmkdir -p \"$d\"\ncp \"{}/fixture.toml\" \"$d/model.toml\"\nprintf '{weights}' > \"$d/model.onnx\"\ngrep -q 'file://' \"$m\" || exit 3\n",
+            root.display()
+        );
+        std::fs::write(root.join("fake-pixi"), script).unwrap();
+        std::fs::set_permissions(root.join("fake-pixi"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_conda_package_model_is_installed_with_pixi_checked_and_made_current() {
+        let (d, app) = test_app("condamodel", Kind::Drone, vec![]);
+        std::fs::write(d.join("fixture.toml"), format!("name = \"m\"\n[onnx]\nfile = \"model.onnx\"\nsha256 = \"{}\"\nthreshold = 0.5\n", sha256_hex(b"weights"))).unwrap();
+        fake_model_pixi(&d, "weights");
+        let name = "boat-detector-model-2.0.0-h1_0.conda";
+        let _ = install_model(&app, b"the conda package", name).await.map_err(|e| e.1).expect("a good package is installed");
+        let id = format!("{}-{name}", hash_id(b"the conda package"));
+        assert_eq!(app.history("model-history.json").unwrap(), vec![id.clone()]);
+        let out = d.join("models").join(format!("{id}.d"));
+        assert_eq!(std::fs::read(out.join("model.onnx")).unwrap(), b"weights");
+        assert!(std::fs::read_to_string(out.join("model.toml")).unwrap().contains("threshold = 0.5"));
+        let pixi_toml = std::fs::read_to_string(d.join("models").join(format!("{id}.env/pixi.toml"))).unwrap();
+        assert!(pixi_toml.contains("boat-detector-model = { url = \"file://") && pixi_toml.contains(&sha256_hex(b"the conda package")), "{pixi_toml}");
+        stop_and_clean(&app, &d).await;
+    }
+
+    #[tokio::test]
+    async fn a_conda_package_model_whose_onnx_does_not_match_its_config_is_refused() {
+        let (d, app) = test_app("condabad", Kind::Drone, vec![]);
+        std::fs::write(d.join("fixture.toml"), format!("[onnx]\nfile = \"model.onnx\"\nsha256 = \"{}\"\n", sha256_hex(b"other weights"))).unwrap();
+        fake_model_pixi(&d, "weights");
+        let name = "boat-detector-model-2.0.0-h1_0.conda";
+        let err = install_model(&app, b"the conda package", name).await.map(|_| ()).expect_err("the ONNX is not the one the config names");
+        assert_eq!(err.0, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(err.1.contains("REFUSED"), "{}", err.1);
+        assert!(app.history("model-history.json").unwrap().is_empty(), "a refused model never becomes current");
+        let left: Vec<_> = std::fs::read_dir(d.join("models")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert!(left.is_empty(), "nothing of it stays: {left:?}");
+        // and a file that is not a package name at all
+        let err = install_model(&app, b"x", "weights.conda").await.map(|_| ()).expect_err("not <name>-<version>-<build>.conda");
+        assert_eq!(err.0, StatusCode::UNPROCESSABLE_ENTITY);
+        stop_and_clean(&app, &d).await;
+    }
+
+    #[test]
+    fn the_package_name_comes_from_the_file_name() {
+        assert_eq!(conda_package_name("boat-detector-model-2.0.0-h4616a5c_0.conda").as_deref(), Some("boat-detector-model"));
+        assert_eq!(conda_package_name("m-1-0.conda").as_deref(), Some("m"));
+        for bad in ["weights.conda", "a-b.conda", "x-1-0.onnx", "-1-0.conda", "a/b-1-0.conda", "a b-1-0.conda"] {
+            assert_eq!(conda_package_name(bad), None, "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pixi_that_hangs_is_stopped_at_the_install_timeout() {
+        use std::os::unix::fs::PermissionsExt;
+        let (d, app) = test_app("hangpixi", Kind::Drone, vec![]);
+        std::fs::write(d.join("fake-pixi"), "#!/bin/sh\nexec sleep 60\n").unwrap();
+        std::fs::set_permissions(d.join("fake-pixi"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let rel = d.join("releases/r");
+        std::fs::create_dir_all(&rel).unwrap();
+        std::fs::write(rel.join("pixi.toml"), "[tool.rii]\nentrypoint = [\"true\"]\ninstall-timeout-seconds = 1\n").unwrap();
+        std::fs::write(rel.join("pixi.lock"), "").unwrap();
+        let t0 = Instant::now();
+        let err = app.prepare("r").await.expect_err("the install never ends");
+        assert!(format!("{err:#}").contains("install-timeout-seconds = 1"), "{err:#}");
+        assert!(t0.elapsed() < Duration::from_secs(20), "{:?}", t0.elapsed());
+        stop_and_clean(&app, &d).await;
+    }
+
+    #[tokio::test]
+    async fn a_hub_keeps_a_bounded_number_of_unpacked_releases() {
+        let (d, app) = test_app("hubprune", Kind::Hub, vec![]);
+        for i in 0..10 {
+            std::fs::create_dir_all(d.join(format!("releases/r{i}"))).unwrap();
+        }
+        app.prune_stored("r0");
+        let left = app.releases_on_disk();
+        assert_eq!(left.len(), app.cfg.keep * 2, "{left:?}");
+        assert!(left.contains(&"r0".to_string()), "the release just stored stays: {left:?}");
+        stop_and_clean(&app, &d).await;
     }
 
     #[tokio::test]

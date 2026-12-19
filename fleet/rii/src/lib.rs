@@ -421,6 +421,8 @@ pub struct Record {
     /// tell a rollout that is still waiting from one that was abandoned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sortie_timeout_seconds: Option<u64>,
+    #[serde(default)]
+    pub install_timeout_seconds: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dock_timeout_seconds: Option<u64>,
 }
@@ -869,6 +871,7 @@ pub async fn rollout(fleet: &Fleet, opts: &RolloutOpts) -> Result<Record> {
         canary_checks: vec![],
         devices: vec![],
         sortie_timeout_seconds: cfg.sortie_timeout_seconds,
+        install_timeout_seconds: cfg.install_timeout_seconds,
         dock_timeout_seconds: cfg.dock_timeout_seconds,
     };
     // What the release needs of a device (code only: a model does not change the environment). A
@@ -896,7 +899,9 @@ pub async fn rollout(fleet: &Fleet, opts: &RolloutOpts) -> Result<Record> {
         run.rec.preflight = "not run: --skip-preflight".into();
         run.step("", "preflight.skipped", "pre-flight: skipped on request");
     } else {
-        match preflight(&mut run, opts, &cfg, &scenario, drones[0].index.max(1) as usize, drones.len()) {
+        // The candidate flies in the place of the drone that will be the canary.
+        let canary = if opts.direct { drones[0] } else { expected_canary(fleet, &drones, &id).await };
+        match preflight(&mut run, opts, &cfg, &scenario, canary.index.max(1) as usize, drones.len()) {
             Ok(true) => {}
             Ok(false) => {
                 run.rec.verdict = "red-preflight".into();
@@ -1110,6 +1115,11 @@ async fn waves_inner<'a>(run: &mut Run<'_>, drones: &[&'a Device], cfg: &rii_pro
 
 // ───────────────────────── the pull path: waves through the hubs ─────────────────────────
 
+/// The longest a drone may report `installing`: its own limit on `pixi`, and a margin for the fetch.
+fn install_limit(cfg: &rii_proto::Manifest) -> u64 {
+    cfg.install_timeout_seconds.unwrap_or(rii_proto::INSTALL_TIMEOUT_SECONDS).saturating_add(60)
+}
+
 /// How a wait for a drone's report ended.
 enum Reached {
     /// The drone has acted on the generation and its report is what was waited for.
@@ -1128,14 +1138,18 @@ enum Reached {
 /// Waits (through the hubs only) until the newest report of `d` says it has acted on `generation` and
 /// `ok` holds for it. A drone that is airborne or silent for `dock_wait` seconds is `Deferred`, not
 /// failed: the desired state stays on the hubs and it makes it so when it docks.
-async fn wait_reached(fleet: &Fleet, d: &Device, generation: u64, timeout: u64, dock_wait: u64, ok: impl Fn(&Report) -> bool) -> Reached {
+async fn wait_reached(fleet: &Fleet, d: &Device, generation: u64, timeout: u64, dock_wait: u64, install_limit: u64, ok: impl Fn(&Report) -> bool) -> Reached {
     let t0 = Instant::now();
     let mut docked_and_fresh = false;
+    // Time the drone said it was installing: it has its own limit and is not part of `timeout`.
+    let (mut installing, mut looked) = (Duration::ZERO, t0);
     let mut last = String::from("no report from it yet");
     loop {
+        let mut busy = false;
         if let Some(r) = fleet.report_of(&d.name).await {
             let fresh = now() - r.at <= fleet.presence_window as f64;
             docked_and_fresh |= fresh && (r.docked || !r.running);
+            busy = fresh && r.state == "installing";
             last = format!("its last report says {} (generation {} of {} seen, release {}, {})", r.state, r.generation, r.seen_generation, r.release.as_deref().unwrap_or("—"), if r.docked { "docked" } else { "airborne" });
             if r.generation >= generation {
                 match r.state.as_str() {
@@ -1147,10 +1161,19 @@ async fn wait_reached(fleet: &Fleet, d: &Device, generation: u64, timeout: u64, 
                 }
             }
         }
-        if !docked_and_fresh && t0.elapsed() >= Duration::from_secs(dock_wait) {
+        let since = looked.elapsed();
+        looked = Instant::now();
+        if busy {
+            installing += since;
+        }
+        let waited = t0.elapsed().saturating_sub(installing);
+        if installing >= Duration::from_secs(install_limit) {
+            return Reached::TimedOut(format!("{} was still installing after {install_limit} s — {last}", d.name));
+        }
+        if !docked_and_fresh && waited >= Duration::from_secs(dock_wait) {
             return Reached::Deferred(format!("it did not dock within {dock_wait} s ({last})"));
         }
-        if t0.elapsed() >= Duration::from_secs(timeout) {
+        if waited >= Duration::from_secs(timeout) {
             return Reached::TimedOut(format!("{} did not converge on generation {generation} within {timeout} s — {last}", d.name));
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
@@ -1193,6 +1216,21 @@ async fn already_runs(fleet: &Fleet, d: &Device, is_model: bool, id: &str, befor
     fresh && matches!(r.state.as_str(), "converged" | "idle") && r.release == before.0 && r.model == before.1 && artifact.as_deref() == Some(id)
 }
 
+/// The canary of a code rollout through the hubs, before anything is written: the first drone that does not
+/// already run the release (the waves skip the others), else the first drone. Reads the hubs, writes nothing.
+async fn expected_canary<'a>(fleet: &Fleet, drones: &[&'a Device], id: &str) -> &'a Device {
+    let (desired, reports) = fleet.pull_view().await;
+    for d in drones {
+        let (des, rep) = (desired.get(&d.name), reports.get(&d.name));
+        let release = des.and_then(|x| x.release.clone()).or_else(|| rep.and_then(|r| r.release.clone()));
+        let model = des.and_then(|x| x.model.clone()).or_else(|| rep.and_then(|r| r.model.clone()));
+        if !already_runs(fleet, d, false, id, &(release, model)).await {
+            return d;
+        }
+    }
+    drones[0]
+}
+
 /// A payload whose health is measured by timing (perception) is checked one device at a time: the
 /// pixi install and the start-up of the next device would otherwise run in the same minutes as the
 /// measurement of the one before, and `model_latency_ms` would go red for a reason that is not the release's.
@@ -1209,7 +1247,7 @@ async fn snapshot(run: &mut Run<'_>, drones: &[&Device]) {
     let (desired, reports) = loop {
         let view = run.fleet.pull_view().await;
         let behind = drones.iter().any(|d| match (view.0.get(&d.name), view.1.get(&d.name)) {
-            (Some(des), Some(rep)) => rep.docked && (rep.generation < des.generation || rep.state == "pending" || rep.state == "settling"),
+            (Some(des), Some(rep)) => rep.docked && (rep.generation < des.generation || rep.state == "pending" || rep.state == "installing" || rep.state == "settling"),
             _ => false,
         });
         if !behind || Instant::now() > until {
@@ -1266,6 +1304,7 @@ async fn waves_pull<'a>(run: &mut Run<'_>, all_drones: &[&'a Device], cfg: &rii_
     // (the CLI gives up at one), it goes back by itself, even if nobody is watching any more.
     let gate = Gate { bounds: cfg.health.clone(), require: cfg.require.clone(), settle_seconds: Some(sortie_timeout.saturating_mul(2)) };
     let serial = measures_latency(cfg);
+    let install_limit = install_limit(cfg);
 
     // The compatibility gate, before anything is written (not even the artifact to the hubs): a drone
     // whose reported facts do not satisfy the release is held and gets no desired state.
@@ -1319,7 +1358,7 @@ async fn waves_pull<'a>(run: &mut Run<'_>, all_drones: &[&'a Device], cfg: &rii_
             if serial || k + 1 == wave.len() {
                 for (d, rec) in std::mem::take(&mut pending) {
                     let want = id.to_string();
-                    let reached = wait_reached(fleet, d, rec.generation, sortie_timeout, dock_wait, |r| r.health.as_ref().is_some_and(|h| if is_model { h.model.as_deref() == Some(want.as_str()) } else { h.release.as_deref() == Some(want.as_str()) })).await;
+                    let reached = wait_reached(fleet, d, rec.generation, sortie_timeout, dock_wait, install_limit, |r| r.health.as_ref().is_some_and(|h| if is_model { h.model.as_deref() == Some(want.as_str()) } else { h.release.as_deref() == Some(want.as_str()) })).await;
                     let report = match reached {
                         Reached::Done(r) => {
                             if let Some(f) = &r.fetched {
@@ -1412,6 +1451,7 @@ async fn roll_back_pull(run: &mut Run<'_>, touched: &[Touched<'_>], is_model: bo
     let fleet = run.fleet;
     let timeout = cfg.sortie_timeout_seconds.unwrap_or(90);
     let dock_wait = cfg.dock_timeout_seconds.unwrap_or(60).min(timeout);
+    let install_limit = install_limit(cfg);
     let mut problems: Vec<String> = Vec::new();
     let mut written: Vec<(&Device, Desired, String)> = Vec::new();
     // Write them all first, so that the drones go back side by side, then verify one by one.
@@ -1436,7 +1476,7 @@ async fn roll_back_pull(run: &mut Run<'_>, touched: &[Touched<'_>], is_model: bo
     }
     for (d, rec, want) in written {
         let w = want.clone();
-        let reached = wait_reached(fleet, d, rec.generation, timeout, dock_wait, |r| if is_model { if w == rii_proto::NO_MODEL { r.model.is_none() } else { r.model.as_deref() == Some(w.as_str()) } } else { r.release.as_deref() == Some(w.as_str()) && r.health.as_ref().is_some_and(|h| h.release.as_deref() == Some(w.as_str())) }).await;
+        let reached = wait_reached(fleet, d, rec.generation, timeout, dock_wait, install_limit, |r| if is_model { if w == rii_proto::NO_MODEL { r.model.is_none() } else { r.model.as_deref() == Some(w.as_str()) } } else { r.release.as_deref() == Some(w.as_str()) && r.health.as_ref().is_some_and(|h| h.release.as_deref() == Some(w.as_str())) }).await;
         match reached {
             Reached::Done(r) => {
                 run.step(&d.name, "rollback.done", format!("rolled back → {want} (generation {})", rec.generation));
@@ -1560,6 +1600,7 @@ mod tests {
             canary_checks: vec![],
             devices: vec![],
             sortie_timeout_seconds: None,
+            install_timeout_seconds: None,
             dock_timeout_seconds: None,
         }
     }

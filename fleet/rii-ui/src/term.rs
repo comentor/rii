@@ -1267,7 +1267,9 @@ mod tests {
 
     /// Is this process alive (a zombie is not)?
     fn alive(pid: u32) -> bool {
-        std::fs::read_to_string(format!("/proc/{pid}/stat")).ok().and_then(|s| s.rsplit_once(')').and_then(|(_, r)| r.trim().chars().next())).is_some_and(|c| c != 'Z')
+        // `ps`, not /proc: macOS has no /proc.
+        let out = std::process::Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().expect("ps runs");
+        out.status.success() && !String::from_utf8_lossy(&out.stdout).trim().starts_with('Z')
     }
 
     #[tokio::test]

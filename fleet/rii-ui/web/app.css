@@ -466,8 +466,8 @@ body.rz-drag-h, body.rz-drag-h * { cursor: row-resize !important; }
 .log-panel { position: relative; }
 
 /* ───────── terminal ───────── */
-/* The buttons give way to the output: they scroll in a strip of about two rows, the output keeps at least 8 lines. */
-.presets { display: flex; flex-wrap: wrap; gap: 4px 10px; padding: 6px 8px; border-bottom: 1px solid var(--border); align-items: center; flex: 0 1 auto; max-height: 72px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+/* The buttons take the height they need and the output gives way to them (it keeps at least 3 lines); only when even that does not fit do the buttons scroll. */
+.presets { display: flex; flex-wrap: wrap; gap: 4px 10px; padding: 6px 8px; border-bottom: 1px solid var(--border); align-items: center; flex: 0 1 auto; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
 .pg { display: flex; align-items: center; gap: 3px; }
 .pg .gl { color: var(--dim); font-size: 10px; letter-spacing: .06em; text-transform: uppercase; margin-right: 2px; }
 .pb {
@@ -501,7 +501,8 @@ body.rz-drag-h, body.rz-drag-h * { cursor: row-resize !important; }
 .pb:disabled { opacity: .45; cursor: default; }
 .pb .ex { font: 600 9px var(--mono); letter-spacing: .04em; padding: 1px 3px; border-radius: 2px; color: #0b0e12; }
 .term {
-  flex: 1 0 calc(8 * 1.45em + 12px);
+  flex: 1 1 0;
+  min-height: calc(3 * 1.45em + 12px);
   margin: 0;
   padding: 6px 10px;
   overflow: auto;
