@@ -723,3 +723,114 @@ fn a_drone_whose_position_stays_invalid_stops_gossiping_and_says_why_once() {
     assert!(!back.is_empty());
     assert_eq!(said(&core, "link.ready"), 2);
 }
+
+// ───────────────────────────── commands that must be done ─────────────────────────────
+
+impl Fake {
+    fn ack(&self, command: MavCmd, result: MavResult) {
+        self.push(MavMessage::COMMAND_ACK(COMMAND_ACK_DATA { command, result }));
+    }
+}
+
+/// A scripted PX4 with its origin and the first nine setpoints of a take-off behind it: the next step is the tenth, and the
+/// brain asks for OFFBOARD in it.
+fn about_to_engage() -> (Fake, Px4) {
+    let (f, mut v) = Fake::new();
+    step(&f, &mut v, &Command::Idle);
+    f.origin();
+    step(&f, &mut v, &Command::Idle);
+    for _ in 0..9 {
+        let (_, out) = step(&f, &mut v, &Command::Takeoff { agl: 60.0 });
+        assert!(commands(&out).iter().all(|(k, _)| *k != MavCmd::MAV_CMD_DO_SET_MODE), "not before ten setpoints");
+    }
+    (f, v)
+}
+
+/// Runs `n` take-off steps and says in which of them `which` went out (the step's start, wall seconds).
+fn sends_of(f: &Fake, v: &mut Px4, n: usize, which: impl Fn(&(MavCmd, [f32; 2])) -> bool) -> Vec<f64> {
+    let mut at = vec![];
+    for _ in 0..n {
+        let t = *f.clock.lock().unwrap();
+        let (_, out) = step(f, v, &Command::Takeoff { agl: 60.0 });
+        at.extend(commands(&out).iter().filter(|c| which(c)).map(|_| t));
+    }
+    at
+}
+
+fn set_mode_offboard(c: &(MavCmd, [f32; 2])) -> bool {
+    c.0 == MavCmd::MAV_CMD_DO_SET_MODE && c.1[1] == MAIN_OFFBOARD as f32
+}
+
+/// Nobody answers: the command is repeated, a burst of `ASK_TRIES` a second apart, not for ever; then quiet, one line on
+/// stderr, and a new burst.
+#[test]
+fn a_command_nobody_answers_is_repeated_in_a_burst_and_not_for_ever() {
+    let (f, mut v) = about_to_engage();
+    let first = sends_of(&f, &mut v, 140, set_mode_offboard);
+    assert_eq!(first.len(), ASK_TRIES as usize, "a burst, then quiet: {first:?}");
+    assert!(first.windows(2).all(|w| (0.99..=1.2).contains(&(w[1] - w[0]))), "about a second apart: {first:?}");
+    assert!(v.last_problem.as_deref().is_some_and(|p| p.contains("MAV_CMD_DO_SET_MODE") && p.contains("did not accept")), "{:?}", v.last_problem);
+    // The quiet is over after ASK_QUIET_S: the next burst.
+    let later = sends_of(&f, &mut v, 40, set_mode_offboard);
+    assert!(!later.is_empty(), "asked again after the quiet");
+}
+
+/// The arming command goes by the same rule.
+#[test]
+fn the_arming_command_is_repeated_in_a_burst_too() {
+    let (mut f, mut v) = about_to_engage();
+    f.mode = OFFBOARD;
+    let arms = |c: &(MavCmd, [f32; 2])| c.0 == MavCmd::MAV_CMD_COMPONENT_ARM_DISARM && c.1[0] == 1.0;
+    let sent = sends_of(&f, &mut v, 140, arms);
+    assert_eq!(sent.len(), ASK_TRIES as usize, "{sent:?}");
+    // PX4 arms: nothing more is sent.
+    f.armed = true;
+    assert!(sends_of(&f, &mut v, 200, arms).is_empty());
+}
+
+/// An acknowledged command is not sent again at once (PX4 has it); if its result does not show, it is asked again later.
+#[test]
+fn an_acknowledged_command_waits_for_its_result_and_is_asked_again_if_it_does_not_show() {
+    let (f, mut v) = about_to_engage();
+    assert_eq!(sends_of(&f, &mut v, 1, set_mode_offboard).len(), 1);
+    f.ack(MavCmd::MAV_CMD_DO_SET_MODE, MavResult::MAV_RESULT_ACCEPTED);
+    assert!(sends_of(&f, &mut v, 25, set_mode_offboard).is_empty(), "accepted: nothing for the next 2.5 s");
+    assert!(!sends_of(&f, &mut v, 15, set_mode_offboard).is_empty(), "the mode never showed: asked again");
+}
+
+/// A refusal is said, and the command is not sent again for ASK_QUIET_S.
+#[test]
+fn a_refused_command_is_said_and_left_alone_for_a_while() {
+    let (f, mut v) = about_to_engage();
+    assert_eq!(sends_of(&f, &mut v, 1, set_mode_offboard).len(), 1);
+    f.ack(MavCmd::MAV_CMD_DO_SET_MODE, MavResult::MAV_RESULT_DENIED);
+    assert!(sends_of(&f, &mut v, 90, set_mode_offboard).is_empty(), "9 s of quiet");
+    let said = v.last_problem.clone().unwrap_or_default();
+    assert!(said.contains("MAV_CMD_DO_SET_MODE") && said.contains("MAV_RESULT_DENIED"), "{said}");
+    assert!(!sends_of(&f, &mut v, 30, set_mode_offboard).is_empty(), "asked again after the quiet");
+}
+
+/// "Not now" is no refusal: the next try of the burst is the answer to it.
+#[test]
+fn a_command_that_is_temporarily_rejected_is_tried_again_at_the_usual_pace() {
+    let (f, mut v) = about_to_engage();
+    assert_eq!(sends_of(&f, &mut v, 1, set_mode_offboard).len(), 1);
+    f.ack(MavCmd::MAV_CMD_DO_SET_MODE, MavResult::MAV_RESULT_TEMPORARILY_REJECTED);
+    assert_eq!(sends_of(&f, &mut v, 12, set_mode_offboard).len(), 1, "asked again a second later");
+    assert!(v.last_problem.is_none());
+}
+
+/// Acks must not pile up: PX4 answers every command, and the brain asks for streams all the time.
+#[test]
+fn acks_are_kept_one_per_command_and_cannot_grow() {
+    let mut h = Heard::default();
+    let ap = MavHeader { system_id: 1, component_id: 1, sequence: 0 };
+    h.feed(&ap, &MavMessage::HEARTBEAT(HEARTBEAT_DATA { autopilot: MavAutopilot::MAV_AUTOPILOT_PX4, ..Default::default() }), 0.0);
+    for i in 0..10_000 {
+        let command = [MavCmd::MAV_CMD_DO_SET_MODE, MavCmd::MAV_CMD_COMPONENT_ARM_DISARM, MavCmd::MAV_CMD_SET_MESSAGE_INTERVAL][i % 3];
+        let result = if i < 9_990 { MavResult::MAV_RESULT_DENIED } else { MavResult::MAV_RESULT_ACCEPTED };
+        h.feed(&ap, &MavMessage::COMMAND_ACK(COMMAND_ACK_DATA { command, result }), i as f64);
+    }
+    assert_eq!(h.acks.len(), 3, "{:?}", h.acks);
+    assert!(h.acks.iter().all(|(_, r)| *r == MavResult::MAV_RESULT_ACCEPTED), "the latest answer stands: {:?}", h.acks);
+}

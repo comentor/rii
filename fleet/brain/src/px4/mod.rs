@@ -104,6 +104,8 @@ pub struct Heard {
     pub origin: Option<[f64; 3]>,
     pub landed_state: Option<MavLandedState>,
     pub battery_pct: Option<i8>,
+    /// What PX4 last answered to each command, one entry per command (a newer answer replaces the older), so it cannot grow
+    /// however many acks come. [`Px4::poll`] takes them every step.
     pub acks: Vec<(MavCmd, MavResult)>,
     /// Messages heard per kind since the last trace line: HEARTBEAT, LOCAL_POSITION_NED, GLOBAL_POSITION_INT, BATTERY_STATUS, EXTENDED_SYS_STATE.
     pub counts: [u32; 5],
@@ -154,7 +156,10 @@ impl Heard {
             MavMessage::EXTENDED_SYS_STATE(s) => self.landed_state = Some(s.landed_state),
             MavMessage::BATTERY_STATUS(b) if b.battery_remaining >= 0 => self.battery_pct = Some(b.battery_remaining),
             MavMessage::SYS_STATUS(s) if s.battery_remaining >= 0 && self.battery_pct.is_none() => self.battery_pct = Some(s.battery_remaining),
-            MavMessage::COMMAND_ACK(a) => self.acks.push((a.command, a.result)),
+            MavMessage::COMMAND_ACK(a) => {
+                self.acks.retain(|(c, _)| *c != a.command);
+                self.acks.push((a.command, a.result));
+            }
             _ => {}
         }
     }
@@ -216,8 +221,11 @@ pub struct Px4 {
     streamed: u32,
     last_hb: f64,
     last_ask: f64,
-    mode_asked: f64,
-    arm_asked: f64,
+    /// How the two commands that engage OFFBOARD (the mode, then arming) are going: [`Ask`].
+    ask_mode: Ask,
+    ask_arm: Ask,
+    /// The last thing PX4 refused or left unanswered, as it was said on stderr.
+    pub last_problem: Option<String>,
     land_sent: bool,
     /// Wall time NAV_LAND went out: if PX4 is not landing 6 s later (the command was refused or lost, e.g. right after
     /// arming), it is sent again instead of waiting for a touch-down that never comes.
@@ -236,6 +244,63 @@ pub struct Px4 {
 
 /// Rates asked of PX4, Hz: LOCAL_POSITION_NED, GLOBAL_POSITION_INT, BATTERY_STATUS, EXTENDED_SYS_STATE, HEARTBEAT.
 const STREAMS: [(u32, f32); 5] = [(32, 20.0), (33, 5.0), (147, 1.0), (245, 4.0), (0, 1.0)];
+
+/// The two commands that put the drone in OFFBOARD and arm it (`DO_SET_MODE`, `COMPONENT_ARM_DISARM`) are sent, and sent
+/// again every `ASK_RETRY_S`, until PX4 acknowledges them (`COMMAND_ACK` ACCEPTED or IN_PROGRESS) or its HEARTBEAT shows the
+/// mode or the armed flag: at most `ASK_TRIES` sends in one burst. A burst that gets no answer, and a refusal (DENIED,
+/// FAILED, UNSUPPORTED…), end in `ASK_QUIET_S` of quiet and one line on stderr; then the next burst begins, so a drone that
+/// cannot arm yet (a pre-arm check fails) is asked again, slowly, for as long as the brain wants it to fly. A command that
+/// was acknowledged but whose result does not show within `ASK_ACKED_WAIT_S` is asked again (an ack says "accepted", the
+/// HEARTBEAT says "done"). The other commands are not repeated by this: the stream requests until their data arrives, NAV_LAND
+/// by its own 6 s rule, the hand-over to POSCTL not at all (PX4's offboard-loss failsafe acts if it is lost).
+const ASK_RETRY_S: f64 = 1.0;
+const ASK_TRIES: u32 = 5;
+const ASK_QUIET_S: f64 = 10.0;
+const ASK_ACKED_WAIT_S: f64 = 3.0;
+
+/// How one such command is going.
+#[derive(Clone, Copy, Debug)]
+struct Ask {
+    /// Wall time of the latest send.
+    sent_at: f64,
+    /// Sends in the current burst.
+    tries: u32,
+    /// Nothing is sent before this wall time.
+    quiet_until: f64,
+    /// PX4 said ACCEPTED or IN_PROGRESS to a send of this burst.
+    acked: bool,
+}
+
+impl Ask {
+    const NEW: Ask = Ask { sent_at: f64::NEG_INFINITY, tries: 0, quiet_until: f64::NEG_INFINITY, acked: false };
+
+    /// Is a send due now? If it is, it is booked: the caller sends.
+    fn due(&mut self, wall: f64) -> bool {
+        if wall < self.quiet_until || (!self.acked && self.tries >= ASK_TRIES) {
+            return false;
+        }
+        if wall - self.sent_at < if self.acked { ASK_ACKED_WAIT_S } else { ASK_RETRY_S } {
+            return false;
+        }
+        if self.acked {
+            // It was acknowledged and the result never showed: a new burst.
+            (self.acked, self.tries) = (false, 0);
+        }
+        self.tries += 1;
+        self.sent_at = wall;
+        true
+    }
+
+    /// The burst is over (refused, or out of tries): quiet for `ASK_QUIET_S`, then a new burst.
+    fn go_quiet(&mut self, wall: f64) {
+        *self = Ask { quiet_until: wall + ASK_QUIET_S, ..Ask::NEW };
+    }
+
+    /// Every try of the burst went out and the last one has had its second: nobody answered.
+    fn ran_out(&self, wall: f64) -> bool {
+        !self.acked && self.tries >= ASK_TRIES && wall - self.sent_at >= ASK_RETRY_S
+    }
+}
 
 /// Where on a hub's pad area drone `id` stands, as metres east and north of the pad centre. Every drone has its own
 /// spot at every hub, so two drones never land on one spot whatever the order they come home in (the pad auction
@@ -298,8 +363,9 @@ impl Px4 {
             streamed: 0,
             last_hb: f64::NEG_INFINITY,
             last_ask: f64::NEG_INFINITY,
-            mode_asked: f64::NEG_INFINITY,
-            arm_asked: f64::NEG_INFINITY,
+            ask_mode: Ask::NEW,
+            ask_arm: Ask::NEW,
+            last_problem: None,
             land_sent: false,
             land_at: f64::NEG_INFINITY,
             was_on_ground: None,
@@ -421,27 +487,60 @@ impl Px4 {
         self.engage(wall);
     }
 
-    /// After ten setpoints: OFFBOARD, then arm. Asked again once a second until PX4 does it.
+    /// After ten setpoints: OFFBOARD, then arm. Each is asked again until PX4 acknowledges it or shows it (see [`Ask`]).
     fn engage(&mut self, wall: f64) {
         let (main, _) = px4_mode(self.heard.custom_mode);
         if self.streamed < 10 {
             return;
         }
+        if self.streamed == 10 {
+            // The first setpoint past the gate: a new engagement starts with new books, whatever the last one left.
+            (self.ask_mode, self.ask_arm) = (Ask::NEW, Ask::NEW);
+        }
         if main != MAIN_OFFBOARD {
-            if wall - self.mode_asked >= 1.0 {
-                self.mode_asked = wall;
+            if self.ask_mode.due(wall) {
                 self.command(MavCmd::MAV_CMD_DO_SET_MODE, [1.0, MAIN_OFFBOARD as f32, 0.0, 0.0, 0.0, 0.0, 0.0]);
             }
             return;
         }
         if !self.heard.armed {
-            if wall - self.arm_asked >= 1.0 {
-                self.arm_asked = wall;
+            if self.ask_arm.due(wall) {
                 self.command(MavCmd::MAV_CMD_COMPONENT_ARM_DISARM, [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
             }
             return;
         }
         self.engaged = true;
+    }
+
+    /// What PX4 answered to the commands of [`Ask`] (the acks this step brought), and a burst that nobody answered.
+    fn settle_asks(&mut self, wall: f64) {
+        let mut said: Vec<String> = vec![];
+        for (command, result) in std::mem::take(&mut self.heard.acks) {
+            let ask = match command {
+                MavCmd::MAV_CMD_DO_SET_MODE => &mut self.ask_mode,
+                MavCmd::MAV_CMD_COMPONENT_ARM_DISARM => &mut self.ask_arm,
+                _ => continue,
+            };
+            match result {
+                MavResult::MAV_RESULT_ACCEPTED | MavResult::MAV_RESULT_IN_PROGRESS => ask.acked = true,
+                // "Not now": the next try of the burst is the answer to it.
+                MavResult::MAV_RESULT_TEMPORARILY_REJECTED => {}
+                refused => {
+                    ask.go_quiet(wall);
+                    said.push(format!("PX4 answered {command:?} with {refused:?}; asking again in {ASK_QUIET_S} s"));
+                }
+            }
+        }
+        for (command, ask) in [(MavCmd::MAV_CMD_DO_SET_MODE, &mut self.ask_mode), (MavCmd::MAV_CMD_COMPONENT_ARM_DISARM, &mut self.ask_arm)] {
+            if ask.ran_out(wall) {
+                ask.go_quiet(wall);
+                said.push(format!("PX4 did not accept {command:?} in {ASK_TRIES} tries; asking again in {ASK_QUIET_S} s"));
+            }
+        }
+        for line in said {
+            eprintln!("px4 d{}: {line}", self.id);
+            self.last_problem = Some(line);
+        }
     }
 
     /// The setpoint height for a leg to (x, y) at `agl`: the asked height over the target, and
@@ -487,6 +586,7 @@ impl Vehicle for Px4 {
         for (h, m) in &msgs {
             self.heard.feed(h, m, wall);
         }
+        self.settle_asks(wall);
         if wall - self.last_hb >= 1.0 {
             self.last_hb = wall;
             let hb = MavMessage::HEARTBEAT(HEARTBEAT_DATA {
@@ -681,6 +781,8 @@ impl Vehicle for Px4 {
         self.human_forced = on;
         self.engaged = false;
         self.streamed = 0;
+        // New books at both ends of a take-over: the answer to its own DO_SET_MODE (POSCTL) is not about OFFBOARD.
+        (self.ask_mode, self.ask_arm) = (Ask::NEW, Ask::NEW);
         self.land_sent = false;
         self.hold = None;
         if on {

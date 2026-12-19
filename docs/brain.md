@@ -242,7 +242,7 @@ twin test holds the deterministic bound. Not fixed: a bidder would need a term f
 
 `pixi run test` (all crates). Brain-specific:
 
-- unit (40 in the library, 3 in the binary: the silent-drone watcher, brain.toml, the drone and mesh numbers): wire
+- unit (46 in the library, 3 in the binary: the silent-drone watcher, brain.toml, the drone and mesh numbers): wire
   (clock shift, order across restarts, drops, the gate), hub (pad numbering, charge timer,
   overbooking, silent drone forgotten), mesh, vehicle (pad fill order, gusts across restarts, takeover state
   across a restart), detector, px4 geo (baylib reference numbers, bc.json against the site), px4 against a scripted PX4 (see below).
@@ -285,10 +285,20 @@ send that fails is reported on stderr (the first one, then at most one per 10 s)
 LOCAL_POSITION_NED 20 Hz, GLOBAL_POSITION_INT 5 Hz, BATTERY_STATUS 1 Hz, EXTENDED_SYS_STATE 4 Hz,
 HEARTBEAT 1 Hz; `REQUEST_MESSAGE GPS_GLOBAL_ORIGIN` until the origin arrives;
 `SET_POSITION_TARGET_LOCAL_NED` (position + velocity feed-forward, accel and yaw masked) at every step;
-`DO_SET_MODE` OFFBOARD and `COMPONENT_ARM_DISARM` (each once a second until acknowledged, after at least
-10 setpoints); `NAV_LAND` once. **Reads:** HEARTBEAT (mode, armed, system_status), LOCAL_POSITION_NED,
+`DO_SET_MODE` OFFBOARD and `COMPONENT_ARM_DISARM` after at least 10 setpoints (repeated, see the next paragraph);
+`NAV_LAND` (again after 6 s if PX4 is not landing by then). **Reads:** HEARTBEAT (mode, armed, system_status), LOCAL_POSITION_NED,
 GLOBAL_POSITION_INT, GPS_GLOBAL_ORIGIN, EXTENDED_SYS_STATE (landed state), BATTERY_STATUS, COMMAND_ACK.
 Only component 1 of the first PX4 system heard counts; anything else is ignored.
+**Commands that must be done.** `DO_SET_MODE` OFFBOARD and `COMPONENT_ARM_DISARM` are sent again every second until PX4
+acknowledges them (`COMMAND_ACK` ACCEPTED or IN_PROGRESS) or its HEARTBEAT shows the mode or the armed flag, at most 5 sends in a
+burst. A burst that nobody answers, and a refusal (DENIED, FAILED, UNSUPPORTED and the like), end in 10 s of quiet and one line
+on stderr (`px4 d<N>: PX4 answered ...` or `... did not accept ... in 5 tries`); then a new burst begins, so a drone that cannot
+arm yet (a pre-arm check fails) is asked again, slowly, for as long as the brain wants it to fly. TEMPORARILY_REJECTED is "not
+now": the next send of the burst is the answer. A command that was acknowledged but whose result does not show within 3 s is
+asked again. The acks are kept one per command (a newer one replaces the older), so they cannot pile up. Not repeated by
+this rule: the stream requests (until their data comes), the hand-over to POSCTL (PX4's offboard-loss failsafe acts if it is
+lost). Tested against the scripted PX4 only (`a_command_nobody_answers_is_repeated_in_a_burst_and_not_for_ever` and the five tests
+next to it in `px4/tests.rs`); how a real PX4 answers a refused arming was not flown.
 **Observed stream rates** (`hz[...]` in the trace): HEARTBEAT 1.0, LOCAL_POSITION_NED 20.0,
 GLOBAL_POSITION_INT 4.8-5.0, BATTERY_STATUS 1.0, EXTENDED_SYS_STATE 4.0-4.3 Hz, as requested.
 
