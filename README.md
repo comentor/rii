@@ -132,7 +132,11 @@ With `--direct` (a fleet without hubs) it does connect to each drone and sends t
 A rollout ends in `green`, `held` (the canary cannot run the release, so nothing was written), `red-preflight`, `rolled-back`, `partial` or
 `failed`. `rii rollout` exits with the verdict: `0` green, `3` red-preflight, `4` rolled-back, `5` held, `6` partial, `7` failed.
 `1` is an error (rii could not do it) and `2` a bad argument. A rollout of what every drone already runs ("nothing to roll out") is
-green, so it exits `0`. Every rollout leaves a record in `rollouts/<N>.json`. `--direct` keeps the older push path (the CLI commands each
+green, so it exits `0`. Every rollout that gets a number leaves a record in `rollouts/<N>.json`, whichever way it ends: an error
+before the first wave (a project that cannot be read, a fleet with no drones, a wave plan that is refused, a pre-flight that cannot
+start) is written into the record as `failed` with its reason, and the exit code is still `1`. A command refused before that (a bad
+argument, an unreadable `fleet.toml` or `rollouts/` folder) leaves none, and a `rii` that is killed leaves the record `running`
+(`docs/limits.md`). `--direct` keeps the older push path (the CLI commands each
 drone), for a fleet without hubs. `fleet/rii/tests/hubs.rs` checks that the pull path opens no connection from the CLI to a drone. How a release is described,
 the fleet policy and every pixi call the code makes: [`docs/releases.md`](docs/releases.md). The design:
 [`docs/rii.md`](docs/rii.md) and [`docs/interfaces.md`](docs/interfaces.md).

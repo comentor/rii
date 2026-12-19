@@ -382,3 +382,83 @@ async fn the_preflight_does_not_block_the_runtime_while_the_twin_flies() {
     let during = ticks.lock().unwrap().iter().filter(|t| **t > start && **t < end).count();
     assert!(during >= 10, "the runtime stood still while the twin flew: {during} ticks in {:.2} s", end - start);
 }
+
+/// The records in `rollouts/`, by number: (n, verdict, reason, kind, kinds of the steps).
+fn records_of(fleet: &Fleet) -> Vec<rii::Record> {
+    let dir = fleet.dir.join("rollouts");
+    let mut v: Vec<rii::Record> = std::fs::read_dir(&dir)
+        .map(|d| d.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "json")).map(|e| serde_json::from_str(&std::fs::read_to_string(e.path()).unwrap()).unwrap()).collect())
+        .unwrap_or_default();
+    v.sort_by_key(|r| r.n);
+    v
+}
+
+/// Every rollout that gets a number leaves its record, also when it stops before the first wave: the record says
+/// `failed` and why, and the error is still the error (the CLI exits `1` on it, not `7`).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollout_that_stops_before_its_first_wave_leaves_a_failed_record_with_the_reason() {
+    let tmp = TempDir::new().unwrap();
+    let (fleet, good, _) = fleet(&tmp, 1).await;
+    assert!(records_of(&fleet).is_empty());
+
+    // 1: a project folder that is not there
+    let e = rollout(&fleet, &opts(tmp.path().join("no-such-project"), None)).await.unwrap_err();
+    // 2: a model file that is not there
+    let e2 = rollout(&fleet, &opts(good.clone(), Some(tmp.path().join("no-such.onnx")))).await.unwrap_err();
+    // 3: a wave plan that is refused
+    let mut o = opts(good.clone(), None);
+    o.waves = Some(vec![0]);
+    let e3 = rollout(&fleet, &o).await.unwrap_err();
+    // 4: a project that has no entrypoint
+    let broken = tmp.path().join("broken");
+    std::fs::create_dir_all(&broken).unwrap();
+    std::fs::write(broken.join("pixi.toml"), "[tool.rii]\n").unwrap();
+    let e4 = rollout(&fleet, &opts(broken, None)).await.unwrap_err();
+
+    let recs = records_of(&fleet);
+    assert_eq!(recs.iter().map(|r| r.n).collect::<Vec<_>>(), vec![1, 2, 3, 4], "each took the next number");
+    for (r, (e, kind)) in recs.iter().zip([(&e, "code"), (&e2, "model"), (&e3, "code"), (&e4, "code")]) {
+        assert_eq!((r.verdict.as_str(), r.kind.as_str()), ("failed", kind), "rollout {}", r.n);
+        assert_eq!(r.reason.as_deref(), Some(format!("{e:#}").as_str()), "the record says why, as the error does");
+        assert!(r.finished > 0.0, "{}: it is finished, not `running`", r.n);
+        assert_eq!(r.steps.last().map(|s| s.kind.as_str()), Some("rollout.failed"));
+    }
+    assert!(format!("{e:#}").contains("no-such-project"), "{e:#}");
+    assert!(format!("{e3:#}").contains("a wave of 0"), "{e3:#}");
+}
+
+/// A fleet without drones has nothing to roll out to; that is a failed rollout with a record, not a silent no-op.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollout_on_a_fleet_without_drones_leaves_a_failed_record() {
+    let tmp = TempDir::new().unwrap();
+    let hub = agent(tmp.path(), "hub", Kind::Hub, 0).await;
+    let fleet = Fleet::new(tmp.path().to_path_buf(), vec![hub], TOKEN.into());
+    let good = project(tmp.path(), "good", "0.25");
+    let e = rollout(&fleet, &opts(good, None)).await.unwrap_err();
+    assert!(format!("{e:#}").contains("no drones"), "{e:#}");
+    let recs = records_of(&fleet);
+    assert_eq!(recs.len(), 1);
+    assert_eq!((recs[0].n, recs[0].verdict.as_str()), (1, "failed"));
+    assert!(recs[0].reason.as_deref().is_some_and(|r| r.contains("no drones")), "{:?}", recs[0].reason);
+}
+
+/// A pre-flight that cannot even start the twin ends the rollout as `failed`, with the reason, and says so once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_preflight_that_cannot_start_the_twin_fails_the_record_once() {
+    let tmp = TempDir::new().unwrap();
+    let (fleet, _, _) = fleet(&tmp, 1).await;
+    let next = project(tmp.path(), "next", "0.30");
+    let mut toml = std::fs::read_to_string(next.join("pixi.toml")).unwrap();
+    toml.push_str("[tool.rii.preflight]\ncandidate = \"v1\"\nseeds = 1\nminutes = 1\n");
+    std::fs::write(next.join("pixi.toml"), toml).unwrap();
+    let mut o = opts(next, None);
+    o.skip_preflight = false;
+    o.twin = Some(tmp.path().join("no-such-twin"));
+    let e = rollout(&fleet, &o).await.unwrap_err();
+    assert!(format!("{e:#}").contains("cannot run the twin"), "{e:#}");
+    let recs = records_of(&fleet);
+    assert_eq!(recs.len(), 1);
+    assert_eq!((recs[0].verdict.as_str(), recs[0].reason.as_deref()), ("failed", Some(format!("{e:#}").as_str())));
+    assert_eq!(recs[0].steps.iter().filter(|s| s.kind == "rollout.failed").count(), 1, "{:?}", recs[0].steps);
+    assert!(recs[0].steps.iter().any(|s| s.kind == "preflight.start"));
+}

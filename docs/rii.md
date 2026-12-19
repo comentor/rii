@@ -152,7 +152,11 @@ refused (wrong name, hash that differs, pixi failure) leaves nothing on the devi
    that names the drone and its state). The following waves do not start, and the report lists every red
    check: number, bound. After a code rollback `rii` waits for the first report of the old release and prints
    what it runs on.
-5. The record is written to `rollouts/<N>.json`.
+5. The record is written to `rollouts/<N>.json`. It is opened as soon as the number is taken, before the project is
+   read, so a rollout that stops early (a project that cannot be read, a fleet with no drones, a wave plan that is
+   refused, a pre-flight that cannot start) leaves a `failed` record with the reason, and `rii rollout` exits `1` as
+   before. Only a command refused before that (a bad argument, an unreadable `fleet.toml`, a `rollouts/` folder that
+   cannot be read, so that no number can be told) leaves none.
 
 A number the report does not carry is `skipped` and never counts as green. Numbers a payload must
 report are named in its `[tool.rii] require`; a missing one is RED. A report with no numbers at all

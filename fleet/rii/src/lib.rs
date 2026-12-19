@@ -859,31 +859,14 @@ pub async fn rollout(fleet: &Fleet, opts: &RolloutOpts) -> Result<Record> {
         }
     };
     let waves = plan_waves(opts.waves.as_deref(), cfg.waves.as_deref(), drones.len())?;
-    let n = list_rollouts(fleet)?.next_n();
-    let rec = Record {
-        n,
-        kind: if is_model { "model" } else { "code" }.into(),
-        artifact: id.clone(),
-        project: opts.payload.display().to_string(),
-        started: now(),
-        finished: 0.0,
-        waves: waves.clone(),
-        preflight: String::new(),
-        preflight_checks: vec![],
-        steps: vec![],
-        verdict: "failed".into(),
-        reason: None,
-        canary: None,
-        canary_checks: vec![],
-        devices: vec![],
-        sortie_timeout_seconds: cfg.sortie_timeout_seconds,
-        install_timeout_seconds: cfg.install_timeout_seconds,
-        dock_timeout_seconds: cfg.dock_timeout_seconds,
-    };
+    run.rec.artifact = id.clone();
+    run.rec.waves = waves.clone();
+    run.rec.sortie_timeout_seconds = cfg.sortie_timeout_seconds;
+    run.rec.install_timeout_seconds = cfg.install_timeout_seconds;
+    run.rec.dock_timeout_seconds = cfg.dock_timeout_seconds;
     // What the release needs of a device (code only: a model does not change the environment). A
     // project that cannot be read for it is an error before anything happens.
-    let requires = if is_model { None } else { Some(rii_proto::facts::requirements(&opts.payload, &cfg.requires.clone().unwrap_or_default(), cfg.environment.as_deref())?) }.filter(|(r, _)| !r.is_empty());
-    let mut run = Run { fleet, rec, quiet: opts.quiet, direct: opts.direct, requires, held: vec![], facts: BTreeMap::new() };
+    run.requires = if is_model { None } else { Some(rii_proto::facts::requirements(&opts.payload, &cfg.requires.clone().unwrap_or_default(), cfg.environment.as_deref())?) }.filter(|(r, _)| !r.is_empty());
     run.step("", "rollout.start", format!("rollout {n}: {} {id}, waves {waves:?}", if is_model { "model" } else { "code" }));
 
     let pf = cfg.preflight.clone().unwrap_or_default();
@@ -896,6 +879,55 @@ pub async fn rollout(fleet: &Fleet, opts: &RolloutOpts) -> Result<Record> {
         // Only a model rollout flies boats. A code rollout keeps the world of its pre-flight (no
         // boats), so the canary judges the code alone: one thing changes per rollout.
         light: if is_model { opts.light.clone().or(pf.light).unwrap_or_else(|| "day".into()) } else { String::new() },
+    // The number comes first: from here on the rollout leaves a record whichever way it ends. An error before the
+    // first wave (a project that cannot be read, a fleet with no drones, a wave plan that is refused) is written into
+    // the record as `failed`, with its reason, and is still returned as the error it is. Only a rollouts folder that
+    // cannot be read stops it earlier: without it there is no telling which number is free.
+    let n = list_rollouts(fleet)?.next_n();
+    let rec = Record {
+        n,
+        kind: if opts.model.is_some() { "model" } else { "code" }.into(),
+        artifact: String::new(),
+        project: opts.payload.display().to_string(),
+        started: now(),
+        finished: 0.0,
+        waves: vec![],
+        preflight: String::new(),
+        preflight_checks: vec![],
+        steps: vec![],
+        verdict: "failed".into(),
+        reason: None,
+        canary: None,
+        canary_checks: vec![],
+        devices: vec![],
+        sortie_timeout_seconds: None,
+        install_timeout_seconds: None,
+        dock_timeout_seconds: None,
+    };
+    let mut run = Run { fleet, rec, quiet: opts.quiet, direct: opts.direct, requires: None, held: vec![], facts: BTreeMap::new() };
+    let ended = rollout_run(&mut run, opts).await;
+    match ended {
+        Ok(()) => Ok(run.rec),
+        Err(e) => {
+            // A rollout that did not get to say how it ended (`finished` is set by the save that says it).
+            if run.rec.finished == 0.0 {
+                run.rec.verdict = "failed".into();
+                run.rec.reason = Some(format!("{e:#}"));
+                run.step("", "rollout.failed", format!("FAILED — {e:#}"));
+                if let Err(w) = run.save() {
+                    return Err(anyhow!("{e:#} (and the record rollouts/{n}.json could not be written: {w:#})"));
+                }
+            }
+            Err(e)
+        }
+    }
+}
+
+/// The rollout itself, on the record that `rollout` has opened: what becomes known (the artifact, the waves, the
+/// timeouts) is put into it as it does. An error that is returned has not been recorded yet.
+async fn rollout_run(run: &mut Run<'_>, opts: &RolloutOpts) -> Result<()> {
+    let fleet = run.fleet;
+    let n = run.rec.n;
     };
 
     if is_model {
@@ -907,36 +939,25 @@ pub async fn rollout(fleet: &Fleet, opts: &RolloutOpts) -> Result<Record> {
     } else {
         // The candidate flies in the place of the drone that will be the canary.
         let canary = if opts.direct { drones[0] } else { expected_canary(fleet, &drones, &id).await };
-        match preflight(&mut run, opts, &cfg, &scenario, canary.index.max(1) as usize, drones.len()).await {
-            Ok(true) => {}
-            Ok(false) => {
-                run.rec.verdict = "red-preflight".into();
-                run.step("", "rollout.not_started", "the rollout did not start; no device was touched");
-                run.save()?;
-                return Ok(run.rec);
-            }
-            Err(e) => {
-                // The record must not stay `running`: it says why it stopped.
-                run.rec.verdict = "failed".into();
-                run.rec.reason = Some(format!("{e:#}"));
-                run.step("", "rollout.failed", format!("FAILED — {e:#}"));
-                run.save()?;
-                return Err(e);
-            }
+        // An error here is returned and recorded as `failed` by `rollout`: the record does not stay `running`.
+        if !preflight(run, opts, &cfg, &scenario, canary.index.max(1) as usize, drones.len()).await? {
+            run.rec.verdict = "red-preflight".into();
+            run.step("", "rollout.not_started", "the rollout did not start; no device was touched");
+            run.save()?;
+            return Ok(());
         }
     }
 
-    let outcome = waves_loop(&mut run, &drones, &cfg, &waves, is_model, &bytes, &id, &model_name, &mut scenario).await;
+    let outcome = waves_loop(run, &drones, &cfg, &waves, is_model, &bytes, &id, &model_name, &mut scenario).await;
     if let Err(e) = outcome {
         run.rec.verdict = "failed".into();
         run.rec.reason = Some(format!("{e:#}"));
         run.step("", "rollout.failed", format!("FAILED — {e:#}"));
     }
     if !opts.direct {
-        snapshot(&mut run, &drones).await;
+        snapshot(run, &drones).await;
     }
-    run.save()?;
-    Ok(run.rec)
+    run.save()
 }
 
 /// The artifact to one drone: the install command (it fetches from its hub), or with --direct the bytes.
