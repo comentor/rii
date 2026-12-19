@@ -16,6 +16,8 @@ use std::sync::{Arc, Mutex};
 use tempfile::TempDir;
 use tokio::task::JoinHandle;
 
+mod common;
+
 const TOKEN: &str = "test-token-123";
 
 const PAYLOAD: &str = r#"#!/bin/sh
@@ -143,6 +145,7 @@ struct World {
     hubs: [Hub; 2],
     drones: Vec<Drone>,
     good: String,
+    _slot: tokio::sync::SemaphorePermit<'static>, // see common/mod.rs: only a few worlds run at once
 }
 
 async fn world() -> World {
@@ -150,6 +153,7 @@ async fn world() -> World {
 }
 
 async fn world_n(n: u32) -> World {
+    let slot = common::a_slot_for_one_world().await;
     let tmp = TempDir::new().unwrap();
     let (a, b) = (hub(tmp.path(), "hub-a").await, hub(tmp.path(), "hub-b").await);
     let mut drones = vec![];
@@ -165,7 +169,7 @@ async fn world_n(n: u32) -> World {
         fleet.send_release(&d.dev, &bytes, &good, true).await.unwrap();
         d.log.lock().unwrap().clear();
     }
-    let w = World { tmp, fleet, hubs: [a, b], drones, good };
+    let w = World { tmp, fleet, hubs: [a, b], drones, good, _slot: slot };
     // Wait until the hubs know every drone runs `good` (the agents report on their own).
     for d in &w.drones {
         let want = Some(w.good.clone());
