@@ -160,7 +160,7 @@ Files in `$RII_WORK` (`<root>/work/`):
 | File | Written by | Format |
 |---|---|---|
 | `health.json` | payload, after every sortie | `Health`: `release, model, sortie, at, stub, numbers{name: number\|null}, versions{lib: version}, env_prefix, note` |
-| `docked` | payload (or `POST /dock`) | `1` or `0`. Only `1` is docked; an empty, half-written or any other content is unknown and counts as not docked, so the payload writes it atomically (write a temporary file, then rename; `brain` and `brain-stub` do). No file: the payload has no pad and counts as docked |
+| `docked` | payload (or `POST /dock`) | `1` or `0`. Only `1` is docked; an empty, half-written or any other content is unknown and counts as not docked, so the payload writes it atomically (write a temporary file, then rename; `brain` does). No file: the payload has no pad and counts as docked |
 | `scenario.json` | agent (`PUT /scenario`) | `Scenario`: `wind, gust, seed, minutes, peers, light` |
 | `run.log` | agent | the payload's stdout and stderr, with the agent's own lines |
 | `vehicle.json` | payload — **planned: no payload writes it yet** | any JSON object; read by `GET /system` and passed on as it is. Suggested keys: `simulated` (bool, required in spirit: say whether the vehicle is real), `source` (`px4-sitl`, `px4`, `twin`, …), `airframe` (e.g. `x500`; it picks the UI icon, §8), `autopilot {name, version, git}`, `gps {fix, satellites}`, `ekf {ok, flags}`, `battery {voltage, remaining}`, `link {px4, gcs}` |
