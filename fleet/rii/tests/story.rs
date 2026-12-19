@@ -285,9 +285,10 @@ fn alive(pid: i64) -> bool {
 
 /// Stopping the story's agents stops the brains they started, in order. The drones fly the real `brain` at time scale 30. On
 /// SIGTERM the agent stops its payload and the brain says it is stopped (into `work/run.log`, which the agent keeps); on SIGKILL
-/// (what `Agents::drop` did before it sent SIGTERM first) nobody asks the brain to stop, and it ends only when its next line to
-/// the closed pipe fails. That also ended it within 2 s when measured (so no brain was left flying), which is why this test looks
-/// for the brain's own «stopped» line as well as for the process: the line is what fails without SIGTERM first.
+/// (what `Agents::drop` did before it sent SIGTERM first) nobody asks the brain to stop: with that drop the test fails, the
+/// four brains of the world were still flying 5 s after their agents were killed (and gone a minute later, probably when a line to
+/// the closed pipe failed). The test waits until the brain has said it is up: an earlier version dropped the agents at once,
+/// while the brain was still starting, and passed with the SIGKILL drop too (probably the brain ended on its first line to the closed pipe).
 #[tokio::test(flavor = "multi_thread")]
 async fn dropping_the_agents_stops_the_brains_they_started() {
     let w = world().await;
