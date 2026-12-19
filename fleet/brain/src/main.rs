@@ -514,7 +514,7 @@ fn run_drone(cli: &Cli, toml: BrainToml, clock: Clock, site: Arc<patrol_core::Si
             bay.align_site(&h.name, h.x, h.y)?;
             let (rx, tx) = udp_link(&url, id)?;
             println!("{device}: px4 backend on {url}, PX4 system {id}, spawn pad top {:.2} m", bay.spawn_top);
-            let cfg = Px4Cfg { params: params.clone(), bay, charge_s, min_agl: cli.min_agl, battery_from_px4: cli.px4_battery, target_system: id, link_timeout_s: 3.0 };
+            let cfg = Px4Cfg { params: params.clone(), bay, charge_s, min_agl: cli.min_agl, battery_from_px4: cli.px4_battery, target_system: id, link_timeout_s: 3.0, pos_timeout_s: 3.0 };
             Box::new(Px4::new(cfg, site.clone(), id, rx, tx, monotonic()))
         }
     };

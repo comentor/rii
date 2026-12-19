@@ -95,6 +95,9 @@ pub struct Heard {
     pub critical: bool,
     /// x, y, z (NED, m) and vx, vy, vz.
     pub local: Option<[f64; 6]>,
+    /// Wall seconds of the latest LOCAL_POSITION_NED that held numbers: a sample with a NaN in it does not move it, so
+    /// `at` (any message) and this tell a live link from a live position.
+    pub local_at: Option<f64>,
     /// lat, lon (deg), alt (m above the sea), relative alt (m).
     pub global: Option<[f64; 4]>,
     /// PX4's local-frame reference: lat, lon (deg), alt (m).
@@ -136,11 +139,14 @@ impl Heard {
                 self.critical = matches!(hb.system_status, MavState::MAV_STATE_CRITICAL | MavState::MAV_STATE_EMERGENCY);
             }
             MavMessage::LOCAL_POSITION_NED(p) => {
-                // PX4 sends NaN while its estimate is invalid. Such a sample is dropped (the last good one stays; the
-                // link still counts as alive): a NaN position would reach the brain's sorting and its auction.
+                // PX4 sends NaN while its estimate is invalid. Such a sample is dropped: a NaN position would reach the
+                // brain's sorting and its auction. The last good one stays, and so does its age (`local_at`): the link is
+                // alive, the position is not, and `Px4::state` stops calling the vehicle ready once that has lasted
+                // `Px4Cfg::pos_timeout_s`.
                 let v = [p.x as f64, p.y as f64, p.z as f64, p.vx as f64, p.vy as f64, p.vz as f64];
                 if v.iter().all(|x| x.is_finite()) {
                     self.local = Some(v);
+                    self.local_at = Some(wall);
                 }
             }
             MavMessage::GLOBAL_POSITION_INT(g) => self.global = Some([g.lat as f64 * 1e-7, g.lon as f64 * 1e-7, g.alt as f64 * 1e-3, g.relative_alt as f64 * 1e-3]),
@@ -180,6 +186,10 @@ pub struct Px4Cfg {
     pub target_system: u8,
     /// Seconds without a message from PX4 before the link counts as lost.
     pub link_timeout_s: f64,
+    /// Seconds without a valid LOCAL_POSITION_NED (one with no NaN in it) before the vehicle is not ready, however alive
+    /// the link is: PX4 keeps sending HEARTBEATs and NaN positions while its estimate is invalid, and the last good
+    /// position must not stand for ever.
+    pub pos_timeout_s: f64,
 }
 
 pub struct Px4 {
@@ -333,6 +343,28 @@ impl Px4 {
         self.heard.at.is_some_and(|a| wall - a <= self.cfg.link_timeout_s)
     }
 
+    /// A valid position arrived within `pos_timeout_s`.
+    fn pos_fresh(&self, wall: f64) -> bool {
+        self.heard.local_at.is_some_and(|a| wall - a <= self.cfg.pos_timeout_s)
+    }
+
+    /// Why the vehicle is not ready (None: it is). The words hold no elapsed time, so they stay the same while the cause does.
+    fn why_not_ready(&self, wall: f64) -> Option<String> {
+        if self.heard.at.is_none() {
+            Some("PX4 has not been heard yet".into())
+        } else if !self.link_ok(wall) {
+            Some(format!("no message from PX4 for more than {} s (the link is lost)", self.cfg.link_timeout_s))
+        } else if self.heard.origin.is_none() {
+            Some("PX4 has not sent its local origin (GPS_GLOBAL_ORIGIN) yet".into())
+        } else if self.heard.local.is_none() {
+            Some("PX4 has sent no valid position yet".into())
+        } else if !self.pos_fresh(wall) {
+            Some(format!("no valid position from PX4 for more than {} s (the link is alive; PX4 sends NaN while its estimate is invalid)", self.cfg.pos_timeout_s))
+        } else {
+            None
+        }
+    }
+
     /// Site position, if PX4 has told where it is and where its frame is.
     fn site_pos(&self) -> Option<[f64; 3]> {
         let (l, o) = (self.heard.local?, self.heard.origin?);
@@ -424,6 +456,7 @@ impl Vehicle for Px4 {
         let wall = (self.wall)();
         let pos = self.site_pos();
         let ok = self.link_ok(wall);
+        let why_not_ready = self.why_not_ready(wall);
         let battery = match (self.cfg.battery_from_px4, self.heard.battery_pct) {
             (true, Some(b)) => b as f64 / 100.0,
             _ => self.body.battery,
@@ -437,7 +470,9 @@ impl Vehicle for Px4 {
             control: if self.human { Control::Human } else { Control::Brain },
             control_note: if self.human { self.human_note.clone() } else { format!("mode {}", mode_name(self.heard.custom_mode)) },
             link: if ok { "ok" } else if self.heard.at.is_some() { "lost" } else { "waiting" },
-            ready: ok && pos.is_some(),
+            // Ready = the link is alive, PX4 has said where its frame is, and a valid position came within `pos_timeout_s`.
+            ready: why_not_ready.is_none(),
+            why_not_ready,
             // Known limit: `lost` is the kinematic body's "battery ran out in the air" (`energy.empty`); PX4 never sets it. A
             // link that stays down shows as `link: "lost"` and `ready: false`: the brain stops deciding and gossiping (peers
             // drop it after `peer_timeout`), but the drone never marks itself lost and its telemetry keeps the last

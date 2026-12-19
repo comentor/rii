@@ -46,7 +46,7 @@ impl Fake {
         let (o, c) = (out.clone(), clock.clone());
         let tx: Tx = Box::new(move |m: &MavMessage| o.lock().unwrap().push(m.clone()));
         let wall = Box::new(move || *c.lock().unwrap());
-        let cfg = Px4Cfg { params: Params::default(), bay: bay(), charge_s: 90.0, min_agl: 30.0, battery_from_px4: false, target_system: 1, link_timeout_s: 3.0 };
+        let cfg = Px4Cfg { params: Params::default(), bay: bay(), charge_s: 90.0, min_agl: 30.0, battery_from_px4: false, target_system: 1, link_timeout_s: 3.0, pos_timeout_s: 3.0 };
         let px4 = Px4::new(cfg, site(), 1, rx.clone(), tx, wall);
         (Fake { rx, out, clock, mode: POSCTL, armed: false, landed: MavLandedState::MAV_LANDED_STATE_ON_GROUND, ned: [0.0; 3] }, px4)
     }
@@ -586,4 +586,140 @@ fn a_refused_land_command_is_sent_again_and_a_landing_is_left_alone() {
         let (_, out) = step(&f, &mut v, &Command::Land { hub: 0 });
         assert_eq!(nav_lands(&out), 0);
     }
+}
+
+// ───────────────────────────── a position that is not a position ─────────────────────────────
+
+/// PX4 keeps its link up and sends NaN positions while its estimate is invalid. The last good position must not stand for
+/// ever: after `pos_timeout_s` (3 s) without a valid one the vehicle is not ready, with the link still `ok`, and it says why.
+#[test]
+fn a_position_that_stays_invalid_makes_the_vehicle_not_ready_though_the_link_is_alive() {
+    let (mut f, mut v) = Fake::new();
+    step(&f, &mut v, &Command::Idle);
+    f.origin();
+    step(&f, &mut v, &Command::Idle);
+    assert!(v.state().ready && v.state().why_not_ready.is_none());
+
+    // The estimate goes invalid; heartbeats and every other message go on.
+    f.ned = [f64::NAN; 3];
+    for _ in 0..25 {
+        step(&f, &mut v, &Command::Idle);
+    }
+    let st = v.state();
+    assert!(st.ready, "2.6 s without a valid position is within the 3 s: {st:?}");
+    for _ in 0..10 {
+        step(&f, &mut v, &Command::Idle);
+    }
+    let st = v.state();
+    assert_eq!(st.link, "ok", "the link is alive");
+    assert!(!st.ready, "3.6 s without a valid position: {st:?}");
+    let why = st.why_not_ready.clone().expect("a cause is named");
+    assert!(why.contains("no valid position") && why.contains("3 s"), "{why}");
+    // The same words a second later: a drone can say them once.
+    for _ in 0..10 {
+        step(&f, &mut v, &Command::Idle);
+    }
+    assert_eq!(v.state().why_not_ready, Some(why));
+
+    // A valid position is enough to be ready again.
+    f.ned = [0.0; 3];
+    step(&f, &mut v, &Command::Idle);
+    let st = v.state();
+    assert!(st.ready && st.why_not_ready.is_none(), "{st:?}");
+}
+
+/// What the drone does about it: no decision, no gossip (so its peers drop it after `peer_timeout` and its sector is free
+/// to them), no new sector; the cause is said once, and said again as a different one; and when the position is back the
+/// drone decides again.
+#[test]
+fn a_drone_whose_position_stays_invalid_stops_gossiping_and_says_why_once() {
+    use crate::drone::{DroneCfg, DroneCore};
+    use patrol_core::{FleetMsg, Logic};
+
+    fn tick(f: &Fake, core: &mut DroneCore, now: &mut f64, say: bool) -> Vec<FleetMsg> {
+        if say {
+            f.say();
+        }
+        let out = core.tick(*now, 0.1, vec![]);
+        f.tick(0.1);
+        *now += 0.1;
+        out
+    }
+    fn said(core: &DroneCore, kind: &str) -> usize {
+        core.events.iter().filter(|e| e.kind == kind).count()
+    }
+
+    let (mut f, px4) = Fake::new();
+    let cfg = DroneCfg { id: 1, logic: Logic::V2StaleGreedy, params: Params::default(), wind: [0.0; 2], circle_s: 60.0, hub_charging: false, start_t: 0.0, release: None, backend: "px4", profile: None };
+    let mut core = DroneCore::new(cfg, site(), Box::new(px4), 0.0);
+    let mut now = 0.0;
+
+    // PX4 not heard, then heard but without its origin: nothing is decided, each cause is said once (`info`: a start-up).
+    for _ in 0..5 {
+        assert!(tick(&f, &mut core, &mut now, false).is_empty());
+    }
+    for _ in 0..5 {
+        assert!(tick(&f, &mut core, &mut now, true).is_empty());
+    }
+    assert_eq!(said(&core, "link.not_ready"), 2, "{:?}", core.events);
+    assert!(core.events.iter().filter(|e| e.kind == "link.not_ready").all(|e| e.level == "info"), "{:?}", core.events);
+    assert!(!core.state().ready && core.state().link == "ok", "the telemetry's link is this state: {:?}", core.state());
+
+    // On the pad, then up under OFFBOARD until the drone owns a sector.
+    f.origin();
+    for _ in 0..30 {
+        tick(&f, &mut core, &mut now, true);
+    }
+    assert_eq!(said(&core, "link.ready"), 1);
+    f.mode = OFFBOARD;
+    f.armed = true;
+    for _ in 0..5 {
+        tick(&f, &mut core, &mut now, true);
+    }
+    f.landed = MavLandedState::MAV_LANDED_STATE_IN_AIR;
+    f.ned = [0.0, 0.0, -60.0];
+    let mut owned = None;
+    for _ in 0..100 {
+        tick(&f, &mut core, &mut now, true);
+        owned = core.brain.claim().filter(|c| c.owned);
+        if owned.is_some() {
+            break;
+        }
+    }
+    let owned = owned.unwrap_or_else(|| panic!("no sector after take-off: phase {:?}, {:?}", core.brain.phase(), core.events));
+    let gossip: Vec<FleetMsg> = (0..20).flat_map(|_| tick(&f, &mut core, &mut now, true)).collect();
+    assert!(gossip.iter().any(|m| m.sector.map(|c| c.sector) == Some(owned.sector)), "it gossips its sector while it knows where it is");
+
+    // The position goes invalid; the link does not. Within the timeout the drone goes on.
+    let last_valid = now - 0.1;
+    f.ned = [f64::NAN; 3];
+    let early: Vec<FleetMsg> = (0..25).flat_map(|_| tick(&f, &mut core, &mut now, true)).collect();
+    assert!(!early.is_empty() && said(&core, "link.not_ready") == 2, "2.5 s are within the timeout");
+    // Past it: nothing is decided and nothing is gossiped, and the cause is said once, as a warning (the drone was ready).
+    let mut after = vec![];
+    let mut stopped_at = None;
+    for _ in 0..150 {
+        let out = tick(&f, &mut core, &mut now, true);
+        if stopped_at.is_none() && said(&core, "link.not_ready") == 3 {
+            stopped_at = Some(now - 0.1 - last_valid);
+        }
+        if stopped_at.is_some() {
+            after.extend(out);
+        }
+    }
+    let stopped_at = stopped_at.expect("the drone never said it had lost its position");
+    assert!((3.0..=3.6).contains(&stopped_at), "said {stopped_at:.1} s after the last valid position");
+    assert!(after.is_empty(), "no gossip after the timeout: {after:?}");
+    assert_eq!(said(&core, "link.not_ready"), 3, "said once: {:?}", core.events);
+    let e = core.events.iter().rev().find(|e| e.kind == "link.not_ready").unwrap();
+    assert!(e.level == "warn" && e.data["why"].as_str().is_some_and(|w| w.contains("no valid position")), "{e:?}");
+    assert_eq!(core.brain.claim(), Some(owned), "no new sector, no change of the old one: nothing was decided");
+    let st = core.state();
+    assert!(!st.ready && st.link == "ok" && st.why_not_ready.is_some(), "{st:?}");
+
+    // The position is back: the drone decides and gossips again, and says so once.
+    f.ned = [0.0, 0.0, -60.0];
+    let back: Vec<FleetMsg> = (0..20).flat_map(|_| tick(&f, &mut core, &mut now, true)).collect();
+    assert!(!back.is_empty());
+    assert_eq!(said(&core, "link.ready"), 2);
 }
