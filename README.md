@@ -197,7 +197,7 @@ fleet/                   Rust workspace
   patrol-core/             the patrol brain as a pure library: states, auctions, energy rule
   twin/                    the fast simulation: wind, gusts, mail delay and loss, boats, a detector emulation
   rii-proto/               types shared by CLI, agent and page: manifest, health, desired state, system report
-  rii-agent/               the device agent (hubs also keep desired states and reports); brain-stub
+  rii-agent/               the device agent (hubs also keep desired states and reports)
   rii/                     the CLI
   rii-ui/                  mission control: one local page in one binary
   brain/                   the real brain: Zenoh peers, a kinematic body or PX4 over MAVLink

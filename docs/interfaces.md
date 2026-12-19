@@ -41,7 +41,7 @@ Status words used below: **built** (exists and is tested), **planned** (named he
 | `POST /models/rollback` | `?to=<model id>` (optional) | `DeviceState` | the same for models |
 | `GET /health` | — | `Health` | the payload's latest `health.json`; `404` until it wrote one |
 | `POST /dock` | `?docked=true\|false` | `DeviceState` | writes `work/docked` (an operator's override; the payload normally writes it) |
-| `PUT /scenario` | JSON `Scenario` | `204` | writes `work/scenario.json`: wind, gust, seed, minutes, peers, light (for the brain stub) |
+| `PUT /scenario` | JSON `Scenario` | `204` | writes `work/scenario.json`: wind, gust, seed, minutes, peers, light (the brain reads seed at start and wind, gust and light at every take-off; `peers` and `minutes` are for the twin) |
 | `GET /logs` | `?tail=40&follow=true` | SSE, one log line per `data:` | the payload's and the agent's log (`work/run.log`), then live |
 | `GET /events` | `?tail=100&follow=true` | SSE, one JSON `FleetEvent` per `data:` | the agent's events (§5), the latest ones then live |
 | `GET /system` | `?packages=true\|false` (default true) | `SystemReport` | what the device is and runs (below) |
@@ -151,7 +151,7 @@ A payload that must not depend on the agent's shell ships a `pixi.lock` (an empt
 
 **Models.** Installing a model (`POST /models`, `POST /install?model=`) never restarts the payload. The
 current model is the last entry of `<root>/model-history.json` (a JSON array of ids; `[]` = no model) and
-its bytes are `<root>/models/<id>`; the payload reads both when it needs a model (`brain-stub` at start,
+its bytes are `<root>/models/<id>`; the payload reads both when it needs a model (`brain` at every take-off,
 `fleet/brain/src/detector.rs` through `ModelSource::RiiRoot`), and `RII_MODEL` is only what the history said when the
 payload was started. A model rollback is a change of that history, and the payload takes it up the same way.
 
@@ -197,7 +197,7 @@ Options (the head of scripts/ui.sh): `--fresh` (a clean local fleet: no releases
 token), `--replay DIR` (another twin run; default `out/ui/twin`, made once), `--no-replay`, `--zenoh`
 (the live flight plane; builds the `zenoh` feature), `--no-open`, `down` (stop the local fleet).
 
-**Profiles.** `--profile local` (default) is the local fleet with the stub brain; `--profile box` is mission control OF THE BOX
+**Profiles.** `--profile local` (default) is the local fleet (the real `brain`, one process per drone, on kinematic bodies); `--profile box` is mission control OF THE BOX
 (`scripts/fleet-box.sh ui run`): its own action buttons (`brain-px4` direct install on d2 d3 d4, rollouts `brain-px4-high` and
 `brain-px4-bad`, status, rollouts), the header says `GAZEBO · PX4 SITL` / `box agents`, a rollout is marked interrupted only after
 the release's own `sortie-timeout-seconds` + `dock-timeout-seconds` + `install-timeout-seconds` (+120 s; the record carries them) or 3000 s, never while the

@@ -299,7 +299,7 @@ carries the camera, so the swarm's camera coverage is still checked only in the 
 ## The default site, the operating point and the page's map
 
 - `patrol/DEFAULT_SITE` is the one place that names the default site directory (read by `twin::DEFAULT_SITE`,
-  `rii`, `brain-stub`, `scripts/env.sh`, `patrol/view.py`). Change the default there only.
+  `rii`, `brain`, `scripts/env.sh`, `patrol/view.py`). Change the default there only.
 - `patrol/site-bc/site.json` carries `name`, `attribution`, the `patrol` operating point (`agl_m`, `swath_m`,
   `fresh_target_s`) and `ortho` (`margin_m`, `px`). The twin and `rii-ui` apply the operating point; flags win.
 - `patrol/site-bc/ortho.py` cuts `ortho.jpg` (the site square plus a margin, 1 m/px, about 0.5 MB) from the

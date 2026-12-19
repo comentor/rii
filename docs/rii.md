@@ -13,8 +13,10 @@ A release is a pixi manifest + lock + entrypoint; the schema here (`[tool.rii]` 
   no release signing, no encryption (a private network is assumed), and no dashboard for a remote operator: mission
   control (`pixi run ui`, `fleet/rii-ui`) is one page on `127.0.0.1` with no login. A device that has lost
   contact catches up to the desired state by itself when it docks (section "Pull").
-- **A stub brain.** The drones run `brain-stub`: it flies nothing, and on every "sortie" it starts the twin
-  (`twin`) with its own logic and writes the numbers to `health.json` marked `"stub": true`.
+- **A simulated brain.** On the laptop the drones run the real `brain` (`fleet/brain`), one process per drone, on a kinematic
+  body (no PX4) at 30 times real time: a sortie takes about 31 s. It writes its own sortie's numbers to `health.json`
+  (`"stub": false`). The release carries only `brain.toml`; the `brain` binary is the one that lies next to the agent, so these
+  rollouts do not deliver flight code. The pre-flight of a code rollout still runs in the twin, on the laptop, before any device is touched.
 - **A real environment.** For a release with a `pixi.lock` the agent installs a pixi environment of its own
   (below, "The environment wave"). The example is `perception`: a real process on numpy + onnxruntime that
   measures itself.
@@ -78,10 +80,10 @@ One table, `[tool.rii]`: `environment`, `entrypoint`, `stop-timeout-seconds`, su
 
 ```toml
 [tool.rii]
-entrypoint = ["brain-stub"]      # what the device runs
+entrypoint = ["brain"]           # what the device runs
 waves = [1, 3]                 # wave sizes: the canary, then the rest
-sortie-timeout-seconds = 60    # how long to wait for a report after the update
-dock-timeout-seconds = 30      # how long to wait for a drone to land
+sortie-timeout-seconds = 150   # how long to wait for a report after the update
+dock-timeout-seconds = 90      # how long to wait for a drone to land
 policy = "../fleet-policy.toml"   # health bounds and the weather of the run: one for the whole fleet
 
 [tool.rii.preflight]          # brain only: what to run in the twin
@@ -138,8 +140,8 @@ refused (wrong name, hash that differs, pixi failure) leaves nothing on the devi
    - **Code:** the light is empty, so there are no boats: the canary flies the same world as the pre-flight and
      only the code changes. The neighbours on the canary are `baseline`.
    - **Model:** the light comes from `--light` or `[preflight] light` (otherwise `day`), the neighbours run the
-     same logic; `brain-stub` gives the twin the current model as `--detector`, and `false_alarms` is a real
-     number from the twin.
+     same logic; the brain takes the current model from `RII_ROOT` at every take-off, and `false_alarms` is counted
+     over its own sortie.
    - **An agent refusal** (for example `pixi install --locked` did not accept the lock) is as red as a bad
      report.
 4. **Green** means the next wave; the drones switch one at a time. **Red** means every drone already updated
@@ -264,15 +266,16 @@ Real:
   time, versions from the process itself; `rii status` shows them before and after the rollback.
 
 Stubbed or weak:
-- The brain is a stub; its health numbers come from the twin, not from a flight.
-  `brain-stub` is drone `RII_INDEX` of `RII_FLEET_SIZE` (default 4; not `RII_FLEET`, the CLI's fleet file): an index
-  outside 1..`RII_FLEET_SIZE`, for example an agent started without `--index`, is refused at start instead of
-  flying as someone else. It writes `work/docked` whole (a temporary file, then a rename).
+- The drones' brain is the real one but its body is a kinematic model: no PX4, no sensors, a battery and wind from the
+  model (`docs/brain.md`). It is drone `RII_INDEX` (or the number in `RII_NAME`) and writes `work/docked` and `health.json` whole
+  (a temporary file, then a rename). Brains under the agent have no command line of their own: they meet only through
+  `RII_MESH_BASE` (`--mesh-base`), which `scripts/local-fleet.sh` and `fleet/rii/tests/story.rs` set. Without it the four brains of a fleet
+  fly alone and never see each other.
 - The boat-detector model (layer 2) is a parameter file (two probabilities), not a network. The numbers were
   invented when this was written; they are now the detector's measured test rates (`docs/detector.md`, "Twin
   numbers"), and the tables in this file still use the invented ones. The perception releases are separate
   processes (`payloads/perception-boat` runs the detector's network), and none of them flies in the twin.
-- A device runs one load: in `demo-three` perception **replaces** `brain-stub` on the drones (there is no brain
+- A device runs one load: in `demo-three` perception **replaces** the brain on the drones (there is no brain
   in layer 3). The agent cannot run several loads per device.
 - `model_latency_ms ≤ 50` for a network of 642 parameters is a very loose bound (measured at about 0.005 ms): it
   catches only a catastrophe, not a regression of several times.
@@ -295,7 +298,7 @@ push path (the CLI commands every drone) for a fleet without hubs; `rii run` and
 also still talk to drones directly.
 
 **What is written.** For every drone the CLI writes a record to the hubs (`rii_proto::Desired`):
-`proto, device, release, model, generation, rollout, wave, set_at`, plus the scenario the stub flies and the
+`proto, device, release, model, generation, rollout, wave, set_at`, plus the scenario the payload flies and the
 gate (the health bounds and the numbers that must be reported), so the CLI never has to reach the drone:
 the agent writes `work/scenario.json` itself (a drone that cannot write it, a full disk, says `fetch-failed` with that
 reason and tries again on the next tick; the record is not done until the file is there). A drone writes back a `Report`: what it runs, the
@@ -507,7 +510,7 @@ compiler), `brain.toml`, `app/run.sh` and the **brain binary itself** (`app/bin/
 shared by the three releases through the symlink `app -> ../brain-px4-common`; the binary and `bc.json` are
 staged by `fleet-box.sh stage` and are not in git). The release id is a hash of all of it, so a new brain binary
 is a new release. `run.sh` maps `RII_INDEX` to the ports and starts the brain; the site (`RII_SITE`) is a device
-fact like in `brain-stub`. A and B differ only in `brain.toml`: `agl = 60` (the patrol's default cruise height
+fact like on the laptop. A and B differ only in `brain.toml`: `agl = 60` (the patrol's default cruise height
 above the ground) against `agl = 75`; C names logic `v9`, which does not exist, so the brain exits 1 at start.
 `agl` is new in the brain (`brain.toml` or `--agl`, 20..300 m).
 
@@ -526,7 +529,7 @@ There is no twin pre-flight for these releases (no `candidate`): `--skip-preflig
 1.5) into `scenario.json`; the real brain reads it as the wind of its energy model while PX4 SITL has no wind.
 Use `--wind=0,0 --gust 0` to keep the model honest.
 
-**Timeouts count in sorties, not seconds of a stub.** `sortie-timeout-seconds` is measured from the start of a
+**Timeouts count in sorties, not in seconds.** `sortie-timeout-seconds` is measured from the start of a
 wave, less the time the drone reports `installing`, and so includes waiting for the drone to land and dock (up to one sortie, about 10 min) AND the sortie that
 proves the release (another 10 min); `dock-timeout-seconds` is the same for a rollback. The box payloads say 2400.
 Two rollouts of 2026-11-20 failed their verdict on 1200 s: a drone had switched on time and flew fine but the
@@ -666,7 +669,7 @@ can bind the onboard link of instance 0.
 
 - Start the agents with the address on the private network: `--listen 100.x.y.z:77xx` (the agent listens only on it).
 - A copy of `fleet.toml` with `url = "http://box:77xx"`; the token goes in the variable `RII_TOKEN` on both machines.
-- `brain-stub` and `twin` must lie next to the agent, and `RII_SITE` must point at `patrol/site-bc` (the default; the name is kept by one file, `patrol/DEFAULT_SITE`).
+- `brain` and `twin` must lie next to the agent (a payload without a lock finds `brain` through the agent's own folder), and `RII_SITE` must point at `patrol/site-bc` (the default; the name is kept by one file, `patrol/DEFAULT_SITE`).
 - The box needs pixi (`--pixi`), and its cache must be on the same filesystem as `--root`.
   The first perception release on linux-64 will pull packages from the network (the lock already has linux-64).
-- Replace `brain-stub` with the real brain: it writes `health.json` and `docked` into `$RII_WORK`.
+- The brain is the real one already (a release that carries it: `payloads/brain-px4*`; or `brain` next to the agent, as on the laptop); it writes `health.json` and `docked` into `$RII_WORK`.

@@ -21,11 +21,11 @@ A release is a pixi project: `pixi.toml`, optionally `pixi.lock`, and an entrypo
 
 ```toml
 [tool.rii]
-entrypoint = ["brain-stub"]
+entrypoint = ["brain"]
 stop-timeout-seconds = 5
 waves = [1, 3]                       # the canary, then the rest
-sortie-timeout-seconds = 60
-dock-timeout-seconds = 30
+sortie-timeout-seconds = 150
+dock-timeout-seconds = 90
 policy = "../fleet-policy.toml"
 require = ["min_landing_charge", "return_cost_error", "sector_age_p95", "airborne_min", "auction_conflicts", "empty_battery_landings"]
 
