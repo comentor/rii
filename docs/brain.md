@@ -251,7 +251,7 @@ twin test holds the deterministic bound. Not fixed: a bidder would need a term f
   - 30 sim min, loss 5 %, delay 0–0.5 s: never two owners of a sector (22 ownership stretches), every
     sector owned, **≥ 2 airborne** at every moment after the first minute, 8 landings, lowest landing charge
     0.201 (bound 0.18), nobody empty, `health.json` with `stub: false` and `auction_conflicts 0`.
-  - kill d2: every survivor drops it after 5 s and names its sector free, never two owners; a takeover within 1200 s is watched and printed, not required (see "Losing a peer").
+  - kill d2: every survivor drops it after 5 s and names its sector free, never two owners; a takeover within 1200 s is watched and printed, not required (see "Losing a peer"; the test is `a_killed_drone_is_dropped_after_the_liveness_window_and_its_sector_is_named_free`).
   - takeover: `brain --role control` takes d3 over; d3 goes `manual`, gives its sector up, stays in the air;
     every peer logs `human.peer_took_over` within 3 s; after the hand-back d3 owns a sector again 2 s later;
     never two owners.
