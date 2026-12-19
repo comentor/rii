@@ -491,7 +491,7 @@ pub struct Health {
     pub sortie: u64,
     /// Unix time of the report.
     pub at: f64,
-    /// True when a stub wrote the report from a run of the twin, not a real brain.
+    /// True when a stand-in wrote the report from a run of the twin, not a real brain (the real brain writes false).
     #[serde(default)]
     pub stub: bool,
     /// min_landing_charge, return_cost_error, sector_age_p95, airborne_min, auction_conflicts,
@@ -540,7 +540,7 @@ impl Health {
 /// NO model (the way back from a first model rollout) the record names this id instead.
 pub const NO_MODEL: &str = "none";
 
-/// The numbers the twin gives a brain (through brain-stub). A perception payload reports its own:
+/// The numbers the twin gives a brain (a real brain reports the same names from its own sortie). A perception payload reports its own:
 /// golden_match, golden_max_err, model_latency_ms.
 pub const HEALTH_NUMBERS: [&str; 8] = [
     "min_landing_charge",
@@ -754,7 +754,7 @@ pub struct Desired {
     #[serde(default)]
     pub wave: u32,
     pub set_at: f64,
-    /// What the stub flies (wind, light, peers); the agent puts it into `work/scenario.json` first.
+    /// What the payload flies (wind, gust, light, seed; `peers` only for the twin); the agent puts it into `work/scenario.json` first.
     #[serde(default)]
     pub scenario: Option<Scenario>,
     /// The health numbers that must hold after the switch; red → the agent goes back on its own.
@@ -860,7 +860,7 @@ impl Report {
     }
 }
 
-/// What the stub flies: the weather and the logic of its peers. A real brain needs none of it.
+/// What a payload flies: the weather and the light (the real brain reads them at every take-off) and the logic of the other drones (`peers`, for the twin only).
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct Scenario {
     pub wind: [f64; 2],

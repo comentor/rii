@@ -29,7 +29,7 @@ pub struct Preset {
     pub action: Option<&'static str>,
 }
 
-/// Which mission control this is. The local one drives six local agents with a stub brain; the box one drives the
+/// Which mission control this is. The local one drives six local agents with the real brain on kinematic bodies; the box one drives the
 /// agents of the box, whose payload is the real brain flying PX4 in Gazebo. Each offers only its own presets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Profile {

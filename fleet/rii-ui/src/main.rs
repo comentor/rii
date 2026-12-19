@@ -51,7 +51,7 @@ struct Args {
     /// to it. Default: --root. The box's mission control has a --root of its own (out/box-fleet).
     #[arg(long)]
     repo: Option<PathBuf>,
-    /// Which mission control this is: `local` (six local agents, stub brain, a twin replay) or `box` (the box's agents,
+    /// Which mission control this is: `local` (six local agents, the real brain on kinematic bodies, a twin replay) or `box` (the box's agents,
     /// the real brain flying PX4 in Gazebo): the action buttons, the header and the rollout timeouts follow it
     #[arg(long, value_enum, default_value = "local")]
     profile: term::Profile,

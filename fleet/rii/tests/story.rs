@@ -1,13 +1,13 @@
 //! THE BUTTONS, IN ORDER, on the default site (Nanaimo), with the real binaries and the pull path.
 //!
-//! SLOW (about 2 minutes). It flies the BUILT binaries `rii-agent`, `brain-stub` and `twin` from
+//! SLOW (see the measured time in docs/brain.md, "Under the rii agent"). It flies the BUILT binaries `rii-agent`, `brain` and `twin` from
 //! fleet/target/release, which a plain `cargo test` does not rebuild (only packages with tests get their
 //! bins built): `built()` builds the workspace first (once; nothing to do after `pixi run test`, whose
 //! task has built it already), so a binary is never older than the source it is meant to test. It also
 //! needs pixi and a warm pixi cache for the three perception releases (`pixi run demo-three` warms it).
 //!
-//! Six real `rii-agent` processes (2 hubs, 4 drones; the drones run `brain-stub`, which flies the real
-//! twin), the CLI's own `rollout()` with no `--direct`: the same story as the buttons of mission
+//! Six real `rii-agent` processes (2 hubs, 4 drones; the drones run the real `brain`, one process per drone, Zenoh peers
+//! on localhost, time scale 30; the twin flies only the pre-flight), the CLI's own `rollout()` with no `--direct`: the same story as the buttons of mission
 //! control (`fleet/rii-ui/src/term.rs`, `PRESETS`) and `scripts/demo-three.sh`. Every verdict is
 //! asserted, so a change to the brain, the policy, the site or the rollout that breaks the story fails here.
 
@@ -45,7 +45,7 @@ fn build(manifest: &Path, release: bool, target_dir: Option<&Path>) -> Result<()
 }
 
 /// Makes the binaries the story flies current, once per test process (both tests ask). A plain `cargo test`
-/// builds only the bins of the package whose tests it runs, so `rii-agent`, `brain-stub` and `twin` would be
+/// builds only the bins of the package whose tests it runs, so `rii-agent`, `brain` and `twin` would be
 /// whatever an earlier build left; a stale one fails here in ways that do not say so ("another rollout is
 /// writing to this fleet"). Under `pixi run test` the workspace is built already and this finds nothing to do.
 fn built() {
@@ -97,13 +97,50 @@ fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
-/// The agents; they die with the test.
+/// A base for the local Zenoh mesh of one world: hubs at `base + 1`, `base + 2`, the four drones at `base + 11 ..= base + 14`
+/// (`brain --mesh-base`, which a brain under the agent reads from `RII_MESH_BASE`: it has no command line of its own, and
+/// without a base the four brains of a world would never meet). Every slot is free when this returns and none is one of
+/// `avoid` (the agents' own ports) or lies within 20 of a base given out before in this process.
+fn free_mesh_base(avoid: &[u16]) -> u16 {
+    static GIVEN: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
+    const SLOTS: [u16; 6] = [1, 2, 11, 12, 13, 14];
+    let mut given = GIVEN.lock().unwrap();
+    loop {
+        let base = free_port();
+        if base > 65535 - 20 || given.iter().any(|g| g.abs_diff(base) <= 20) {
+            continue;
+        }
+        let ports: Vec<u16> = SLOTS.iter().map(|s| base + s).collect();
+        if ports.iter().any(|p| avoid.contains(p)) || ports.iter().any(|p| std::net::TcpListener::bind(("127.0.0.1", *p)).is_err()) {
+            continue;
+        }
+        given.push(base);
+        return base;
+    }
+}
+
+/// One world at a time in this process. The brains fly at time scale 30 and a loaded machine makes a time-scaled run
+/// fail for no fault of the code (docs/brain.md, "Under the rii agent"), so the two tests wait for each other.
+static ONE_WORLD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// The agents; they die with the test. SIGTERM first: an agent that gets it stops its payload (the brain) before it
+/// goes, while a SIGKILL on the agent leaves the payload flying, orphaned, at time scale 30, with its mesh ports held.
+/// The kill stays as the last word for an agent that does not go in time.
 struct Agents(Vec<Child>);
 impl Drop for Agents {
     fn drop(&mut self) {
+        for c in &self.0 {
+            let _ = Command::new("kill").args(["-TERM", &c.id().to_string()]).status();
+        }
+        let until = std::time::Instant::now() + Duration::from_secs(30);
         for c in &mut self.0 {
-            let _ = c.kill();
-            let _ = c.wait();
+            while matches!(c.try_wait(), Ok(None)) && std::time::Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            if matches!(c.try_wait(), Ok(None)) {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
         }
     }
 }
@@ -113,16 +150,20 @@ struct World {
     agents: Agents,
     fleet: Fleet,
     site: PathBuf,
+    /// Held for the life of the world (`ONE_WORLD`); the last field, so it is let go last.
+    _one: tokio::sync::MutexGuard<'static, ()>,
 }
 
 /// 2 hubs + 4 drones, clean state, like `scripts/local-fleet.sh up` (d1, d2 home on the beach hub; d3, d4 on the hill hub).
 async fn world() -> World {
+    let one = ONE_WORLD.lock().await;
     let tmp = TempDir::new().unwrap();
     let site = repo().join(std::fs::read_to_string(repo().join("patrol/DEFAULT_SITE")).unwrap().trim());
     let mut ports = std::collections::BTreeMap::new();
     for n in ["hub-beach", "hub-hill", "d1", "d2", "d3", "d4"] {
         ports.insert(n, free_port());
     }
+    let mesh_base = free_mesh_base(&ports.values().copied().collect::<Vec<_>>());
     let url = |n: &str| format!("http://127.0.0.1:{}", ports[n]);
     let mut agents = Agents(vec![]);
     let mut devices = vec![];
@@ -138,6 +179,7 @@ async fn world() -> World {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         if kind == Kind::Drone {
+            c.env("RII_MESH_BASE", mesh_base.to_string());
             let (home, other) = if index <= 2 { ("hub-beach", "hub-hill") } else { ("hub-hill", "hub-beach") };
             c.args(["--hub", &format!("{home}={}", url(home)), "--hub", &format!("{other}={}", url(other))]);
         }
@@ -145,10 +187,18 @@ async fn world() -> World {
         devices.push(Device { name: name.into(), url: url(name), kind, index });
     }
     tokio::time::sleep(Duration::from_secs(1)).await;
-    World { _tmp: tmp, agents, fleet: Fleet::new(PathBuf::from("."), devices, TOKEN.into()), site }
+    World { _tmp: tmp, agents, fleet: Fleet::new(PathBuf::from("."), devices, TOKEN.into()), site, _one: one }
 }
 
 impl World {
+    /// The end of what a drone's agent and payload said (`work/run.log`): a failed story shows it, because the agents
+    /// themselves print nothing.
+    fn log_tail(&self, name: &str) -> String {
+        let text = std::fs::read_to_string(self._tmp.path().join(name).join("work/run.log")).unwrap_or_default();
+        let lines: Vec<&str> = text.lines().collect();
+        format!("--- {name}: the last lines of work/run.log ---\n{}", lines[lines.len().saturating_sub(40)..].join("\n"))
+    }
+
     /// `rii run <project> --node d1..d4` (the "brain v1 on every drone" button).
     async fn run_v1(&self) {
         let (bytes, id) = rii_proto::pack(&repo().join("payloads/brain-v1")).unwrap();
@@ -199,7 +249,7 @@ async fn the_buttons_in_order_on_the_default_site_give_their_verdicts() {
         }
         got.push((label, verdict, why));
     }
-    assert!(mismatches.is_empty(), "the story broke:\n{}", mismatches.join("\n"));
+    assert!(mismatches.is_empty(), "the story broke:\n{}\n{}", mismatches.join("\n"), w.log_tail("d1"));
     // v3 must be red for the reason it exists: the wind on the way home.
     assert!(got[1].2.contains("return_cost_error"), "v3 must be stopped for its way-home forecast, not for something else: {}", got[1].2);
     // The blind model is stopped by the canary's false alarms, and the code stays on v2.
@@ -222,4 +272,37 @@ async fn a_first_model_that_is_rolled_back_goes_back_to_no_model() {
         assert_eq!(r.model, None, "{} runs with no model again", d.name);
     }
     drop(w.agents);
+}
+
+/// Whether a process is still there (`ps`, as the agent itself asks, `proc_started`).
+fn alive(pid: i64) -> bool {
+    let o = Command::new("ps").args(["-o", "lstart=", "-p", &pid.to_string()]).stdin(Stdio::null()).output().unwrap();
+    o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty()
+}
+
+/// The story's agents take their payloads with them. The drones fly the real `brain` at time scale 30; a SIGKILL on the
+/// agent left it flying on its own (what `Agents::drop` did before it sent SIGTERM first), burning the CPU and holding
+/// the mesh ports of every later test on the machine.
+#[tokio::test(flavor = "multi_thread")]
+async fn dropping_the_agents_stops_the_brains_they_started() {
+    let w = world().await;
+    w.run_v1().await;
+    let pidfile = w._tmp.path().join("d1/payload.pid.json");
+    let pid = {
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let pid = std::fs::read_to_string(&pidfile).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|v| v["pid"].as_i64());
+            match pid {
+                Some(p) if alive(p) => break p,
+                _ if std::time::Instant::now() > until => panic!("no brain runs on d1 after 30 s ({} {:?})", pidfile.display(), std::fs::read_to_string(&pidfile)),
+                _ => tokio::time::sleep(Duration::from_millis(200)).await,
+            }
+        }
+    };
+    drop(w.agents);
+    let until = std::time::Instant::now() + Duration::from_secs(5);
+    while alive(pid) && std::time::Instant::now() < until {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(!alive(pid), "the brain of d1 (pid {pid}) still flies after its agent was dropped");
 }

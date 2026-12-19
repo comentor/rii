@@ -31,7 +31,7 @@ twin = { cmd = "cargo run --quiet --release --manifest-path fleet/Cargo.toml -p 
 view = { cmd = "python patrol/view.py", description = "Show a twin run in the Rerun viewer, e.g. pixi run view out/canary --spawn" }
 # tests of the brain and of the whole fleet in the twin
 # the whole workspace is built first: a workspace `cargo test` builds the binaries only of packages that have
-# tests (rii, twin, brain), and fleet/rii/tests/story.rs flies the real rii-agent, brain-stub and twin
+# tests (rii, twin, brain), and fleet/rii/tests/story.rs flies the real rii-agent, brain and twin
 test = { cmd = "cargo build --locked --release --manifest-path fleet/Cargo.toml && cargo test --locked --release --manifest-path fleet/Cargo.toml", description = "Build the workspace and run every test: the brain, the fleet manager and the whole fleet in the twin" }
 # the health reports of the perception payloads (standard library unittest; onnxruntime is faked)
 test-payloads = { cmd = "python -m unittest discover -s payloads/perception -p 'test_*.py' && python -m unittest discover -s payloads/perception-boat -p 'test_*.py' && python -m unittest discover -s detector -p 'test_*.py'", description = "Test the health reports of the stand-in perception payload (payloads/perception/infer.py) and of the boat detector's golden-frame check (payloads/perception-boat/app/infer.py), and the parts of detector/eval.py and detector/train.py that run without torch" }
