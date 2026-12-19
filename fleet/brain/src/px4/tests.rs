@@ -1,6 +1,7 @@
 //! The px4 backend against synthetic MAVLink: a scripted PX4 that answers the way PX4 SITL
 //! answers on its onboard link (modes, arming, landed state, local position around its origin).
-//! NOT FLOWN: no real PX4 has been flown by this code.
+//! These tests fly nothing: the PX4 here is a stand-in. What was flown on a real PX4 (SITL, not a flight controller) is
+//! in docs/brain.md, «The px4 backend».
 
 use super::*;
 use std::net::UdpSocket;
@@ -188,7 +189,7 @@ fn the_corridor_floor_follows_the_highest_ground_under_the_leg() {
     }
 }
 
-/// NOT FLOWN — the whole flight against the scripted PX4.
+/// Not a flight: the whole sortie against the scripted PX4.
 #[test]
 fn a_sortie_against_a_scripted_px4_with_a_person_taking_over_and_handing_back() {
     let (mut f, mut v) = Fake::new();
@@ -373,7 +374,7 @@ fn a_person_landing_by_hand_hands_back_when_disarmed() {
     assert_eq!(v.state().control, Control::Brain);
 }
 
-/// NOT FLOWN — the real UDP link against a fake PX4 socket on localhost.
+/// Not a flight: the real UDP link against a fake PX4 socket on localhost.
 #[test]
 fn the_udp_link_talks_to_a_fake_px4_on_localhost() {
     let port = UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();

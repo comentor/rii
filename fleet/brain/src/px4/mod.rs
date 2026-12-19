@@ -1,7 +1,10 @@
-//! The `px4` backend: PX4 (SITL, or a flight controller) flown in offboard mode over MAVLink.
+//! The `px4` backend: drives PX4 (SITL, or a flight controller) in offboard mode over MAVLink.
 //!
-//! Flown on PX4 SITL in Gazebo (docs/brain.md, «The px4 backend»); not on a flight controller. The unit tests use
-//! synthetic MAVLink frames and a fake PX4 on a UDP socket.
+//! Flown on PX4 SITL only (v1.17, x500 in Gazebo Harmonic over the bc world, 2026-11-20): three drones with a brain each,
+//! one 15-minute run, and the first rollouts of real brains (docs/brain.md, «The px4 backend»; docs/rii.md, «On the box»).
+//! Not flown: a flight controller, a person's real stick input, weather and wind (the SITL has none), more than three
+//! drones, runs longer than 15 minutes. The unit tests (`tests.rs`) fly nothing: they use synthetic MAVLink frames, a
+//! scripted PX4 and a fake PX4 on a UDP socket.
 //!
 //! The link: PX4's *onboard* MAVLink instance, one per PX4 instance N
 //! (`mavlink start -x -u 14580+N -r 4000000 -f -m onboard -o 14540+N`): PX4 sends to UDP
