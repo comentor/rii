@@ -244,7 +244,7 @@ within 60 s". The timeouts are the only thing tuned; no bound in `fleet-policy.t
 - Run 1 of demo-three (before `empty_battery_landings` was reported): 5 of 7. `brain-v2` and `boat-good` rolled back for the missing number
   (a right verdict class, a wrong reason, and the reason was a bug of the brain, not of the demo). `boat-evening-blind` was rolled back for
   `false_alarms` and, wrongly, for the missing number too. Fixed as above; run 2 (timeouts 240 s) gave 7 of 7.
-- `story.rs` first run: 3 passed, 1 failed (ort131, timeout above), 654 s. After the timeouts moved: 4 passed, 538.6 s alone and 602.5 s inside `pixi run test` (the stand-in needed 161 s for the three tests it had). The test
+- `story.rs` first run: 3 passed, 1 failed (ort131, timeout above), 654 s. After the timeouts moved: 4 passed, 538.6 s alone and 599.8 to 602.5 s inside `pixi run test` (two runs) (the stand-in needed 161 s for the three tests it had). The test
   `dropping_the_agents_stops_the_brains_they_started` checks that stopping the agents stops the brain they started and that the brain says
   it is stopped (the agents get SIGTERM first, SIGKILL only after 30 s). With a SIGKILL-only drop it fails: the four brains of the world
   were still flying 5 s after their agents were killed (and were gone a minute later). Before and after the runs of `story.rs` the machine

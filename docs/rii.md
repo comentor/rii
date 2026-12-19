@@ -30,7 +30,7 @@ pixi run demo-local            # the older story: v1, v2 GREEN, v3 stopped, v3 p
 ```
 
 The verdicts of the buttons on Nanaimo (v2 GREEN, v3 RED-PREFLIGHT, boat-good GREEN, boat-evening-blind ROLLED-BACK,
-onnxruntime 1.31 / 1.32 GREEN, 1.20 ROLLED-BACK) are guarded by the slow test `fleet/rii/tests/story.rs` (about 9 to 10 min: 539 s alone, 602 s inside `pixi run test`,
+onnxruntime 1.31 / 1.32 GREEN, 1.20 ROLLED-BACK) are guarded by the slow test `fleet/rii/tests/story.rs` (about 9 to 10 min: 539 s alone, 600 to 602 s inside `pixi run test`,
 six real agents, the pull path; run it with `pixi run test`, or with a plain `cargo test`, which builds the workspace first so that the binaries it flies are not older than the source). A model rolled back on a fleet that had no model goes back
 to "no model": in the desired state that is `model = "none"` (`rii_proto::NO_MODEL`), while `model: null` means "leave
 the model alone".

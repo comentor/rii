@@ -61,7 +61,7 @@ Requirements:
 ```
 cd rii                   # the clone of this repository
 pixi install --locked
-pixi run test            # Rust tests of the whole workspace; took 833 s (about 14 minutes) in the last run on a Mac with a warm build directory, 602 s of it the story test
+pixi run test            # Rust tests of the whole workspace; took 833 and 840 s (about 14 minutes) in two runs on a Mac with a warm build directory, about 600 s of it the story test
 pixi run test-payloads   # the health reports of the two perception payloads and the parts of the detector's eval and train scripts that run without torch (Python, a few seconds)
 pixi run start           # EVERYTHING on this machine: 2 hubs, 4 drones, the real brains over Zenoh, and mission control
                          # on http://127.0.0.1:7800 (the map is live); `pixi run start down` stops it all
