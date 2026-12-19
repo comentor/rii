@@ -357,6 +357,15 @@ impl App {
     }
 }
 
+/// How the reconcile loop reads a refusal of the switch it asked for.
+///
+/// A `409` is retried on the next tick, and that is right for every `409` this loop can get: the drone is not on the
+/// pad (`AIRBORNE`, "not docked"), the release history changed while the way back was being prepared, or the agent's
+/// own state files cannot be read (the operator repairs them and the drone goes on by itself; the reason is in the
+/// report meanwhile). The `409`s that stay for good ("no release to roll back from", "never current", "no previous
+/// release", "no longer on the disk", "no hub to fetch from") come only from a command somebody gave by hand: this
+/// loop rolls back only to a release that is in the history and whose folder is on the disk, and it runs only on an
+/// agent that has hubs. If a new `409` is added to what the loop calls, and it can last, give it another status.
 fn goto_failure(f: &Fail) -> &'static str {
     match f.0 {
         StatusCode::BAD_GATEWAY | StatusCode::CONFLICT => "transient",
