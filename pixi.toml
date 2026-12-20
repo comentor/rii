@@ -61,3 +61,43 @@ swarm-box = { cmd = "bash scripts/swarm-box.sh", description = "With the simulat
 # the live boat detector of drone 1 in Rerun; the node runs on the simulator machine
 # (ssh "$BOX" "${RII_DETECTOR_DIR:-rii-detector}/live/run.sh start"; docs/detector.md, "Live")
 live-view = { cmd = "bash -c 'rerun --connect rerun+http://${RII_BOX_HOST:?set RII_BOX_HOST to the host of the simulator machine}:9877/proxy'", description = "With the simulator (optional): the live boat detector of drone 1 in Rerun; needs RII_BOX_HOST (the simulator machine)" }
+
+# The PX4 autopilot, built from a pinned release tag for software-in-the-loop (nightly-sitl.yml, scripts/sitl-px4-build.sh).
+# A separate environment on purpose: the default one (Rust, Python, Rerun) has no use for a C++ toolchain, and the
+# nightly job must not change what `pixi run test` solves. The tools are those of PX4's Tools/setup/requirements.txt
+# that a SITL build reads; pyros-genmsg is only on PyPI. `pixi run -e px4 sitl-build` and docs/brain.md ("The nightly
+# flight on PX4 SIH") say how it is used.
+[feature.px4.dependencies]
+python = "3.12.*"
+cmake = "*"
+ninja = "*"
+make = "*"
+ccache = "*"
+pkg-config = "*"
+c-compiler = "*"
+cxx-compiler = "*"
+numpy = "*"
+jinja2 = "*"
+pyyaml = "*"
+jsonschema = "*"
+kconfiglib = "*"
+packaging = "*"
+pyserial = "*"
+toml = "*"
+empy = ">=3.3,<4"
+cerberus = "*"
+lxml = "*"
+setuptools = "*"
+psutil = "*"
+pycryptodome = "*"
+future = "*"
+six = "*"
+
+[feature.px4.pypi-dependencies]
+pyros-genmsg = "*"
+
+[feature.px4.tasks]
+sitl-build = { cmd = "bash scripts/sitl-px4-build.sh", description = "Build PX4 (pinned tag) for SITL into out/px4; the SIH flights of the nightly job use it (docs/brain.md, 'The nightly flight on PX4 SIH')" }
+
+[environments]
+px4 = { features = ["px4"], no-default-feature = true }
