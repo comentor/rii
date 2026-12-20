@@ -546,7 +546,7 @@ Cause, found from the code and from runs:
   same 60 m and 75 m releases as the Gazebo demo, `min_landing_charge` fell between 0.176 and 0.224 and the way-home
   error between 0.0126 and 0.0231, both on the wrong side of their bounds in `payloads/fleet-policy.toml` on some sorties; three rollouts of the good release were red on one drone with 0.176 to 0.178
   (runs 50637660880, 50639687398 and the run of commit 9390711), one was green (run 50634770796). A gate that flips on the run
-  is no gate. The PX4 descent speed was not measured separately; the phases notice (`sortie phases (s)`) prints it per sortie.
+  is no gate. Measured in run 50648074719 (notice `sortie phases (s)`, 8 sorties of the 75 m release over three drones): PX4 took 52 s to 93 s to land from 75 m, that is 0.8 to 1.4 m/s, where the forecast of the way home assumes a descent speed of 2 m/s and so 37 s. The way-home forecast is short by 15 s to 56 s of flight on every sortie, which is about the size of the margin the bounds leave.
 - The bounds were not changed and the altitudes are those of the Gazebo demo releases. `payloads/fleet-policy-sih.toml` is
   `payloads/fleet-policy.toml` without those two bounds, and `sim/sih/test_policy.py` fails when anything else differs. The numbers
   are still reported by the brain and printed.
