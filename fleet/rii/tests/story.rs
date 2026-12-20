@@ -19,6 +19,9 @@ use std::time::Duration;
 use tempfile::TempDir;
 
 const TOKEN: &str = "story-token-123";
+/// Lines of each drone's `work/run.log` a wrong verdict prints. After the seven rollouts of one demo-three run two drones
+/// had 97 and 145 lines in it, so this is the last few rollouts of each drone.
+const LOG_TAIL: usize = 60;
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
@@ -203,12 +206,22 @@ async fn world() -> World {
 }
 
 impl World {
-    /// The end of what a drone's agent and payload said (`work/run.log`): a failed story shows it, because the agents
-    /// themselves print nothing.
+    /// The end of what a drone's agent and payload said (`work/run.log`, after the rotated `run.log.1` when there is
+    /// one): a failed story shows it, because the agents themselves print nothing.
     fn log_tail(&self, name: &str) -> String {
-        let text = std::fs::read_to_string(self._tmp.path().join(name).join("work/run.log")).unwrap_or_default();
-        let lines: Vec<&str> = text.lines().collect();
-        format!("--- {name}: the last lines of work/run.log ---\n{}", lines[lines.len().saturating_sub(40)..].join("\n"))
+        let work = self._tmp.path().join(name).join("work");
+        let text: Vec<String> = ["run.log.1", "run.log"].iter().filter_map(|f| std::fs::read_to_string(work.join(f)).ok()).collect();
+        let lines: Vec<&str> = text.iter().flat_map(|t| t.lines()).collect();
+        if lines.is_empty() {
+            return format!("--- {name}: work/run.log is missing or empty ---");
+        }
+        format!("--- {name}: the last lines of work/run.log ---\n{}", lines[lines.len().saturating_sub(LOG_TAIL)..].join("\n"))
+    }
+
+    /// The same for every drone. A rollout can stop on any of the four, and the logs live in a folder that is gone when
+    /// the test ends, so this is taken at the moment a verdict is wrong, not at the end of the story.
+    fn log_tails(&self) -> String {
+        ["d1", "d2", "d3", "d4"].map(|n| self.log_tail(n)).join("\n")
     }
 
     /// `rii run <project> --node d1..d4` (the "brain v1 on every drone" button).
@@ -258,11 +271,11 @@ async fn the_buttons_in_order_on_the_default_site_give_their_verdicts() {
         let (verdict, why) = w.press(project, model, false).await;
         eprintln!("{label}: {verdict} {why}");
         if verdict != want {
-            mismatches.push(format!("{label}: expected {want}, got {verdict} ({why})"));
+            mismatches.push(format!("{label}: expected {want}, got {verdict} ({why})\n{}", w.log_tails()));
         }
         got.push((label, verdict, why));
     }
-    assert!(mismatches.is_empty(), "the story broke:\n{}\n{}", mismatches.join("\n"), w.log_tail("d1"));
+    assert!(mismatches.is_empty(), "the story broke:\n{}", mismatches.join("\n"));
     // v3 must be red for the reason it exists: the wind on the way home. That verdict is the pre-flight's, flown in the twin
     // (no brain is started for it), so the number is the twin's: seed 1, from N, drone 4, return_cost_error 0.0751.
     assert!(got[1].2.contains("return_cost_error"), "v3 must be stopped for its way-home forecast, not for something else: {}", got[1].2);

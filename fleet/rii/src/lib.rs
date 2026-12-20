@@ -1226,10 +1226,15 @@ enum Reached {
 
 /// Waits (through the hubs only) until the newest report of `d` says it has acted on `generation` and
 /// `ok` holds for it. A drone that is airborne or silent for `dock_wait` seconds is `Deferred`, not
-/// failed: the desired state stays on the hubs and it makes it so when it docks.
-async fn wait_reached(fleet: &Fleet, d: &Device, generation: u64, timeout: u64, dock_wait: u64, install_limit: u64, ok: impl Fn(&Report) -> bool) -> Reached {
+/// failed: the desired state stays on the hubs and it makes it so when it docks. `awaited` names what `ok`
+/// looks for. A device can call the generation converged while `ok` still fails (it is on the release, but
+/// its payload does not run, so there is no health report): the timeout then says that `awaited` was not
+/// seen, not that the device "did not converge".
+async fn wait_reached(fleet: &Fleet, d: &Device, generation: u64, timeout: u64, dock_wait: u64, install_limit: u64, awaited: &str, ok: impl Fn(&Report) -> bool) -> Reached {
     let t0 = Instant::now();
     let mut docked_and_fresh = false;
+    // The device said "converged" for this generation, and `ok` did not hold for that report.
+    let mut converged_without = false;
     // Time the drone said it was installing: it has its own limit and is not part of `timeout`.
     let (mut installing, mut looked) = (Duration::ZERO, t0);
     let mut last = String::from("no report from it yet");
@@ -1239,7 +1244,21 @@ async fn wait_reached(fleet: &Fleet, d: &Device, generation: u64, timeout: u64, 
             let fresh = now() - r.at <= fleet.presence_window as f64;
             docked_and_fresh |= fresh && (r.docked || !r.running);
             busy = fresh && r.state == "installing";
-            last = format!("its last report says {} (generation {} of {} seen, release {}, {})", r.state, r.generation, r.seen_generation, r.release.as_deref().unwrap_or("—"), if r.docked { "docked" } else { "airborne" });
+            let health = match &r.health {
+                Some(h) => format!("health report from release {}, model {}", h.release.as_deref().unwrap_or("—"), h.model.as_deref().unwrap_or("none")),
+                None => "no health report from what it runs".to_string(),
+            };
+            last = format!(
+                "its last report says {} (generation {} of {} seen, release {}, {}, payload {}, {health})",
+                r.state,
+                r.generation,
+                r.seen_generation,
+                r.release.as_deref().unwrap_or("—"),
+                // A payload that is not running is not known to have landed: "airborne" would be a guess.
+                if r.docked { "docked" } else if r.running { "airborne" } else { "not docked" },
+                if r.running { "running" } else { "not running" }
+            );
+            converged_without = r.generation >= generation && r.state == "converged" && !ok(&r);
             if r.generation >= generation {
                 match r.state.as_str() {
                     "refused" => return Reached::Refused(r.reason.unwrap_or_default()),
@@ -1263,7 +1282,11 @@ async fn wait_reached(fleet: &Fleet, d: &Device, generation: u64, timeout: u64, 
             return Reached::Deferred(format!("it did not dock within {dock_wait} s ({last})"));
         }
         if waited >= Duration::from_secs(timeout) {
-            return Reached::TimedOut(format!("{} did not converge on generation {generation} within {timeout} s — {last}", d.name));
+            return Reached::TimedOut(if converged_without {
+                format!("{} reports generation {generation} as converged, but {awaited} was not seen within {timeout} s — {last}", d.name)
+            } else {
+                format!("{} did not converge on generation {generation} within {timeout} s — {last}", d.name)
+            });
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
@@ -1458,7 +1481,8 @@ async fn waves_pull<'a>(run: &mut Run<'_>, all_drones: &[&'a Device], cfg: &rii_
             if serial || k + 1 == wave.len() {
                 for (d, rec) in std::mem::take(&mut pending) {
                     let want = id.to_string();
-                    let reached = wait_reached(fleet, d, rec.generation, sortie_timeout, dock_wait, install_limit, |r| r.health.as_ref().is_some_and(|h| if is_model { h.model.as_deref() == Some(want.as_str()) } else { h.release.as_deref() == Some(want.as_str()) })).await;
+                    let awaited = if is_model { format!("a health report under model {want}") } else { format!("a health report from release {want}") };
+                    let reached = wait_reached(fleet, d, rec.generation, sortie_timeout, dock_wait, install_limit, &awaited, |r| r.health.as_ref().is_some_and(|h| if is_model { h.model.as_deref() == Some(want.as_str()) } else { h.release.as_deref() == Some(want.as_str()) })).await;
                     let report = match reached {
                         Reached::Done(r) => {
                             if let Some(f) = &r.fetched {
@@ -1582,7 +1606,14 @@ async fn roll_back_pull(run: &mut Run<'_>, touched: &[Touched<'_>], is_model: bo
     }
     for (d, rec, want) in written {
         let w = want.clone();
-        let reached = wait_reached(fleet, d, rec.generation, timeout, dock_wait, install_limit, |r| if is_model { if w == rii_proto::NO_MODEL { r.model.is_none() } else { r.model.as_deref() == Some(w.as_str()) } } else { r.release.as_deref() == Some(w.as_str()) && r.health.as_ref().is_some_and(|h| h.release.as_deref() == Some(w.as_str())) }).await;
+        let awaited = if !is_model {
+            format!("a health report from release {w}")
+        } else if w == rii_proto::NO_MODEL {
+            "a report with no model".to_string()
+        } else {
+            format!("a report with model {w}")
+        };
+        let reached = wait_reached(fleet, d, rec.generation, timeout, dock_wait, install_limit, &awaited, |r| if is_model { if w == rii_proto::NO_MODEL { r.model.is_none() } else { r.model.as_deref() == Some(w.as_str()) } } else { r.release.as_deref() == Some(w.as_str()) && r.health.as_ref().is_some_and(|h| h.release.as_deref() == Some(w.as_str())) }).await;
         match reached {
             Reached::Done(r) => {
                 run.step(&d.name, "rollback.done", format!("rolled back → {want} (generation {})", rec.generation));

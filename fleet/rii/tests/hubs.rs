@@ -329,6 +329,30 @@ async fn stock(w: &World, dir: PathBuf) -> (String, Vec<u8>) {
     (id, bytes)
 }
 
+/// The new release does not start, the drone goes back to the old one, and the old one does not start either. The
+/// drone then calls the rollback's generation converged (it is on that release), while the CLI waits for a health
+/// report that cannot come. The reason must say that, not "did not converge … its last report says converged".
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollback_to_a_release_that_no_longer_starts_says_what_was_not_seen() {
+    let w = world().await;
+    // A release that runs until a file appears and from then on exits at once.
+    let stop = w.tmp.path().join("stop-starting");
+    let fragile = project(w.tmp.path(), "fragile", "0.25");
+    let body = PAYLOAD.strip_prefix("#!/bin/sh\n").unwrap();
+    std::fs::write(fragile.join("run.sh"), format!("#!/bin/sh\nif [ -f '{}' ]; then echo 'payload: told not to start' >&2; exit 1; fi\n{body}", stop.display())).unwrap();
+    let fragile_id = pack(&fragile).unwrap().1;
+    let rec = rollout(&w.fleet, &opts(fragile, false)).await.unwrap();
+    assert_eq!(rec.verdict, "green", "{:?}", rec.reason);
+    std::fs::write(&stop, "").unwrap();
+    let next = project(w.tmp.path(), "next", "0.30");
+    std::fs::write(next.join("run.sh"), "#!/bin/sh\necho 'payload: broken' >&2\nexit 1\n").unwrap();
+    let rec = rollout(&w.fleet, &opts(next, false)).await.unwrap();
+    assert_eq!(rec.verdict, "failed", "a rollback nobody saw working is not rolled-back: {:?}", rec.reason);
+    let why = rec.reason.unwrap_or_default();
+    assert!(why.contains("as converged, but a health report from release") && why.contains(&fragile_id) && why.contains("payload not running"), "{why}");
+    assert!(!why.contains("did not converge"), "{why}");
+}
+
 /// A fleet handle that knows only the hubs: all the CLI would still be able to do once the drones are away.
 fn hubs_only(w: &World) -> Fleet {
     Fleet::new(w.tmp.path().to_path_buf(), w.hubs.iter().map(|h| h.dev.clone()).collect(), TOKEN.into())
