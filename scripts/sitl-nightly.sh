@@ -245,9 +245,18 @@ if [ "${SITL_SKIP_BAD:-}" != 1 ]; then
     sleep 1
   done
   [ "$air" = 0 ] || fail "$air drone(s) are not down on their pads before the rollout of $REL_C: $(undocked)"
-  for n in $DRONES; do rm -f "$ST/d$n/work/standby"; done
   log "rii rollout $REL_C (expected rolled back by an energy bound)"
-  (cd "$ROOT" && RII rollout "$REL_C" --skip-preflight --wind=0,0 --gust 0) > "$OUT/rii-rollout-C.txt" 2>&1
+  # The drones stay on their pads until the new brain is installed on the canary: in the run of commit d40c0fc a drone that was
+  # released first took off before the swap and its new brain did not report for 900 s. Then they fly, and the health gate sees a sortie.
+  (cd "$ROOT" && RII rollout "$REL_C" --skip-preflight --wind=0,0 --gust 0) > "$OUT/rii-rollout-C.txt" 2>&1 &
+  rollout_pid=$!
+  for t in $(seq 1 600); do
+    [ "$(release_of 2)" != "$RB" ] && break
+    kill -0 "$rollout_pid" 2> /dev/null || break
+    sleep 1
+  done
+  for n in $DRONES; do rm -f "$ST/d$n/work/standby"; done
+  wait "$rollout_pid"
   rc=$?
   tail -n 8 "$OUT/rii-rollout-C.txt"
   [ "$rc" = 4 ] || fail "the rollout of $REL_C should have been rolled back (rii exit 4), it gave exit $rc: $(grep -E '^rollout [0-9]+ → ' "$OUT/rii-rollout-C.txt" | tail -n 1)"
