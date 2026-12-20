@@ -522,7 +522,7 @@ nothing, so an unknown device still passes it. A device that does not answer a `
 
 `scripts/fleet-box.sh` (run on the laptop) puts the pull path on the box: two hub agents and the agents of drones
 2, 3, 4 (`d2`, `d3`, `d4`), all listening on the box's tailnet address (hubs 7701 beach, 7702 hill; drones
-7712-7714), state under `box:~/robolab-fleet/state/<name>`. The payload of a drone is the **real brain**
+7712-7714), state under `box:~/rii-fleet/state/<name>`. The payload of a drone is the **real brain**
 (`fleet/brain`, `--backend px4`) flying PX4 instance N-1 (UDP 14540+N-1, sysid N); nothing in the payload is a
 stand-in. Drone 1 (instance 0) belongs to a person: no agent, no brain, never touched. Gazebo and PX4 are not
 started here (`sim/box/scripts/up.sh` owns them).

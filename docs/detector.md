@@ -15,12 +15,12 @@ There are two models with the same architecture, recipe and training budget. Onl
 
 Data, training and evaluation all ran on the box (`user@box`, an RTX 4070 Ti SUPER shared with another
 job). The laptop edited the code and ran the laptop CPU latency and health checks and the twin.
-Numbers come from `out/detector/metrics.json` (copied from `box:~/robolab-detector/out/`).
+Numbers come from `out/detector/metrics.json` (copied from `box:~/rii-detector/out/`).
 
 | What | Where |
 |---|---|
-| Code (the source of truth) | `detector/` in this repo; `detector/sync.sh push` copies it to `box:~/robolab-detector/` |
-| One-command retrain | `detector/run_all.sh` (laptop) → `~/robolab-detector/pipeline.sh` (box) |
+| Code (the source of truth) | `detector/` in this repo; `detector/sync.sh push` copies it to `box:~/rii-detector/` |
+| One-command retrain | `detector/run_all.sh` (laptop) → `~/rii-detector/pipeline.sh` (box) |
 | Box environment | `detector/box/pixi.toml` + `pixi.lock` (torch 2.15 cu132, onnxruntime-gpu 1.32, TensorRT 10.16) |
 | Shipped models | `payloads/models/boat-good.onnx`, `boat-evening-blind.onnx` + `*.golden.npz`; twin numbers in `*.toml` |
 | Perception release with the real model | `payloads/perception-boat/` (health check on the golden frames) |
@@ -29,9 +29,9 @@ Numbers come from `out/detector/metrics.json` (copied from `box:~/robolab-detect
 ## Data recipe
 
 **World.** Any world dir made by `sim/world/build_world.py` works. The final one is `sim/world/bc/`, copied
-read-only to `box:~/robolab-detector/world/bc`. Its sea is the orthophoto on the terrain at z = 0 (a "textured
+read-only to `box:~/rii-detector/world/bc`. Its sea is the orthophoto on the terrain at z = 0 (a "textured
 sea"): 8192² JPEG at 0.5 m/px and 2049² heightmap at 2 m/px. It loads and renders in server-only Ogre2
-through d3d12, so no 4096² fallback was needed (`box:~/robolab-detector/logs/texture-finding.txt`).
+through d3d12, so no 4096² fallback was needed (`box:~/rii-detector/logs/texture-finding.txt`).
 
 **Scenes** (`detector/scene/build_scenes.py`). One Gazebo world per scene seed: the bc terrain plus
 placed objects and one light. Everything is a deterministic function of (world, seed).
@@ -80,7 +80,7 @@ hard negatives. `World.painted()` in `build_scenes.py` finds them on the photo: 
 water (luma > local 32 m median + 35), dilated by 6 m. It also flags bright 8 m patches that the DTM calls
 water: tidal flats, intertidal rock and marina floats. Placed boats keep clear of both masks.
 
-**The dataset** (`box:~/robolab-detector/scenes/`, 3.1 GB, `dataset.json`). There are 182 scenes. Each split is
+**The dataset** (`box:~/rii-detector/scenes/`, 3.1 GB, `dataset.json`). There are 182 scenes. Each split is
 half day and half evening:
 
 | Split | Scenes (marina-anchored) | Frames | Target boxes | Ignore boxes | Frames with no target |
@@ -126,7 +126,7 @@ the same 16000 steps, so it sees each of its frames twice as often.
 | `boat-evening-blind` | 2100 (day) | 1,860,093 | 16000 × 12 | 564 s | 963 / 996 MB |
 
 Throughput was ~300–335 images/s on the RTX 4070 Ti SUPER (torch 2.15.0+cu132, CUDA 13.2), with a simulation
-running beside it. Logs: `box:~/robolab-detector/runs/<model>/train.jsonl`.
+running beside it. Logs: `box:~/rii-detector/runs/<model>/train.jsonl`.
 
 **ONNX** (`detector/export.py`). The graph contains the whole pipeline, so a device needs only onnxruntime
 and numpy:
@@ -178,7 +178,7 @@ threshold boat-good made 0.54 / 0.79 false alarms per km (day / evening), and in
 per sortie: red, the same verdict as the blind model. The budget rule replaced it, and the "on a real boat"
 exclusion was added after a look at the crops of every false alarm. The val split grew from 16 to 40 scenes so
 that the budget has more than a few km to stand on. Both models were then retrained at 16000 steps, up from
-8000. The 8000-step numbers are kept in `box:~/robolab-detector/runs/8k/`.
+8000. The 8000-step numbers are kept in `box:~/rii-detector/runs/8k/`.
 
 ## Results (held-out test)
 
@@ -399,7 +399,7 @@ The steps:
 1. **Push.** `detector/sync.sh push` copies the code, the box environment (`detector/box/pixi.toml` +
    lock) and a read-only copy of `sim/world/$WORLD`.
 2. **Install.** `pixi install --frozen` runs on the box. It is a no-op when the env is current.
-3. **Pipeline.** `~/robolab-detector/pipeline.sh $WORLD` runs: scenes → capture → labels + overlays →
+3. **Pipeline.** `~/rii-detector/pipeline.sh $WORLD` runs: scenes → capture → labels + overlays →
    training of both models → eval → ONNX export, golden files, bench → demo.
 4. **Pull.** `detector/sync.sh pull-out` copies everything to `out/detector/`.
 
@@ -434,7 +434,7 @@ read them first.
 
 The box has 18 GB of RAM, of which ~16 GB is available at rest. It is shared with a running simulation
 and another GPU job, which holds 7.8–8.4 GB of the 16 GB GPU. A monitor logged MemAvailable
-and the GPU total every 3 s (`box:~/robolab-detector/logs/mon-*.log`):
+and the GPU total every 3 s (`box:~/rii-detector/logs/mon-*.log`):
 
 | Phase | Lowest MemAvailable | Peak GPU total (everyone) |
 |---|---|---|
@@ -467,7 +467,7 @@ running Gazebo and PX4 were never touched.
 the running world (`gz` create service, never a restart), a node reads drone 1's down camera, and a laptop viewer
 shows the frames with boxes. Swapping the model changes what is detected.
 
-**Pieces** (all pushed to `~/robolab-detector/live/` by `detector/live/install.sh`):
+**Pieces** (all pushed to `~/rii-detector/live/` by `detector/live/install.sh`):
 
 - `boats_add.py` / `boats_remove.py` / `boats_move.py`: 29 boats (the Mark Bay and marina boats of the scenes, same
   meshes) as `live_boat_NN` models; a few move on a ping-pong track. `make_layout.py` rebuilt the layout once.
@@ -480,26 +480,26 @@ shows the frames with boxes. Swapping the model changes what is detected.
 - `story.py`: optional orchestrator that follows the flight log (evening and blind model first, then good model).
 
 **Once per box, before the first `start`.** `detector/live/install.sh` (run on the laptop) pushes `live/` and the two models, and
-makes `~/robolab-detector/live-libs` with `live/libs.sh`: `rerun-sdk` 0.42, `eclipse-zenoh` 1.10 and `pyarrow`, which
+makes `~/rii-detector/live-libs` with `live/libs.sh`: `rerun-sdk` 0.42, `eclipse-zenoh` 1.10 and `pyarrow`, which
 `perceive.py` puts on its path after the pixi env's own packages. The env of `detector/box/pixi.toml` does not carry them (its
 lock stays as it is). `libs.sh` uses the box's `python3` 3.12 with `pip install --target`, so nothing goes into the system
 Python; it needs the internet and about 1 GB, and it does nothing when the folder is complete (delete the folder to get newer
 versions). Without it `perceive.py` stops with a message that names `live/libs.sh`.
 
-The node also needs `~/robolab-detector/live/boats_layout.json`, which is NOT in the repository (it holds absolute paths of the
-machine that made it). Make it once on the box, after the training scenes exist (`~/robolab-detector/scenes/*/*/scene.json`,
+The node also needs `~/rii-detector/live/boats_layout.json`, which is NOT in the repository (it holds absolute paths of the
+machine that made it). Make it once on the box, after the training scenes exist (`~/rii-detector/scenes/*/*/scene.json`,
 from a capture run) and `world/bc` is there (`detector/sync.sh` pushes it):
-`cd ~/robolab-detector && .pixi/envs/default/bin/python live/make_layout.py`. `install.sh` says so when the file is missing,
+`cd ~/rii-detector && .pixi/envs/default/bin/python live/make_layout.py`. `install.sh` says so when the file is missing,
 and `perceive.py` stops with the same hint.
 
 **Commands.** On the box (`ssh $BOX`):
 
 ```
-~/robolab-detector/live/run.sh start [--save FILE.rrd] [--telemetry]   # refuses below 6 GB MemAvailable, 3 GB RAM scope
-~/robolab-detector/live/run.sh model none|good|blind                  # one line per model, node swaps in about 1 s
-~/robolab-detector/live/run.sh light evening|day
-~/robolab-detector/live/run.sh boats add|remove
-~/robolab-detector/live/run.sh status | stop
+~/rii-detector/live/run.sh start [--save FILE.rrd] [--telemetry]   # refuses below 6 GB MemAvailable, 3 GB RAM scope
+~/rii-detector/live/run.sh model none|good|blind                  # one line per model, node swaps in about 1 s
+~/rii-detector/live/run.sh light evening|day
+~/rii-detector/live/run.sh boats add|remove
+~/rii-detector/live/run.sh status | stop
 ```
 
 On the laptop: `pixi run live-view` (= `rerun --connect rerun+http://$RII_BOX_HOST:9877/proxy`; `RII_BOX_HOST` has no default). Open it after `start`.
@@ -539,7 +539,7 @@ target `none.toml`, which needs no file). Switching from `good` to `none` and ba
 **Mission control buttons.** The terminal panel of `fleet/rii-ui` has a "LIVE (box)" row: QGroundControl
 (`open -a QGroundControl`), Live camera (Rerun, a detached viewer window that outlives the request), model
 none / good / blind, light day / evening, live status. The page sends only an action id to `POST /api/live`;
-the server builds a fixed argv (`ssh ... $RII_BOX '<detector dir>/live/run.sh <fixed args>'`; the directory is `ROBOLAB_DETECTOR_DIR`, default `robolab-detector`). `RII_BOX` (`user@host` or an ssh config alias) has no default: until it is set the box buttons answer "no box is set". It is the only place the host comes from, also for the Rerun address). Output, including an
+the server builds a fixed argv (`ssh ... $RII_BOX '<detector dir>/live/run.sh <fixed args>'`; the directory is `RII_DETECTOR_DIR`, default `rii-detector`). `RII_BOX` (`user@host` or an ssh config alias) has no default: until it is set the box buttons answer "no box is set". It is the only place the host comes from, also for the Rerun address). Output, including an
 ssh error, goes to the terminal panel like any preset. Nothing typed on the page reaches a shell. "Live camera" does not open a second viewer: if a `rerun --connect` to the same box address is already running on the laptop (`ps`), it answers "already open" instead.
 
 **Measured (2026-11-20).**

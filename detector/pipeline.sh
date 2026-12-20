@@ -1,9 +1,9 @@
 #!/bin/bash
-# pipeline.sh - the whole detector recipe ON THE BOX, in ~/robolab-detector (run_all.sh starts it over ssh):
+# pipeline.sh - the whole detector recipe ON THE BOX, in ~/rii-detector (run_all.sh starts it over ssh):
 #   scenes -> Gazebo capture -> labels + overlays -> train boat-good and boat-evening-blind -> eval
-#   -> ONNX export -> golden files -> latency bench -> demo video; results land in ~/robolab-detector/out/.
+#   -> ONNX export -> golden files -> latency bench -> demo video; results land in ~/rii-detector/out/.
 #
-#   ./pipeline.sh [world]            world dir under ~/robolab-detector/world/ (default bc)
+#   ./pipeline.sh [world]            world dir under ~/rii-detector/world/ (default bc)
 #   FROM=train ./pipeline.sh         start at a step: scenes | capture | label | train | eval | export | demo
 #   STEPS=16000 TRAIN=100 VAL=40 TEST=40 WORKERS=4 ./pipeline.sh
 #
@@ -11,7 +11,7 @@
 # be >= 5 GB + that step's own cap, or the pipeline stops; Gazebo servers run in their own GZ_PARTITION=detector-N
 # under 2 GB systemd scopes and wait while the GPU total is high (capture.py); training runs under a 6 GB
 # scope with torch capped to 33 % of the GPU and 4 loader workers (train.py), eval at 25 %, onnxruntime's
-# CUDA arena at 2 GB. Nothing here touches PX4, the simulation (~/robolab-sim) or other GPU users.
+# CUDA arena at 2 GB. Nothing here touches PX4, the simulation (~/rii-sim) or other GPU users.
 # Nothing keeps running after the script ends.
 set -euo pipefail
 cd "$(dirname "$0")"

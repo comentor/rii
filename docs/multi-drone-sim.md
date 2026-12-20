@@ -14,8 +14,8 @@ The bc world itself: `docs/bc-site.md`. The single-drone setup (up.sh, the camer
 From the laptop:
 
 ```bash
-ssh $BOX 'cd ~/robolab-sim && STROLL=1 GCS_IP=<laptop-vpn-ip> scripts/fleet.sh 4 bc'    # up: 4 drones, ~1 min
-ssh $BOX 'robolab-sim/scripts/down.sh'                                                   # down: everything this sim started
+ssh $BOX 'cd ~/rii-sim && STROLL=1 GCS_IP=<laptop-vpn-ip> scripts/fleet.sh 4 bc'    # up: 4 drones, ~1 min
+ssh $BOX 'rii-sim/scripts/down.sh'                                                   # down: everything this sim started
 ```
 
 - `fleet.sh [N=4] [world=bc]` starts drone 1 with `up.sh gz_x500_mono_cam_down <world>` (if no sim of this project runs),
@@ -112,7 +112,7 @@ After every spawn the scripts compare PX4's EKF heading with Gazebo's true headi
 0.1-1.5 deg on all drones in the current setup. Distinct sysids 1..4 and homes: table above (read back from PX4).
 QGC on the laptop: each of the four drones has one MAVLink link with a GCS heartbeat (PX4 `telemetry_status`).
 
-## Scripts (`sim/box/scripts/`, pushed by `sim/sync.sh` to `~/robolab-sim/scripts/`)
+## Scripts (`sim/box/scripts/`, pushed by `sim/sync.sh` to `~/rii-sim/scripts/`)
 
 | Script | What |
 |---|---|
@@ -127,7 +127,7 @@ QGC on the laptop: each of the four drones has one MAVLink link with a GCS heart
 | `mag_fix.py <dir>` | x500_base without Gazebo's magnetometer (below) |
 | `simenv.sh` | shared helpers: `sim_ours`/`sim_kill` (this sim's processes only), `sim_px4`, `sim_listen`, `sim_yaw_check`, `sim_gcs_link`, `sim_battery`, `SIM_PX4_PARAMS` |
 
-Single commands, on the box in `~/robolab-sim` (drone 1 must be up):
+Single commands, on the box in `~/rii-sim` (drone 1 must be up):
 
 ```bash
 STROLL=1 GCS_IP=<laptop-vpn-ip> scripts/add_vehicle.sh 1      # drone 2 (instance 1); 2 -> drone 3, 3 -> drone 4
@@ -158,7 +158,7 @@ python3 scripts/snap.py --sec 30 --world bc --label "4 drones"
    does not override it). Plus `sim_yaw_check` after every spawn: exit 4 (`up.sh`) / 3 (`add_vehicle.sh`) if the
    heading is more than 5 deg off. Since then: 0.1-1.5 deg on every boot. Spawns got ~2 s slower (10-11 -> ~13 s).
 3. **Never restart ekf2 at runtime.** It was tried once to fix drone 2's heading (00:35), at the same moment a
-   brain process (`~/robolab-brain`, started before the hand-over) had armed drone 2 and taken off. PX4 lost its
+   brain process (`~/rii-brain`, started before the hand-over) had armed drone 2 and taken off. PX4 lost its
    estimator in the air: failsafe, flight termination, drone on its side. The cure for a wrong heading is a fleet
    restart (`down.sh`, `fleet.sh`), or `reset_vehicle.sh N` for one drone.
 4. **A removed model's GPS keeps publishing.** gz-sim 8 keeps a removed model's NavSat sensor publishing its last
@@ -177,12 +177,12 @@ python3 scripts/snap.py --sec 30 --world bc --label "4 drones"
 
 ## Shared box
 
-Another job captures datasets with its own Gazebo instances under `~/robolab-detector` (gz embedded in python3,
-GZ_PARTITION=detector*), and the brain work runs from `~/robolab-brain`. How the two stay apart:
+Another job captures datasets with its own Gazebo instances under `~/rii-detector` (gz embedded in python3,
+GZ_PARTITION=detector*), and the brain work runs from `~/rii-brain`. How the two stay apart:
 
 - Everything of this sim runs with **GZ_PARTITION=sim** (`simenv.sh` overwrites an inherited one), so no gz topic or
   service crosses jobs.
-- A process belongs to this sim only if its environment has GZ_PARTITION=sim or its working directory is under `~/robolab-sim`.
+- A process belongs to this sim only if its environment has GZ_PARTITION=sim or its working directory is under `~/rii-sim`.
   `down.sh`, `fleet.sh`, the "already running" checks and `snap.py` look at nothing else; nothing kills by name.
 - Ports: the other job runs no PX4, so the MAVLink ports above are used by this sim alone; gz-transport discovery is shared
   and filtered by partition. The brain process listens on 14540+N (this sim's by design).

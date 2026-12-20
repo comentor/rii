@@ -3,7 +3,7 @@
 # (payloads/brain-px4*, fleet/brain, px4 backend) flying the real PX4 SITL instance. Run it on the laptop.
 # docs/rii.md ("On the box"), docs/brain.md ("On the box").
 #
-#   fleet-box.sh stage            sync the repo to box:~/robolab-fleet/src, build brain + rii-agent THERE (linux-64),
+#   fleet-box.sh stage            sync the repo to box:~/rii-fleet/src, build brain + rii-agent THERE (linux-64),
 #                                 fetch the brain binary into payloads/brain-px4-common/bin (what a release carries)
 #   RII_TOKEN=... fleet-box.sh up [--fly]   start the two Zenoh hubs of the brain and the five agents (token over stdin, never a file);
 #                                 the drones STAND DOWN (stay on their pads) until `resume`; --fly: the last release flies at once
@@ -26,10 +26,10 @@
 # authentication, so run this only on a private network.
 # Agents: hub-beach 7701, hub-hill 7702, d2..d4 7712..7714, all on the box's tailnet address.
 # Optional, "with the simulator" path (a Linux machine running Gazebo + PX4 over ssh).
-# Env: BOX (required: ssh host or alias)  F_DIR (robolab-fleet)  BOX_IP (the box address the agents bind and the laptop dials;
+# Env: BOX (required: ssh host or alias)  F_DIR (rii-fleet)  BOX_IP (the box address the agents bind and the laptop dials;
 #      default: the box's `tailscale ip -4`, so the box needs Tailscale (WSL2 + Tailscale) unless BOX_IP is set)
 set -euo pipefail
-F_DIR=${F_DIR:-robolab-fleet}
+F_DIR=${F_DIR:-rii-fleet}
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
 # ── on the box ────────────────────────────────────────────────────────────────────────────────────

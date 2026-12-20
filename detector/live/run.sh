@@ -1,11 +1,11 @@
 #!/bin/bash
 # run.sh - the live perception node on the Linux machine (docs/detector.md, "Live"). Runs on the box, from anywhere:
-#   ~/robolab-detector/live/run.sh start [--save FILE.rrd] [--telemetry]   start the node (Rerun :9877, Zenoh :7751) in a 3 GB scope
-#   ~/robolab-detector/live/run.sh stop                                    SIGINT: flushes the .rrd, then exits
-#   ~/robolab-detector/live/run.sh status                                  node, model, light, boats, memory, VRAM
-#   ~/robolab-detector/live/run.sh model none|good|blind                  swap the model the node uses (symlink models/current.toml); none = frames only, no inference
-#   ~/robolab-detector/live/run.sh light day|evening                       the scene lighting (light.py)
-#   ~/robolab-detector/live/run.sh boats add|remove                        the live boats (boats_add.py / boats_remove.py)
+#   ~/rii-detector/live/run.sh start [--save FILE.rrd] [--telemetry]   start the node (Rerun :9877, Zenoh :7751) in a 3 GB scope
+#   ~/rii-detector/live/run.sh stop                                    SIGINT: flushes the .rrd, then exits
+#   ~/rii-detector/live/run.sh status                                  node, model, light, boats, memory, VRAM
+#   ~/rii-detector/live/run.sh model none|good|blind                  swap the model the node uses (symlink models/current.toml); none = frames only, no inference
+#   ~/rii-detector/live/run.sh light day|evening                       the scene lighting (light.py)
+#   ~/rii-detector/live/run.sh boats add|remove                        the live boats (boats_add.py / boats_remove.py)
 # It never touches the Gazebo world, PX4, drones, docker or other services. A start is refused below 6 GB MemAvailable.
 set -u
 LIVE=$(cd "$(dirname "$0")" && pwd)

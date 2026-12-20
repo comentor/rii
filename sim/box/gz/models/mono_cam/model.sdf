@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- robolab: SHADOW of PX4's Tools/simulation/gz/models/mono_cam (v1.17.0), found first via GZ_SIM_RESOURCE_PATH
-     (scripts/up.sh puts ~/robolab-sim/gz/models in front). Only change: 1280x960 @30 Hz -> 640x480 @10 Hz,
+<!-- rii: SHADOW of PX4's Tools/simulation/gz/models/mono_cam (v1.17.0), found first via GZ_SIM_RESOURCE_PATH
+     (scripts/up.sh puts ~/rii-sim/gz/models in front). Only change: 1280x960 @30 Hz -> 640x480 @10 Hz,
      the sandbox camera budget. Every x500_mono_cam* model that includes model://mono_cam gets this one. -->
 <sdf version='1.9'>
   <model name='mono_cam'>

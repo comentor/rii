@@ -9,8 +9,8 @@ the pixi env. The gz-sim server runs INSIDE this process (gz.sim8.Server), so:
   * server-only, the detector server config (= sim/box/gz/server-nogst.config: no GstCameraSystem),
     GALLIUM_DRIVER=d3d12 on WSL2 (/dev/dxg exists: GPU rendering; elsewhere nothing is forced), one 640x480 camera.
 
-    python3 capture.py --all ~/robolab-detector/scenes [--split train,val,test,demo] [--workers 5] [--mem-max 2G]
-    python3 capture.py ~/robolab-detector/scenes/train/1000          # one scene (what --all runs), GZ_PARTITION from env
+    python3 capture.py --all ~/rii-detector/scenes [--split train,val,test,demo] [--workers 5] [--mem-max 2G]
+    python3 capture.py ~/rii-detector/scenes/train/1000          # one scene (what --all runs), GZ_PARTITION from env
 
 --all runs `--workers` Gazebo servers side by side, worker N in its own GZ_PARTITION=detector-N, one child process
 per scene inside `systemd-run --user --scope -p MemoryMax=<mem-max> -p MemorySwapMax=0`. A child starts only
@@ -30,7 +30,7 @@ import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DET_DIR = HERE                                                    # ~/robolab-detector on the box (detector/ synced there; ROBOLAB_DETECTOR_DIR renames it)
+DET_DIR = HERE                                                    # ~/rii-detector on the box (detector/ synced there; RII_DETECTOR_DIR renames it)
 MIN_FREE_MB = 5120                                                # the box keeps this much available, always
 MAX_GPU_MB = 13500                                                # whole-GPU total before another server starts (the GPU is shared; stay below 15 GB)
 GZ_GPU_MB = 800                                                   # one server's share of it (measured 0.76 GB)

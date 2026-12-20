@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """boats_add.py - put the live boats into the RUNNING bc world through the gz create service (no restart, no world edit).
 
-    /usr/bin/python3 ~/robolab-detector/live/boats_add.py [--only moored|moving] [--no-mover] [--pause 0.4]
+    /usr/bin/python3 ~/rii-detector/live/boats_add.py [--only moored|moving] [--no-mover] [--pause 0.4]
 
 Reads live/boats_layout.json (made once by make_layout.py from the training scenes' boats), creates every boat as a
 model live_boat_NN, then starts live/boats_move.py (a background process, pid in live/boats_move.pid) which slides the
 5 "mover" boats to and fro along their water tracks. Boats that already exist are left alone; run again to fill gaps.
 Removing: boats_remove.py. Adding creates 29 models with ~40 mesh parts; it pauses between them so the server is never
-asked for much at once. Check RTF with ~/robolab-sim/scripts/snap.py (never poll `gz model -p`).
+asked for much at once. Check RTF with ~/rii-sim/scripts/snap.py (never poll `gz model -p`).
 """
 import argparse
 import json

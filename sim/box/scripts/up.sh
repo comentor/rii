@@ -1,7 +1,7 @@
 #!/bin/bash
 # up.sh - start uXRCE-DDS Agent + Gazebo Harmonic server (headless) + PX4 v1.17 SITL instance 0 (= drone 1).
-# Usage: ~/robolab-sim/scripts/up.sh [model=gz_x500] [world=default]
-#   world: ours if ~/robolab-sim/world/<world>.sdf exists ("bc"; built by sim/world/build_world.py on the
+# Usage: ~/rii-sim/scripts/up.sh [model=gz_x500] [world=default]
+#   world: ours if ~/rii-sim/world/<world>.sdf exists ("bc"; built by sim/world/build_world.py on the
 #          laptop and pushed by sim/sync.sh), else PX4's Tools/simulation/gz/worlds/<world>.sdf.
 #          "bc" = Nanaimo, BC (real lat/lon): scripts/up.sh gz_x500_mono_cam_down bc   (run on the box 2026-11-19)
 # Needs on the box (docs/simulator.md, "Prerequisites on the box"): PX4 v1.17 built for SITL in $PX4_DIR (default ~/PX4-Autopilot), the
@@ -25,10 +25,10 @@
 #                 defaults (60 s, 50 %). Use with GCS_IP:
 #                   STROLL=1 GCS_IP=<ip-of-the-ground-station> scripts/up.sh gz_x500_mono_cam_down bc
 # Shared box: GZ_PARTITION=sim for everything we start (scripts/simenv.sh); "already running" means OUR px4/gz only.
-# Cameras: ~/robolab-sim/gz/models is put FIRST on GZ_SIM_RESOURCE_PATH; its mono_cam shadows PX4's
+# Cameras: ~/rii-sim/gz/models is put FIRST on GZ_SIM_RESOURCE_PATH; its mono_cam shadows PX4's
 #          (640x480 @10 Hz instead of 1280x960 @30 Hz). At most ONE camera model in the whole sim.
 #        MAG_FIX=0 keep Gazebo's magnetometer (default 1: x500s without it + PX4's sensor_mag_sim, see below).
-# Logs:  ~/robolab-sim/logs/{agent,gz,px4}.log ; prints cold-start timings.
+# Logs:  ~/rii-sim/logs/{agent,gz,px4}.log ; prints cold-start timings.
 set -u
 . "$(dirname "$0")/simenv.sh"
 MODEL=${1:-gz_x500}

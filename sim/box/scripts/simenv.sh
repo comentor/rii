@@ -1,19 +1,19 @@
 # simenv.sh - sourced (never run) by every scripts/*.sh: who "we" (this simulation) are on a machine shared with other Gazebo users.
 #
-# The machine may also run other Gazebo instances (dataset capture under $HOME/robolab-detector, GZ_PARTITION=detector*,
+# The machine may also run other Gazebo instances (dataset capture under $HOME/rii-detector, GZ_PARTITION=detector*,
 # gz servers embedded in python3 processes). Two rules keep them apart:
 #  1. every gz-transport user of ours (gz sim, PX4's gz_bridge and px4-rc.gzsim, gz topic/model/service,
 #     ros_gz parameter_bridge, our python nodes) runs with GZ_PARTITION=sim: no topic or service crosses over, and
 #     px4-rc.gzsim's "look for an already running world" (`gz topic -l | grep -m 1 /world/.*/clock`) only sees ours;
 #  2. a process is OURS only if /proc/<pid>/environ carries GZ_PARTITION=sim (it was started by one of these scripts)
-#     or its working directory is under the simulation checkout (ROBOLAB_SIM_DIR, else the checkout these scripts live in). down.sh, measure.sh and the "already running" checks look at
+#     or its working directory is under the simulation checkout (RII_SIM_DIR, else the checkout these scripts live in). down.sh, measure.sh and the "already running" checks look at
 #     nothing else, so they can never kill or count anyone else's processes.
 # SIM_PARTITION is the only knob; an inherited GZ_PARTITION (e.g. detector from another shell) is overwritten on purpose.
-# The checkout directory on the machine: ROBOLAB_SIM_DIR (a name under $HOME, or an absolute path) if set, else the
-# checkout this file lives in (scripts/..), so a checkout outside ~/robolab-sim works without the variable reaching
+# The checkout directory on the machine: RII_SIM_DIR (a name under $HOME, or an absolute path) if set, else the
+# checkout this file lives in (scripts/..), so a checkout outside ~/rii-sim works without the variable reaching
 # every ssh command.
-if [ -n "${ROBOLAB_SIM_DIR:-}" ]; then
-  case "$ROBOLAB_SIM_DIR" in /*) SIM_DIR=$ROBOLAB_SIM_DIR ;; *) SIM_DIR=$HOME/$ROBOLAB_SIM_DIR ;; esac
+if [ -n "${RII_SIM_DIR:-}" ]; then
+  case "$RII_SIM_DIR" in /*) SIM_DIR=$RII_SIM_DIR ;; *) SIM_DIR=$HOME/$RII_SIM_DIR ;; esac
 else
   SIM_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 fi

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 /// The `schema` a model file must carry, so that a stray file is never taken for a model.
+/// It keeps the project's old working name on purpose: it is a file format, and the model files already written carry it.
 pub const SCHEMA: &str = "robolab.detector.v1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]

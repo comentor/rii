@@ -6,10 +6,10 @@
 #                               sim/box/gz/server-nogst.config minus PX4's OpticalFlow plugin -> box:$DET_DIR/gz/detector-server.config
 #   detector/sync.sh pull-lock  box:$DET_DIR/pixi.lock -> detector/box/pixi.lock
 #   detector/sync.sh pull-out   box:$DET_DIR/out/      -> out/detector/   (metrics, strips, videos, overlays)
-# Env: BOX (required: user@host), ROBOLAB_DETECTOR_DIR (remote checkout, default robolab-detector), WORLD (default bc)
+# Env: BOX (required: user@host), RII_DETECTOR_DIR (remote checkout, default rii-detector), WORLD (default bc)
 set -euo pipefail
 BOX=${BOX:?set BOX=user@host of the Linux machine that runs the simulator (no default)}
-DET_DIR=${ROBOLAB_DETECTOR_DIR:-robolab-detector}   # a name under the remote $HOME, or an absolute path
+DET_DIR=${RII_DETECTOR_DIR:-rii-detector}   # a name under the remote $HOME, or an absolute path
 WORLD=${WORLD:-bc}
 DET=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(dirname "$DET")

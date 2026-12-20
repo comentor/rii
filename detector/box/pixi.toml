@@ -1,6 +1,6 @@
 # boat detector — the training / export / benchmark environment on the box (linux-64, NVIDIA GPU).
-# Lives in the repo (detector/box/), is rsynced to box:~/robolab-detector/ by detector/sync.sh and installed there:
-#     cd ~/robolab-detector && pixi install
+# Lives in the repo (detector/box/), is rsynced to box:~/rii-detector/ by detector/sync.sh and installed there:
+#     cd ~/rii-detector && pixi install
 # Python, numpy, pillow and ffmpeg from conda-forge; the CUDA stack from PyPI. Everything is on CUDA 13
 # (driver 610 / CUDA 13.3 on the box): torch 2.15 cu132 wheels and onnxruntime-gpu 1.32 both link
 # libcudart.so.13 and share the same nvidia-* wheels. onnxruntime-gpu's TensorRT EP links TensorRT 10
@@ -10,7 +10,7 @@
 # onnx/onnxruntime MIT, TensorRT under NVIDIA's SDK licence.
 # The Gazebo capture does NOT run in this env: it uses the box's apt python3 with the gz-sim8 bindings.
 [workspace]
-name = "robolab-detector"
+name = "rii-detector"
 channels = ["conda-forge"]
 platforms = ["linux-64"]
 

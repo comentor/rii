@@ -2,7 +2,7 @@
 # The real brains flying real PX4 SITL drones on the box over the bc (Nanaimo) world. Run it on the laptop.
 # docs/brain.md ("On the box").
 #
-#   swarm-box.sh up [--drones 2,3,4] [--no-hubs] [--no-sync]   sync the repo to box:~/robolab-brain, build the brain
+#   swarm-box.sh up [--drones 2,3,4] [--no-hubs] [--no-sync]   sync the repo to box:~/rii-brain, build the brain
 #                                                             there, start one brain per drone and the two hubs (--no-hubs: drones only)
 #   swarm-box.sh down                                         stop every process this script started on the box
 #   swarm-box.sh status                                       processes, the last state line of every drone
@@ -17,11 +17,11 @@
 # other on 127.0.0.1; the laptop connects to them over the tailnet (`swarm-box.sh ui`).
 # The 0.0.0.0 bind is on purpose (the laptop dials the box's tailnet address, the box's own peers 127.0.0.1) and the Zenoh plane has no
 # authentication: run this only on a private network.
-# Optional, "with the simulator" path. Env: BOX (required: user@host, no default)  BOX_DIR (robolab-brain)  PIXI (~/.pixi/bin/pixi on the box)
+# Optional, "with the simulator" path. Env: BOX (required: user@host, no default)  BOX_DIR (rii-brain)  PIXI (~/.pixi/bin/pixi on the box)
 #      BOX_IP (the box address that `ui` prints for this laptop to dial; default: the box's `tailscale ip -4`,
 #      so the box needs Tailscale unless BOX_IP is set)
 set -euo pipefail
-BOX_DIR=${BOX_DIR:-robolab-brain}
+BOX_DIR=${BOX_DIR:-rii-brain}
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
 # ── on the box ────────────────────────────────────────────────────────────────────────────────────

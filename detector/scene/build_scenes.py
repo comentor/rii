@@ -20,7 +20,7 @@ legs stay inside it and fly 60 m (35 %), 84 m (35 %) or 25-90 m above the ground
 Per scene (out/<split>/<seed>/): world.sdf, scene.json (light, camera, flight plan, every object placed),
 meshes/*.obj (that scene's glare, whitecaps, rocks). Boat meshes are shared: out/_boats/. Water: out/_common/.
 
-    python detector/scene/build_scenes.py --world-dir ~/robolab-detector/world/bc --out ~/robolab-detector/scenes
+    python detector/scene/build_scenes.py --world-dir ~/rii-detector/world/bc --out ~/rii-detector/scenes
         [--train 60 --val 12 --test 20] [--demo] [--only train/1003]
 
 Everything is a deterministic function of (world, seed). The split is BY SCENE SEED: a scene (one stretch of

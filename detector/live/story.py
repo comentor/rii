@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """story.py - drives the lighting / model switches of the recorded pass, keyed to the simulation's bay_flight log (read only).
 
-    /usr/bin/python3 ~/robolab-detector/live/story.py [--log ~/robolab-sim/logs/bay-flight.log] [--rec out/live-pass-evening.rrd]
+    /usr/bin/python3 ~/rii-detector/live/story.py [--log ~/rii-sim/logs/bay-flight.log] [--rec out/live-pass-evening.rrd]
 
 Start it BEFORE the flight (it skips what the log already holds). It reads the flight's own position lines and, on the
 return leg (hill -> beach, flown west over the demo marina at x 1200 and the beach marina at x 1030):
@@ -30,7 +30,7 @@ def run(*a):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--log", default=os.path.join(os.path.expanduser("~"), os.environ.get("ROBOLAB_SIM_DIR", "robolab-sim"), "logs", "bay-flight.log"))
+    ap.add_argument("--log", default=os.path.join(os.path.expanduser("~"), os.environ.get("RII_SIM_DIR", "rii-sim"), "logs", "bay-flight.log"))
     ap.add_argument("--rec", default=os.path.join(LIVE, "out", "live-pass-evening.rrd"))
     ap.add_argument("--seconds", type=int, default=150)
     a = ap.parse_args()

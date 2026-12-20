@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""rerun_bay.py - the flight in our world (env ROBOLAB_WORLD: bc, see baylib) in Rerun 0.42 (rclpy + rerun-sdk).
+"""rerun_bay.py - the flight in our world (env RII_WORLD: bc, see baylib) in Rerun 0.42 (rclpy + rerun-sdk).
 (bc: run on the box since 2026-11-20.)
 
 Logs: the terrain (textured Mesh3D + a 2D map image), the sea, both hub pads with their AprilTags, the drone
@@ -158,7 +158,7 @@ def main():
     ap.add_argument('--drain', type=float, default=3.0)
     args = ap.parse_args()
 
-    rr.init('robolab_bay')
+    rr.init('rii_bay')
     rr.set_sinks(rr.GrpcServerSink(port=args.port, server_memory_limit=args.server_mem), rr.FileSink(args.save))
     print('[rerun_bay] gRPC server on 0.0.0.0:%d (rerun+http://<box>:%d/proxy), file %s'
           % (args.port, args.port, args.save), flush=True)

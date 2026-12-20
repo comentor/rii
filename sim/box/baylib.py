@@ -1,6 +1,6 @@
 """baylib.py - our world as seen by the scripts on the box (shared by bay_flight.py and rerun_bay.py).
 
-Which world: env ROBOLAB_WORLD (scripts/bay_run.sh exports it), default "bc":
+Which world: env RII_WORLD (scripts/bay_run.sh exports it), default "bc":
   bc  - sim/world/bc/bc.json + its heightmap PNG (decoded here exactly as Gazebo reads it).
                   (bc: run and flown on the box since 2026-11-20)
 Written by sim/world/build_world.py (the SSOT) and pushed by sim/sync.sh. World frame: origin = SW corner of the
@@ -24,7 +24,7 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WORLD_DIR = os.path.join(HERE, 'world')
-WORLD = os.environ.get('ROBOLAB_WORLD', 'bc')
+WORLD = os.environ.get('RII_WORLD', 'bc')
 
 WGS84_A = 6378137.0
 WGS84_E2 = 6.69437999014e-3

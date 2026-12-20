@@ -13,7 +13,7 @@ terrain is from 1 m lidar, the colour from the city's 4 cm orthophoto.
 | The data on one grid (the source of truth for the frame) | `patrol/site-bc/prep.py` → `out/bc-work/world.json` + `*.npy` (in `out/`, not in the repo) |
 | The patrol site (`robolab.site.v1`) | `patrol/site-bc/pick.py` → `site.json`, `sectors.npy`, `weights.npy`, `heights_m.npy`, `site.png` |
 | The Gazebo world | `sim/world/build_world.py bc` → `sim/world/bc/` (`bc.sdf`, `bc.json`, `preview.png`, `models/bc_terrain/...`) |
-| The box scripts | `sim/box/scripts/up.sh ... bc`, `WORLD=bc sim/box/scripts/bay_run.sh`, `sim/box/baylib.py` (`ROBOLAB_WORLD`) |
+| The box scripts | `sim/box/scripts/up.sh ... bc`, `WORLD=bc sim/box/scripts/bay_run.sh`, `sim/box/baylib.py` (`RII_WORLD`) |
 
 ## Why here
 
@@ -208,7 +208,7 @@ Sizes in the repo: `sim/world/bc/` is 19.9 MB (albedo 12.95 MB, heightmap 3.50 M
 Run on the box (WSL2, RTX 4070 Ti SUPER, shared with another job's Gazebo) on 2026-11-19/20, PX4 v1.17.0 +
 gz-sim 8.
 
-- `sim/sync.sh` pushes both worlds into one `~/robolab-sim/world/` (no file name is shared; `--delete`). It
+- `sim/sync.sh` pushes both worlds into one `~/rii-sim/world/` (no file name is shared; `--delete`). It
   does **not** rebuild bc (that needs `out/bc-work/`); if bc is older than `build_world.py`, `site-bc/site.json`
   or `world.json`, it warns.
 - **Cold start**, `scripts/up.sh gz_x500_mono_cam_down bc` (drone 1, with the down camera): Gazebo world ready
@@ -232,7 +232,7 @@ gz-sim 8.
   default `0,N*3` was the sea in bc). Ports, capacity, commands: `docs/multi-drone-sim.md`.
 
 For a person, when the box is free: `sim/sync.sh`, then
-`ssh $BOX 'cd ~/robolab-sim && STROLL=1 GCS_IP=<laptop-vpn-ip> scripts/fleet.sh 4 bc'` (or `scripts/up.sh
+`ssh $BOX 'cd ~/rii-sim && STROLL=1 GCS_IP=<laptop-vpn-ip> scripts/fleet.sh 4 bc'` (or `scripts/up.sh
 gz_x500_mono_cam_down bc` for drone 1 alone), then `sim/record.sh bc` for a recorded automated flight.
 
 ## How to rebuild

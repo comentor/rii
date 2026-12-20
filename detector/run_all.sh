@@ -10,10 +10,10 @@
 #    bench, demo; it stops by itself when the box would drop below 5 GB of RAM available)
 # 4. detector/sync.sh pull-out: everything in box:$DET_DIR/out/ -> out/detector/
 # Updating payloads/models/*.toml with the new numbers stays a human step: see docs/detector.md, «Retrain».
-# Env: BOX (required: user@host), ROBOLAB_DETECTOR_DIR (remote checkout, default robolab-detector), WORLD (default bc), FROM, STEPS, TRAIN, VAL, TEST, WORKERS (passed to pipeline.sh).
+# Env: BOX (required: user@host), RII_DETECTOR_DIR (remote checkout, default rii-detector), WORLD (default bc), FROM, STEPS, TRAIN, VAL, TEST, WORKERS (passed to pipeline.sh).
 set -euo pipefail
 BOX=${BOX:?set BOX=user@host of the Linux machine that runs the simulator (no default)}
-DET_DIR=${ROBOLAB_DETECTOR_DIR:-robolab-detector}   # a name under the remote $HOME, or an absolute path
+DET_DIR=${RII_DETECTOR_DIR:-rii-detector}   # a name under the remote $HOME, or an absolute path
 WORLD=${WORLD:-bc}
 DET=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$DET/../out"   # out/ is not in git: tee below writes its log there

@@ -1,6 +1,6 @@
-robolab - third-party notices
+rii - third-party notices
 
-robolab itself is covered by LICENSE. This file lists what in this repository comes from elsewhere, and under
+rii itself is covered by LICENSE. This file lists what in this repository comes from elsewhere, and under
 which terms.
 
 1. Data of the Nanaimo world (patrol/site-bc/, sim/world/bc/)
@@ -90,6 +90,6 @@ which terms.
 
    No GPL code is linked into our binaries. The GPL-licensed conda packages in pixi.lock (the build tools binutils and
    ld_impl, and the shared library readline) are tools or separate shared libraries of the environment; none is linked
-   into robolab's binaries or shipped in this repository. A few crates offer a choice that includes a copyleft licence
+   into rii's binaries or shipped in this repository. A few crates offer a choice that includes a copyleft licence
    (for example r-efi: MIT OR Apache-2.0 OR LGPL-2.1-or-later); we take the MIT option. option-ext (MPL-2.0, file-level
    copyleft) is a linked dependency, unmodified.

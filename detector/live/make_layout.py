@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """make_layout.py - pick the live boat set for the running bc world from the boats the training scenes used.
 
-Run ONCE on the box (pixi env of ~/robolab-detector, it needs numpy + Pillow and scene/build_scenes.py):
+Run ONCE on the box (pixi env of ~/rii-detector, it needs numpy + Pillow and scene/build_scenes.py):
 
-    cd ~/robolab-detector && .pixi/envs/default/bin/python live/make_layout.py [--out live/boats_layout.json]
+    cd ~/rii-detector && .pixi/envs/default/bin/python live/make_layout.py [--out live/boats_layout.json]
 
 Every boat in the output is a model XML cut out of the scene world.sdf that the training capture rendered (same
 meshes, same colours, same scale), with the mesh paths made absolute and the pose changed to a live one. The
@@ -24,7 +24,7 @@ import sys
 
 import numpy as np
 
-HOME = os.path.join(os.path.expanduser("~"), os.environ.get("ROBOLAB_DETECTOR_DIR", "robolab-detector"))   # a name under $HOME, or a path
+HOME = os.path.join(os.path.expanduser("~"), os.environ.get("RII_DETECTOR_DIR", "rii-detector"))   # a name under $HOME, or a path
 sys.path.insert(0, HOME)
 from scene.build_scenes import World  # noqa: E402
 

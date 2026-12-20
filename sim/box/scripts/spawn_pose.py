@@ -28,14 +28,14 @@ import sys
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.dirname(HERE))          # ~/robolab-sim: baylib.py
+sys.path.insert(0, os.path.dirname(HERE))          # ~/rii-sim: baylib.py
 
 SLOTS = {1: ('beach', 0, 0), 2: ('beach', -3, 0), 3: ('hill', -3, 0), 4: ('hill', 3, 0),
          5: ('beach', -6, 0), 6: ('hill', 0, 3), 7: ('beach', -3, 3), 8: ('hill', -6, 0)}
 
 
 def pose(drone, world):
-    os.environ['ROBOLAB_WORLD'] = world
+    os.environ['RII_WORLD'] = world
     import baylib
     bay = baylib.Bay(name=world)
     if drone == 1:

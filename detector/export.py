@@ -49,7 +49,7 @@ def main():
     onnx.checker.check_model(m)
     meta = {"name": a.name, "trained_on": ",".join(ck["meta"]["lights"]), "train_frames": str(ck["meta"]["train_frames"]),
             "input": "image uint8 [1,480,640,3] RGB", "outputs": f"boxes float32 [1,{TOPK},4] x1y1x2y2 px; scores float32 [1,{TOPK}]",
-            "made_by": "robolab detector/export.py"}
+            "made_by": "rii detector/export.py"}
     metrics = os.path.join(HERE, "out", "metrics.json")
     if os.path.exists(metrics):     # the score threshold eval.py chose on val (infer.Detector's default)
         with open(metrics) as f:
@@ -61,7 +61,7 @@ def main():
     for k, v in meta.items():
         p = m.metadata_props.add()
         p.key, p.value = k, v
-    m.producer_name = "robolab-detector"
+    m.producer_name = "rii-detector"
     onnx.save(m, path)
     ops = sorted({n.op_type for n in m.graph.node})
     opset = [o.version for o in m.opset_import if o.domain in ("", "ai.onnx")][0]

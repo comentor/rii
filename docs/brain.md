@@ -431,7 +431,7 @@ commands sent. `swarm-box.sh up` sets it; the lines are in `out/swarm-box/dN.log
 ### On the box
 
 `scripts/swarm-box.sh` (run on the laptop) does all of it: `up [--drones 2,3,4] [--no-hubs] [--no-sync]` rsyncs
-the repo to `box:~/robolab-brain`, builds the brain there (pixi, `-j8`), and starts the hubs (Zenoh ports 7741
+the repo to `box:~/rii-brain`, builds the brain there (pixi, `-j8`), and starts the hubs (Zenoh ports 7741
 beach, 7742 hill) and one brain per drone (port 775N, `--backend px4 --bay sim/world/bc/bc.json --site
 patrol/site-bc --time-scale 1 --fresh`, full mesh on 127.0.0.1, one shared `--epoch`). `down`, `status`,
 `logs [N]`, `take N` / `release N` (a Zenoh stand-in for a pilot's mode switch), `ui` (the laptop commands).

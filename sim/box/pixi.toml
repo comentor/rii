@@ -1,5 +1,5 @@
 [workspace]
-name = "robolab-sim"
+name = "rii-sim"
 channels = ["robostack-jazzy", "conda-forge"]
 platforms = ["linux-64"]
 

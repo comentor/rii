@@ -61,7 +61,7 @@ def main() -> None:
         raise SystemExit(f"view: heights_m.npy is {heights.shape}, the trace expects {(rows, cols)}")
     fleet = header["fleet"]
 
-    rr.init("robolab_patrol")
+    rr.init("rii_patrol")
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     rr.save(args.out)
 

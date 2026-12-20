@@ -65,7 +65,7 @@ S2_DATES = '2025-06-01T00:00:00Z/2025-09-30T23:59:59Z'
 
 GDAL_ENV = dict(GDAL_DISABLE_READDIR_ON_OPEN='EMPTY_DIR', GDAL_HTTP_MAX_RETRY='4', GDAL_HTTP_RETRY_DELAY='2',
                 CPL_VSIL_CURL_ALLOWED_EXTENSIONS='.tif,.zip', VSI_CACHE='TRUE')
-UA = {'User-Agent': 'robolab-prep/1.0'}
+UA = {'User-Agent': 'rii-prep/1.0'}
 BYTES = {'http': 0}                  # what this script pulled itself (index, zip directories, STAC); GDAL: see world.json
 
 

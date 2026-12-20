@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """light.py - the scene lighting of the RUNNING bc world: day | evening | status. No restart, no world edit.
 
-    /usr/bin/python3 ~/robolab-detector/live/light.py evening      (normally through live/run.sh light evening)
-    /usr/bin/python3 ~/robolab-detector/live/light.py day
+    /usr/bin/python3 ~/rii-detector/live/light.py evening      (normally through live/run.sh light evening)
+    /usr/bin/python3 ~/rii-detector/live/light.py day
 
 What it can do through gz services, and what it cannot:
   - the sun is changed with /world/bc/light_config: direction, colour, intensity. EVENING takes the sun of the demo evening

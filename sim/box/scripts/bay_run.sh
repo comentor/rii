@@ -9,7 +9,7 @@
 # Usage: scripts/bay_run.sh            env: RERUN_WAIT (extra s to wait for a viewer before take-off, default 5)
 #                                           FLIGHT_ARGS (extra args for bay_flight.py, e.g. '--legs beach,hill,beach')
 #                                           WORLD (default bc = Nanaimo), passed to the python nodes as
-#                                           ROBOLAB_WORLD (baylib)
+#                                           RII_WORLD (baylib)
 # On a sim that is already up (drone 1 also flown by hand from QGroundControl) it changes nothing but the flight:
 # bay_flight.py refuses a drone that is armed or in the air. sim/record.sh <world> drives this from the laptop.
 # Exit: bay_flight.py's exit code; 4 if rerun_bay.py does not come up within 60 s.
@@ -18,7 +18,7 @@ set -u
 LOG=$SIM_DIR/logs
 MODEL_NAME=${MODEL_NAME:-x500_mono_cam_down_0}
 WORLD=${WORLD:-bc}
-export ROBOLAB_WORLD=$WORLD
+export RII_WORLD=$WORLD
 CAM_GZ=/world/$WORLD/model/$MODEL_NAME/link/camera_link/sensor/imager/image
 RERUN_RX='(^|/)python[0-9.]* [^ ]*rerun_bay\.py'   # our helpers are stopped with sim_kill (ours only), never pkill
 mkdir -p "$LOG"

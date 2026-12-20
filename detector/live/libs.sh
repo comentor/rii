@@ -3,7 +3,7 @@
 # detector/box does not carry (they are not in its lock): rerun-sdk (the viewer stream), eclipse-zenoh (rii/event/d1) and
 # pyarrow. perceive.py appends that folder to sys.path after the env's own packages. install.sh runs this over ssh.
 #
-#   detector/live/libs.sh [DIR]     DIR = the detector dir (default $ROBOLAB_DETECTOR_DIR or robolab-detector, under $HOME)
+#   detector/live/libs.sh [DIR]     DIR = the detector dir (default $RII_DETECTOR_DIR or rii-detector, under $HOME)
 #
 # Idempotent: nothing happens when the folder already holds the packages (delete it to get newer ones). The box's own
 # python3 and pip do the work with `pip install --target`, which puts files into that folder only and never into the system
@@ -12,7 +12,7 @@
 # in come along; the env's own copies stay first on the path). The versions follow the repo: Rerun 0.42 as the root
 # pixi.toml pins it, Zenoh 1.10 like the fleet's crates.
 set -euo pipefail
-DET=${1:-${ROBOLAB_DETECTOR_DIR:-robolab-detector}}
+DET=${1:-${RII_DETECTOR_DIR:-rii-detector}}
 case "$DET" in /*) ;; *) DET=$HOME/$DET ;; esac
 LIBS=$DET/live-libs
 need() { PYTHONPATH=$1 python3 -c "import rerun, zenoh, pyarrow" > /dev/null 2>&1; }

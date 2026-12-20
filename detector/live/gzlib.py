@@ -9,7 +9,7 @@ import sys
 
 os.environ["GZ_PARTITION"] = os.environ.get("SIM_PARTITION", "sim")
 os.environ["GZ_IP"] = "127.0.0.1"
-# the pixi env of ~/robolab-detector has no gz bindings: the apt ones are appended AFTER its own site-packages
+# the pixi env of ~/rii-detector has no gz bindings: the apt ones are appended AFTER its own site-packages
 for p in ("/usr/lib/python3/dist-packages",):
     if p not in sys.path:
         sys.path.append(p)
@@ -22,8 +22,8 @@ from gz.msgs10.pose_pb2 import Pose  # noqa: E402
 from gz.msgs10.pose_v_pb2 import Pose_V  # noqa: E402
 from gz.transport13 import Node  # noqa: E402
 
-WORLD = os.environ.get("ROBOLAB_WORLD", "bc")
-HOME = os.path.join(os.path.expanduser("~"), os.environ.get("ROBOLAB_DETECTOR_DIR", "robolab-detector"))   # a name under $HOME, or a path
+WORLD = os.environ.get("RII_WORLD", "bc")
+HOME = os.path.join(os.path.expanduser("~"), os.environ.get("RII_DETECTOR_DIR", "rii-detector"))   # a name under $HOME, or a path
 LIVE = os.path.join(HOME, "live")
 LAYOUT = os.path.join(LIVE, "boats_layout.json")
 PREFIX = "live_"                 # every model we add is named live_*; remove only ever touches these

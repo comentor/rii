@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """gcs_check.py - the laptop as a minimal MAVLink GCS for the PX4 SITL on the box (over the tailnet).
 
-Proves both directions of the link that sim/box/scripts/up.sh (box: ~/robolab-sim/scripts/up.sh) opens with GCS_IP set
+Proves both directions of the link that sim/box/scripts/up.sh (box: ~/rii-sim/scripts/up.sh) opens with GCS_IP set
 (PX4 -> <this laptop>:14550, replies go back to the box on the port PX4 sent from):
   1. receive: HEARTBEAT from system 1 / component 1 (the autopilot);
   2. the "before" state: for --quiet seconds we do NOT send a GCS heartbeat, and record what PX4 reports

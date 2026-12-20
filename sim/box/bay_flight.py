@@ -11,7 +11,7 @@ real (Gazebo) model pose is read with `gz model -p` to measure where it actually
 
 Run on the box (Agent + PX4 + gz with world bc up, e.g. scripts/up.sh gz_x500_mono_cam_down bc):
     pixi run python bay_flight.py [--legs beach,hill] [--agl 30] [--margin 3] [--speed 8] [--model x500_mono_cam_down_0]
-The world is env ROBOLAB_WORLD (bc; scripts/bay_run.sh exports it), see baylib. bc: the route beach -> hill
+The world is env RII_WORLD (bc; scripts/bay_run.sh exports it), see baylib. bc: the route beach -> hill
 is 1.19 km over Newcastle Island (bare-earth lidar, no trees in the world); flown on the box 2026-11-20.
 The vehicle must stand on the first pad of --legs, disarmed (the start pose is checked: < 3 m from its centre).
 Writes logs/bay-track.csv and logs/bay-flight-summary.json; exit 0 and "RESULT OK" if every leg landed on its plate.

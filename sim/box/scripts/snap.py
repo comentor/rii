@@ -25,8 +25,8 @@ os.environ['GZ_IP'] = '127.0.0.1'
 from gz.msgs10.world_stats_pb2 import WorldStatistics  # noqa: E402
 from gz.transport13 import Node  # noqa: E402
 
-# ROBOLAB_SIM_DIR if set (a name under $HOME, or an absolute path), else the checkout this file lives in (scripts/..)
-SIM_DIR = (os.path.join(os.path.expanduser('~'), os.environ['ROBOLAB_SIM_DIR']) if os.environ.get('ROBOLAB_SIM_DIR')
+# RII_SIM_DIR if set (a name under $HOME, or an absolute path), else the checkout this file lives in (scripts/..)
+SIM_DIR = (os.path.join(os.path.expanduser('~'), os.environ['RII_SIM_DIR']) if os.environ.get('RII_SIM_DIR')
            else os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 TCK = os.sysconf('SC_CLK_TCK')
 KINDS = [('gz', re.compile(r'^gz sim')), ('px4', re.compile(r'/bin/px4( -i (\d+))? ')),

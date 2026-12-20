@@ -47,7 +47,7 @@ def main():
     out = sys.argv[1]
     src_dir = os.path.join(MODELS, 'x500_base')
     sdf = open(os.path.join(src_dir, 'model.sdf')).read()
-    sdf, n = SENSOR_RX.subn('      <!-- robolab mag_fix.py: gz magnetometer removed, PX4 sensor_mag_sim instead -->\n',
+    sdf, n = SENSOR_RX.subn('      <!-- rii mag_fix.py: gz magnetometer removed, PX4 sensor_mag_sim instead -->\n',
                             sdf)
     if n != 1:
         sys.exit('mag_fix: magnetometer_sensor found %d times in %s/model.sdf (expected 1)' % (n, src_dir))

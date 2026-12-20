@@ -177,13 +177,13 @@ pub const LIVE: &[LiveAction] = &[
 ];
 
 pub const LIVE_GROUP: &str = "LIVE (box)";
-/// The detector checkout on the Linux machine: a name under its home, or an absolute path. ROBOLAB_DETECTOR_DIR, as in the
+/// The detector checkout on the Linux machine: a name under its home, or an absolute path. RII_DETECTOR_DIR, as in the
 /// detector scripts.
-const DEFAULT_DETECTOR_DIR: &str = "robolab-detector";
+const DEFAULT_DETECTOR_DIR: &str = "rii-detector";
 
 /// The remote path of the live script (the one place the directory is turned into a path).
 fn box_run() -> String {
-    let d = std::env::var("ROBOLAB_DETECTOR_DIR").ok().filter(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c)) && !d.contains("..")).unwrap_or_else(|| DEFAULT_DETECTOR_DIR.into());
+    let d = std::env::var("RII_DETECTOR_DIR").ok().filter(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c)) && !d.contains("..")).unwrap_or_else(|| DEFAULT_DETECTOR_DIR.into());
     format!("{d}/live/run.sh")
 }
 pub const RERUN_PORT: u16 = 9877;

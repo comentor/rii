@@ -3,7 +3,7 @@
 # bridge, our python nodes (bay_flight.py, rerun_bay.py, offboard_hop.py, img_probe.py, hop_check.py) and a
 # cut-off bay_run.sh / measure.sh / fleet.sh.
 # Shared box: a process is touched only if it is OURS (scripts/simenv.sh: GZ_PARTITION=sim in its environment, or
-# its working directory under $ROBOLAB_SIM_DIR, default ~/robolab-sim). Another Gazebo (e.g. ~/robolab-detector, GZ_PARTITION=detector*) and
+# its working directory under $RII_SIM_DIR, default ~/rii-sim). Another Gazebo (e.g. ~/rii-detector, GZ_PARTITION=detector*) and
 # anything else on the box are never signalled. Name patterns are anchored as well (^gz sim, exact names,
 # "[.../]python<ver> <script>.py"), so a shell whose command line merely contains those words is never hit.
 . "$(dirname "$0")/simenv.sh"

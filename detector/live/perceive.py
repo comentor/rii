@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """perceive.py - live boat perception for drone 1 of the bc world (docs/detector.md, "Live").
 
-    ~/robolab-detector/.pixi/envs/default/bin/python ~/robolab-detector/live/perceive.py [--save FILE.rrd] [--telemetry] ...
+    ~/rii-detector/.pixi/envs/default/bin/python ~/rii-detector/live/perceive.py [--save FILE.rrd] [--telemetry] ...
     (normally through live/run.sh start)
 
 IN   the down camera of drone 1 straight from gz-transport (640x480 RGB, 10 Hz; same read as sim/box/scripts/cam_dump.py),
@@ -38,7 +38,7 @@ import threading
 import time
 import tomllib
 
-HOME = os.path.join(os.path.expanduser("~"), os.environ.get("ROBOLAB_DETECTOR_DIR", "robolab-detector"))   # a name under $HOME, or a path
+HOME = os.path.join(os.path.expanduser("~"), os.environ.get("RII_DETECTOR_DIR", "rii-detector"))   # a name under $HOME, or a path
 LIVE = os.path.join(HOME, "live")
 sys.path.insert(0, HOME)
 sys.path.insert(0, LIVE)
@@ -381,7 +381,7 @@ def main():
     except ImportError as e:
         sys.exit("%s: rerun-sdk is not installed for this node. The folder %s/live-libs holds it (rerun-sdk, eclipse-zenoh, pyarrow); "
                  "detector/live/install.sh makes it, or run live/libs.sh on this machine" % (e, HOME))
-    rr.init("robolab_live")
+    rr.init("rii_live")
     sinks = [rr.GrpcServerSink(port=a.rerun_port, server_memory_limit="512MiB")]
     if a.save:
         sinks.append(rr.FileSink(a.save))

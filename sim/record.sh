@@ -16,7 +16,7 @@
 #            try again later). GCS: if PX4 already has a GCS heartbeat (QGC on this laptop), that one is used; else
 #            gcs_check.py (needs UDP 14550 on this laptop to be free).
 # Env: BOX (required: user@host)  GCS_IP (required in fresh mode: this machine's IP as the simulator machine reaches it)
-#      ROBOLAB_SIM_DIR (remote checkout, default robolab-sim)  RERUN_WAIT (s before take-off, 8)
+#      RII_SIM_DIR (remote checkout, default rii-sim)  RERUN_WAIT (s before take-off, 8)
 #      MIN_AVAIL_MB (4096: below that MemAvailable on the box, nothing is started)
 #      LEGS (pads in order; default beach,hill,beach)
 # Exit: 0 RECORD OK; 1 flight or .rrd check failed; 10 drone 1 busy (reuse mode); 2..8 setup errors.
@@ -25,7 +25,7 @@ WORLD=${1:-bc}
 case "$WORLD" in bc) LEGS=${LEGS:-beach,hill,beach} ;;
   *) echo "usage: $0 [bc]" >&2; exit 2 ;; esac
 BOX=${BOX:?set BOX=user@host of the Linux machine that runs the simulator (no default)}
-SIM_DIR=${ROBOLAB_SIM_DIR:-robolab-sim}
+SIM_DIR=${RII_SIM_DIR:-rii-sim}
 BOX_HOST=${BOX#*@}
 GCS_IP=${GCS_IP:-}   # checked below, in fresh mode
 MIN_AVAIL_MB=${MIN_AVAIL_MB:-4096}

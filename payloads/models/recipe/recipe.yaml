@@ -21,4 +21,4 @@ build:
 
 about:
   summary: A boat detector (ONNX) and its config with the alarm threshold
-  license: LicenseRef-robolab
+  license: LicenseRef-rii

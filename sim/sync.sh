@@ -2,17 +2,17 @@
 # sync.sh - OPTIONAL, "with the simulator" path: the repo is the source of truth for the simulator sandbox; this pushes it to the
 # Linux machine that runs Gazebo + PX4.
 #   sim/sync.sh             push
-#                           sim/box/      -> $BOX:$ROBOLAB_SIM_DIR/        (never touches .pixi/ ws/ logs/ world/)
-#                           sim/world/bc  -> $BOX:$ROBOLAB_SIM_DIR/world/  (generated; mirrored with --delete)
+#                           sim/box/      -> $BOX:$RII_SIM_DIR/        (never touches .pixi/ ws/ logs/ world/)
+#                           sim/world/bc  -> $BOX:$RII_SIM_DIR/world/  (generated; mirrored with --delete)
 #                           bc is NOT rebuilt here (it needs out/bc-work/ from patrol/site-bc/prep.py, ~0.4 GB of
 #                           downloads): if it is older than its inputs, a warning says how to rebuild it.
-#   sim/sync.sh pull-lock   copy $BOX:$ROBOLAB_SIM_DIR/pixi.lock back into sim/box/ (after `pixi install` on the machine
+#   sim/sync.sh pull-lock   copy $BOX:$RII_SIM_DIR/pixi.lock back into sim/box/ (after `pixi install` on the machine
 #                           re-solved it because sim/box/pixi.toml changed)
-# Env: BOX (required: user@host, no default)  ROBOLAB_SIM_DIR (remote checkout, default robolab-sim; a name under the
+# Env: BOX (required: user@host, no default)  RII_SIM_DIR (remote checkout, default rii-sim; a name under the
 #      remote $HOME or an absolute path)
 set -euo pipefail
 BOX=${BOX:?set BOX=user@host of the Linux machine that runs the simulator (no default)}
-SIM_DIR=${ROBOLAB_SIM_DIR:-robolab-sim}
+SIM_DIR=${RII_SIM_DIR:-rii-sim}
 SIM=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(dirname "$SIM")
 PIXI=${PIXI:-$HOME/.pixi/bin/pixi}

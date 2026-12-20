@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """boats_remove.py - take every live boat (live_boat_*) and every evening decoy (live_eve_*) out of the running world again.
 
-    /usr/bin/python3 ~/robolab-detector/live/boats_remove.py
+    /usr/bin/python3 ~/rii-detector/live/boats_remove.py
 
 Stops live/boats_move.py first. Only models named live_* from the layout / evening files are removed; nothing else in the world is touched.
 """

@@ -7,7 +7,7 @@
 #   5. hot swap in detector/live/ (the node watches models/current.toml): check the file, then `run.sh model good`.
 #   bash scripts/model-delivery.sh               everything on this machine; step 5 runs in a sandbox copy of detector/live/
 #   bash scripts/model-delivery.sh --rollout     then step 6: roll both packages out on the RUNNING local fleet (pixi run start), as the model layer
-#   BOX=user@host bash scripts/model-delivery.sh step 5 on the simulator machine's $ROBOLAB_DETECTOR_DIR/live (install.sh made it)
+#   BOX=user@host bash scripts/model-delivery.sh step 5 on the simulator machine's $RII_DETECTOR_DIR/live (install.sh made it)
 # Needs: pixi (rattler-build runs through `pixi exec`, from conda-forge), zstd, python3. Writes only to out/model-delivery/.
 set -euo pipefail
 export PATH="$HOME/.pixi/bin:$PATH"
@@ -60,7 +60,7 @@ $PY check "$W/rebuilt.onnx" "$INST/model.toml"
 
 step "5. hot swap in detector/live/ after the check"
 if [ -n "${BOX:-}" ]; then
-  D=${ROBOLAB_DETECTOR_DIR:-robolab-detector}
+  D=${RII_DETECTOR_DIR:-rii-detector}
   ssh "$BOX" "mkdir -p $D/live/models/.delivery"
   scp -q -r "$W/payload" "$ROOT/scripts/model_delivery.py" "$M/boat-good.toml" "$BOX:$D/live/models/.delivery/"
   ssh "$BOX" "set -e; cd $D/live/models; command -v zstd > /dev/null || { echo 'zstd is missing on the box' >&2; exit 1; }

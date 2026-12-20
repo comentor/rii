@@ -257,7 +257,8 @@ Eugene is a software engineer with 18 years in the field; rii is a personal proj
 the implementation, testing, investigation and iteration; he set the direction and architecture, designed the experiments and
 decided what to accept. The history starts from a snapshot of the working repository taken on 2026-11-21, so the runs the docs
 cite (19 and 20 November) predate the first commit. Commits are under the project identity `robolab`, the sandbox's working
-name, which still shows in paths and schema names.
+name, which still shows in the schema names of data and model files (`robolab.detector.v1` and the like), kept so that
+the files already written stay readable, in the metadata of the two ONNX networks and as a host name in one recorded run.
 
 ## Licence
 

@@ -3,10 +3,10 @@
 # and make box:$DET_DIR/live-libs once (rerun-sdk, eclipse-zenoh, pyarrow for perceive.py: libs.sh).
 #   detector/live/install.sh        (idempotent; keeps the box's models/current.toml symlink)
 # boats_layout.json is NOT in the repo (it holds absolute paths of the machine that made it): make it once on the box, after
-# the scenes exist (docs/detector.md, "Live"):  ~/robolab-detector/.pixi/envs/default/bin/python ~/robolab-detector/live/make_layout.py
+# the scenes exist (docs/detector.md, "Live"):  ~/rii-detector/.pixi/envs/default/bin/python ~/rii-detector/live/make_layout.py
 set -euo pipefail
 BOX=${BOX:?set BOX=user@host of the Linux machine that runs the simulator (no default)}
-DET_DIR=${ROBOLAB_DETECTOR_DIR:-robolab-detector}   # a name under the remote $HOME, or an absolute path
+DET_DIR=${RII_DETECTOR_DIR:-rii-detector}   # a name under the remote $HOME, or an absolute path
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(dirname "$(dirname "$HERE")")
 ssh "$BOX" "mkdir -p $DET_DIR/live/models"
