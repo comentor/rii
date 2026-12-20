@@ -27,10 +27,12 @@ git -C "$SRC" submodule update --init --depth 1 --jobs 8 --quiet $SUBMODULES
 t1=$(date +%s)
 JOBS=${PX4_JOBS:-$(getconf _NPROCESSORS_ONLN)}
 # CI=true: PX4's submodule check then updates quietly instead of asking a question on a terminal
+# CMAKE_IGNORE_PREFIX_PATH: a laptop's Homebrew may hold Gazebo's protobuf; PX4 would then try to build its Gazebo messages
+# with the environment's compiler and fail. SIH needs none of it, so those prefixes are not looked at.
 cd "$SRC"
 # a static libstdc++ keeps the cached binary independent of the compiler environment that built it
 [ "$(uname -s)" = Linux ] && export LDFLAGS="${LDFLAGS:-} -static-libstdc++ -static-libgcc"
-CI=true make px4_sitl_default -j"$JOBS" CMAKE_ARGS="-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache"
+CI=true make px4_sitl_default -j"$JOBS" CMAKE_ARGS="-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_IGNORE_PREFIX_PATH=/opt/homebrew"
 B=$SRC/build/px4_sitl_default
 [ -x "$B/bin/px4" ] && [ -d "$B/etc/init.d-posix" ] || { echo "sitl-px4-build: no px4 binary in $B" >&2; exit 1; }
 # what a flight needs, and nothing else: the binary and PX4's startup scripts and parameters (the nightly job caches this folder)

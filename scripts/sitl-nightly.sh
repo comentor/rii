@@ -36,6 +36,7 @@ T0=$(date +%s)
 log() { printf '[%4ds] %s\n' $(($(date +%s) - T0)) "$*"; }
 
 # A line the Actions page shows without a login (job logs need one): the annotation. Outside Actions it is just a line.
+notice() { local title=$1; shift; printf '::notice title=%s::%s\n' "$title" "$*"; }
 annotate() { local title=$1; shift; printf '::error title=%s::%s\n' "$title" "$*"; }
 
 down() {
@@ -187,13 +188,14 @@ rc=$?
 tail -n 12 "$OUT/rii-rollout-B.txt"
 [ "$rc" = 0 ] || fail "the rollout of $REL_B was not green (rii exit $rc): $(grep -E '^rollout [0-9]+ → ' "$OUT/rii-rollout-B.txt" | tail -n 1)"
 log "rollout of B: GREEN"
+notice "rollout B" "$(grep -E '^rollout [0-9]+ → ' "$OUT/rii-rollout-B.txt" | tail -n 1) ; d2 phases: $(phases_of 2)"
 
 # the canary flew a real sortie on PX4 and landed on its pad: the proof is in its own files, not in rii's verdict alone
 RB=$(release_of 2)
 H=$ST/d2/work/health.jsonl
 [ -f "$H" ] || fail "d2 wrote no health report"
 log "d2 health.jsonl: $(wc -l < "$H" | tr -d ' ') sortie report(s); phases of d2: $(phases_of 2)"
-python3 - "$H" "$ST/d2/work/state.jsonl" "$RB" << 'EOF' || fail "the canary's own files do not show a sortie of release B on PX4 that ended on the pad (see above)"
+python3 - "$H" "$ST/d2/work/state.jsonl" "$RB" << 'EOF' | tee "$OUT/canary-evidence.txt" || fail "the canary's own files do not show a sortie of release B on PX4 that ended on the pad (see above)"
 import json, sys
 reps = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
 st = [json.loads(l) for l in open(sys.argv[2]) if l.strip()]
@@ -210,6 +212,7 @@ for p in phases:
 print("phases:", " ".join(dict.fromkeys(phases)), "| takeoff, patrol, return, land, charging found in order:", i == len(need))
 sys.exit(0 if ok and i == len(need) else 1)
 EOF
+notice "canary d2 on PX4" "$(tr '\n' '|' < "$OUT/canary-evidence.txt" | cut -c1-500)"
 
 # ── release C: bad (the brain exits at start): expected ROLLED-BACK, exit code 4 ──────────────────────────
 if [ "${SITL_SKIP_BAD:-}" != 1 ]; then
@@ -219,6 +222,7 @@ if [ "${SITL_SKIP_BAD:-}" != 1 ]; then
   tail -n 8 "$OUT/rii-rollout-C.txt"
   [ "$rc" = 4 ] || fail "the rollout of $REL_C should have been rolled back (rii exit 4), it gave exit $rc: $(grep -E '^rollout [0-9]+ → ' "$OUT/rii-rollout-C.txt" | tail -n 1)"
   log "rollout of C: ROLLED-BACK, as expected"
+  notice "rollout C" "$(grep -E '^rollout [0-9]+ → ' "$OUT/rii-rollout-C.txt" | tail -n 1)"
   [ "$(release_of 2)" = "$RB" ] || fail "after the rollback d2 does not run release B again"
 fi
 
