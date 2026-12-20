@@ -152,6 +152,12 @@ async fn world() -> World {
 }
 
 async fn world_n(n: u32) -> World {
+    world_gen(n, "").await
+}
+
+/// `world_n`, with `before` run by every payload of the first release before it writes its first health (a shell line,
+/// e.g. to make one drone report late).
+async fn world_gen(n: u32, before: &str) -> World {
     let slot = common::a_slot_for_one_world().await;
     let tmp = TempDir::new().unwrap();
     let (a, b) = (hub(tmp.path(), "hub-a").await, hub(tmp.path(), "hub-b").await);
@@ -163,7 +169,12 @@ async fn world_n(n: u32) -> World {
     let mut devices = vec![a.dev.clone(), b.dev.clone()];
     devices.extend(drones.iter().map(|d| d.dev.clone()));
     let fleet = common::fleet(tmp.path().to_path_buf(), devices);
-    let (bytes, good) = pack(&project(tmp.path(), "good", "0.25")).unwrap();
+    let first = project(tmp.path(), "good", "0.25");
+    if !before.is_empty() {
+        let run = std::fs::read_to_string(first.join("run.sh")).unwrap().replacen('\n', &format!("\n{before}\n"), 1);
+        std::fs::write(first.join("run.sh"), run).unwrap();
+    }
+    let (bytes, good) = pack(&first).unwrap();
     for d in &drones {
         fleet.send_release(&d.dev, &bytes, &good, true).await.unwrap();
         d.log.lock().unwrap().clear();
@@ -1097,6 +1108,39 @@ async fn a_release_made_slow_on_purpose_is_rolled_back_by_the_bound_relative_to_
     let fine = project_timed(w.tmp.path(), "fine", "2", 3.0);
     let rec = rollout(&w.fleet, &opts(fine, false)).await.unwrap();
     assert_eq!(rec.verdict, "green", "{:?}", rec.reason);
+}
+
+/// A drone whose payload is slow to write its first health is not left out of the baseline: the rollout waits for the
+/// reading of every drone it is about to update (it did not: the median then rested on the drones that happened to be
+/// early, or on none, and on a loaded machine that was a flaky "no baseline").
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drone_that_reports_its_health_late_is_still_in_the_baseline_of_the_relative_bound() {
+    let w = world_gen(2, r#"if [ "$RII_NAME" = d2 ]; then sleep 4; fi"#).await;
+    let slow = project_timed(w.tmp.path(), "slow", "10", 3.0);
+    let rec = rollout(&w.fleet, &opts(slow, false)).await.unwrap();
+    let said = rec.steps.iter().find(|s| s.kind == "health.relative").map(|s| s.what.clone()).unwrap_or_default();
+    assert!(said.contains("d1 1, d2 1"), "both drones are in the baseline: {said}");
+    assert_eq!(rec.verdict, "rolled-back", "{:?}", rec.reason);
+}
+
+/// The relative bound fails closed: the drones run an old release and none of them reports its health, so there is
+/// nothing to be relative to, and the rollout stops before it touches a drone instead of going on with no bound.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollout_with_a_relative_bound_and_no_reading_of_the_old_release_is_refused_before_the_first_wave() {
+    let w = world_gen(2, "exec sleep 1000").await; // the old release never writes a health report
+    let slow = project_timed(w.tmp.path(), "slow", "10", 3.0);
+    let rec = rollout(&w.fleet, &opts(slow, false)).await;
+    let (verdict, reason) = match &rec {
+        Ok(r) => (r.verdict.clone(), format!("{:?} {:?}", r.reason, r.steps.iter().map(|s| s.what.as_str()).collect::<Vec<_>>())),
+        Err(e) => ("error".to_string(), e.to_string()),
+    };
+    assert!(verdict != "green" && reason.contains("no baseline for the relative bound"), "{verdict}: {reason}");
+    if let Ok(r) = &rec {
+        assert!(!r.steps.iter().any(|s| s.kind == "wave.start"), "nothing was started: {:?}", r.steps);
+    }
+    for d in &w.drones {
+        assert_eq!(on_disk(d).as_deref(), Some(w.good.as_str()), "{} was not touched", d.dev.name);
+    }
 }
 
 /// A reading below `min_baseline` (an emulated detector's own run time) is no baseline: the relative bound is not
