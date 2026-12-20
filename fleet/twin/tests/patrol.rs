@@ -145,9 +145,13 @@ fn stress_reds(logic: Logic, seed: u64) -> Vec<String> {
 
 #[test]
 fn the_stress_scenario_catches_v3_and_passes_v2_and_v1() {
-    // A few seeds here; `rii preflight payloads/brain-v3 --seeds 1-20` flies twenty (all red for v3,
-    // none for v2 and v1: docs/patrol-design.md, "Stress scenario").
-    for seed in [1, 2, 3, 16] {
+    // The tuning seeds (1, 2, 3 and 16, the weakest for v3), then the seeds a rollout flies: the policy's `first_seed` and
+    // after, which no bound was chosen on. `rii preflight payloads/brain-vN --seeds 1-20` and `--seeds 1001-1020` fly twenty of
+    // each (docs/patrol-design.md, "Stress scenario"; v2 is red on one held-out seed, 1020, which is not flown here).
+    let pf = policy_project().preflight.unwrap();
+    let rollout_seeds = (pf.first_seed.unwrap()..pf.first_seed.unwrap() + pf.seeds.unwrap()).map(u64::from);
+    assert!(rollout_seeds.clone().all(|s| s > 20), "the rollout's seeds are not tuning seeds");
+    for seed in [1, 2, 3, 16].into_iter().chain(rollout_seeds) {
         assert!(!stress_reds(Logic::V3Bad, seed).is_empty(), "seed {seed}: the stress scenario must catch v3");
         assert_eq!(stress_reds(Logic::V2StaleGreedy, seed), Vec::<String>::new(), "seed {seed}: v2 must pass");
         assert_eq!(stress_reds(Logic::V1Lawnmower, seed), Vec::<String>::new(), "seed {seed}: v1 must pass");
