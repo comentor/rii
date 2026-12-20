@@ -86,6 +86,8 @@ fail() {
 
 phases_of() { sed -n 's/.*"phase":"\([a-z]*\)".*/\1/p' "$ST/d$1/work/state.jsonl" 2> /dev/null | uniq | tr '\n' ' '; }
 docked() { [ "$(cat "$ST/d$1/work/docked" 2> /dev/null)" = 1 ]; }
+# which drones are not on their pad, each with the last phase the brain wrote (for the failure message)
+undocked() { for n in $DRONES; do docked "$n" || echo -n "d$n (last phase: $(phases_of "$n" | awk '{print $NF}')) "; done; }
 release_of() { tail -n1 "$ST/d$1/history.json" 2> /dev/null | tr -d ' \n' | sed 's/.*"\([0-9a-f]\{16\}\)".*/\1/'; }
 
 port_free() { ! (exec 3<> "/dev/tcp/127.0.0.1/$1") 2> /dev/null; }
@@ -242,7 +244,7 @@ if [ "${SITL_SKIP_BAD:-}" != 1 ]; then
     [ "$air" = 0 ] && break
     sleep 1
   done
-  [ "$air" = 0 ] || fail "$air drone(s) are not down on their pads before the rollout of $REL_C"
+  [ "$air" = 0 ] || fail "$air drone(s) are not down on their pads before the rollout of $REL_C: $(undocked)"
   for n in $DRONES; do rm -f "$ST/d$n/work/standby"; done
   log "rii rollout $REL_C (expected rolled back by an energy bound)"
   (cd "$ROOT" && RII rollout "$REL_C" --skip-preflight --wind=0,0 --gust 0) > "$OUT/rii-rollout-C.txt" 2>&1
@@ -267,7 +269,7 @@ for t in $(seq 1 "$WAIT"); do
   [ "$air" = 0 ] && break
   sleep 1
 done
-[ "$air" = 0 ] || fail "$air drone(s) are not down on their pads $WAIT s after the call home"
+[ "$air" = 0 ] || fail "$air drone(s) are not down on their pads $WAIT s after the call home: $(undocked)"
 log "all drones are down on their pads"
 RII status > "$OUT/rii-status-end.txt" 2>&1 || true
 tail -n 8 "$OUT/rii-status-end.txt"
