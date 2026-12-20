@@ -256,6 +256,10 @@ enum V {
     Number,
     OnOff,
     Subcommand,
+    /// `name=value` of a parameter (docs/params.md): a name of the registry and a number, or `default`.
+    Param,
+    /// A command in flight: hold, return, land-here, resume.
+    Order,
 }
 
 struct Spec {
@@ -287,6 +291,8 @@ const SPECS: &[Spec] = &[
     Spec { name: "dock", pos: &[(V::OnOff, true)], flags: &[("--node", Some(V::Node))], required: &["--node"], exclusive: true },
     Spec { name: "stop", pos: &[], flags: &[("--node", Some(V::Node))], required: &["--node"], exclusive: true },
     Spec { name: "run", pos: &[(V::Project, true)], flags: &[("--node", Some(V::NodeOrAll))], required: &["--node"], exclusive: true },
+    Spec { name: "set", pos: &[(V::NodeOrAll, true), (V::Param, true)], flags: &[], required: &[], exclusive: true },
+    Spec { name: "cmd", pos: &[(V::NodeOrAll, true), (V::Order, true)], flags: &[("--yes", None)], required: &[], exclusive: true },
     Spec { name: "help", pos: &[(V::Subcommand, false)], flags: &[], required: &[], exclusive: false },
 ];
 
@@ -383,6 +389,11 @@ fn check(v: V, s: &str, root: &Path, nodes: &[String]) -> Result<(), String> {
         V::Number => s.parse::<u32>().is_ok(),
         V::OnOff => s == "on" || s == "off",
         V::Subcommand => SPECS.iter().any(|sp| sp.name == s),
+        V::Param => match rii_proto::params::parse_pairs(&[s.to_string()]) {
+            Ok(_) => true,
+            Err(e) => return Err(e),
+        },
+        V::Order => rii_proto::params::COMMANDS.contains(&s),
     };
     if ok {
         Ok(())
@@ -406,6 +417,8 @@ fn describe(v: V) -> &'static str {
         V::Number => "rollout number",
         V::OnOff => "dock state (on or off)",
         V::Subcommand => "subcommand",
+        V::Param => "parameter (name=value, like agl=75)",
+        V::Order => "command (hold, return, land-here or resume)",
     }
 }
 
@@ -478,8 +491,17 @@ pub fn parse(line: &str, root: &Path, nodes: &[String]) -> Result<Parsed, String
         }
         i += 1;
     }
-    if pos.len() > spec.pos.len() {
-        return Err(format!("too many words for '{sub}': {}", pos[spec.pos.len()..].join(" ")));
+    // `set` takes as many name=value words as there are parameters (and no more: one name twice is refused by rii).
+    let more = if sub == "set" { rii_proto::params::registry().len() } else { 0 };
+    if pos.len() > spec.pos.len() + more {
+        return Err(format!("too many words for '{sub}': {}", pos[spec.pos.len() + more..].join(" ")));
+    }
+    for (k, v) in pos.iter().enumerate().skip(spec.pos.len()) {
+        let _ = k;
+        check(V::Param, v, root, nodes)?;
+    }
+    if sub == "cmd" && pos.get(1) == Some(&"land-here") && !seen.contains_key("--yes") {
+        return Err("land-here puts the drone down where it is, and over water the twin counts it as lost: add --yes to say you mean it".into());
     }
     for (k, (kind, required)) in spec.pos.iter().enumerate() {
         match pos.get(k) {
@@ -1002,6 +1024,32 @@ mod tests {
         assert!(!ok("rollout --help").exclusive);
         assert_eq!(ok("--version").args, ["--version"]);
         assert!(!ok("system --node hub-hill --diff").exclusive);
+    }
+
+    #[test]
+    fn set_and_cmd_take_valid_lines_and_refuse_bad_ones() {
+        let got = ok("set d1 agl=75 speed=9");
+        assert_eq!(got.args, ["set", "d1", "agl=75", "speed=9"]);
+        assert!(got.exclusive, "a change to the fleet: one at a time");
+        assert!(ok("rii set all reserve=0.25 threshold=0.6 stagger_s=default").exclusive);
+        assert_eq!(ok("cmd d2 hold").args, ["cmd", "d2", "hold"]);
+        assert!(ok("cmd all return").exclusive);
+        assert_eq!(ok("cmd d1 land-here --yes").args, ["cmd", "d1", "land-here", "--yes"]);
+        // Bad lines, each with its reason.
+        assert!(refused("set d9 agl=75").contains("no device"));
+        assert!(refused("set hub-beach").contains("needs a parameter") || refused("set hub-beach").contains("parameter"));
+        assert!(refused("set d1").contains("parameter"));
+        assert!(refused("set d1 altitude=75").contains("not a parameter"));
+        assert!(refused("set d1 agl=high").to_lowercase().contains("number") || refused("set d1 agl=high").contains("agl"));
+        assert!(refused("set d1 agl").contains("name=value") || refused("set d1 agl").contains("agl"));
+        assert!(refused("set d1 agl=75;speed=9").contains("no shell"));
+        assert!(refused("cmd d1 explode").contains("command"));
+        assert!(refused("cmd d1").contains("command"));
+        assert!(refused("cmd d1 hold --force").contains("not a flag"));
+        assert!(refused("cmd d1 land-here").contains("--yes"), "land-here needs the second click in the terminal too");
+        assert!(refused("cmd d1 hold extra").contains("too many"));
+        let many = format!("set d1 {}", ["agl=60"; 12].join(" "));
+        assert!(refused(&many).contains("too many"));
     }
 
     #[test]

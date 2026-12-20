@@ -515,6 +515,26 @@ impl Deriver {
                 let s = e["sector"].as_u64().map(|s| format!(" while it owned sector {s}")).unwrap_or_default();
                 out.logs.push(self.log(wall, &dev, "error", "link.lost", format!("went silent: the scenario killed its brain{s}"), json!({"sector": e["sector"]})));
             }
+            // A parameter record or a command of the operator, as `param.set` and `command.sent` / `command.done` of the live
+            // plane (docs/params.md). The twin does not write these today; a trace that carries them (a recorded live run, or one
+            // written by hand) plays them in the log and on the timeline.
+            "param" => {
+                let changes: Vec<String> = e["changes"].as_array().map(|c| c.iter().map(|c| format!("{} {}→{}", c["name"].as_str().unwrap_or("?"), c["old"], c["new"])).collect()).unwrap_or_default();
+                let by = e["by"].as_str().filter(|b| !b.is_empty()).unwrap_or("the operator");
+                out.logs.push(self.log(wall, &dev, "info", "param.set", format!("parameters, generation {} by {by}: {}", e["generation"], changes.join(", ")), json!({"generation": e["generation"], "by": by, "changes": e["changes"]})));
+            }
+            "command" => {
+                let name = e["name"].as_str().unwrap_or("?");
+                let state = e["state"].as_str().unwrap_or("sent");
+                let level = if state == "refused" { "warn" } else { "info" };
+                let by = e["by"].as_str().filter(|b| !b.is_empty()).unwrap_or("the operator");
+                let kind = match state {
+                    "sent" => "command.sent",
+                    "refused" => "command.refused",
+                    _ => "command.done",
+                };
+                out.logs.push(self.log(wall, &dev, level, kind, format!("{name} by {by}: {state}{}", e["why"].as_str().map(|w| format!(" ({w})")).unwrap_or_default()), json!({"name": name, "state": state, "by": by})));
+            }
             _ => {}
         }
         out
@@ -721,6 +741,12 @@ mod tests {
         let o = d.event(&json!({"t": 100.0, "ev": "land", "id": 2, "hub": 1, "battery": 0.15, "return_cost_error": 0.04}), 1.0);
         assert_eq!((o.logs[0]["level"].as_str(), o.logs[0]["device"].as_str()), (Some("error"), Some("d2")));
         assert!(o.logs[0]["text"].as_str().unwrap().starts_with("landed at hub-hill with 15 %"));
+        // The operator's records play too.
+        let o = d.event(&json!({"t": 90.0, "ev": "param", "id": 3, "generation": 4, "by": "ab12", "changes": [{"name": "agl", "old": 60.0, "new": 75.0}]}), 1.5);
+        assert_eq!((o.logs[0]["kind"].as_str(), o.logs[0]["device"].as_str()), (Some("param.set"), Some("d3")));
+        assert!(o.logs[0]["text"].as_str().unwrap().contains("agl 60.0→75.0"), "{}", o.logs[0]["text"]);
+        let o = d.event(&json!({"t": 91.0, "ev": "command", "id": 3, "name": "land-here", "state": "refused", "why": "a person flies it"}), 1.6);
+        assert_eq!((o.logs[0]["kind"].as_str(), o.logs[0]["level"].as_str()), (Some("command.refused"), Some("warn")));
         let o = d.event(&json!({"t": 120.0, "ev": "alarm", "id": 1, "x": 300.0, "y": 200.0, "boat": false, "circles": true}), 2.0);
         assert_eq!(o.marks.len(), 1);
         assert!(o.logs[0]["text"].as_str().unwrap().contains("false alarm"));

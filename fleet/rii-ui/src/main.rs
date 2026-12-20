@@ -328,6 +328,7 @@ fn router(state: AppState) -> Router {
         .route("/api/site", get(site_route))
         .route("/api/site/ortho.jpg", get(ortho_route))
         .route("/api/system/{device}", get(system_route))
+        .route("/api/params", get(params_route))
         .route("/api/term", post(term_run))
         .route("/api/term/stop", post(term_stop))
         .route("/api/live", post(live_run))
@@ -443,6 +444,23 @@ async fn system_route(State(s): State<AppState>, UrlPath(device): UrlPath<String
         Ok(r) => ([(header::CACHE_CONTROL, "no-store")], Json(r)).into_response(),
         Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({"error": format!("{e:#}")}))).into_response(),
     }
+}
+
+/// The parameter panel's data (docs/params.md): the registry (one source for the form), the commands, and for every drone what it
+/// flies with, what is asked of it, the envelope of its release and whether it is in the air. Read from the drones' agents; a drone
+/// that does not answer is listed with its error, never left out.
+async fn params_route(State(s): State<AppState>) -> Response {
+    let Some(fleet) = &s.fleet else {
+        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": "the fleet plane is off (no token)"}))).into_response();
+    };
+    let mut drones = vec![];
+    for d in fleet.drones() {
+        drones.push(match fleet.params_view(d).await {
+            Ok(v) => json!({"device": d.name, "view": v}),
+            Err(e) => json!({"device": d.name, "error": format!("{e:#}")}),
+        });
+    }
+    ([(header::CACHE_CONTROL, "no-store")], Json(json!({"registry": rii_proto::params::registry(), "commands": rii_proto::params::COMMANDS, "drones": drones}))).into_response()
 }
 
 #[derive(serde::Deserialize)]
