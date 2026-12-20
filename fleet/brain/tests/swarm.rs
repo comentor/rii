@@ -288,7 +288,9 @@ fn a_killed_drone_is_dropped_after_the_liveness_window_and_its_sector_is_named_f
     for d in DRONES.iter().filter(|d| **d != victim) {
         let lost = s.lines(d, "events.jsonl").into_iter().find(|e| e["kind"] == "link.peer_lost" && e["data"]["peer"] == victim).unwrap_or_else(|| panic!("{d} never dropped {victim}"));
         let after = lost["sim_t"].as_f64().unwrap() - killed_at;
-        assert!((4.4..=6.0).contains(&after), "{d} dropped {victim} {after:.2} s after the kill (window 5 s)");
+        // The window runs from the last message heard, which on a loaded machine can be well before the kill (a CI
+        // runner: 4.28 s, so the victim's last message was 0.72 sim s, 24 ms of wall time, older than the kill).
+        assert!((4.0..=6.0).contains(&after), "{d} dropped {victim} {after:.2} s after the kill (window 5 s)");
         assert_eq!(lost["data"]["sector"].as_u64(), Some(sector), "{d}: the sector named free");
         println!("{d} dropped {victim} {after:.2} s after the kill");
     }
