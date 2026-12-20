@@ -293,7 +293,7 @@ async fn the_buttons_in_order_on_the_default_site_give_their_verdicts() {
     }
     assert!(mismatches.is_empty(), "the story broke:\n{}", mismatches.join("\n"));
     // v3 must be red for the reason it exists: the wind on the way home. That verdict is the pre-flight's, flown in the twin
-    // (no brain is started for it), so the number is the twin's: seed 1, from N, drone 4, return_cost_error 0.0751.
+    // (no brain is started for it), so the number is the twin's (the first red run on the rollout's own seeds, 1001 and after: docs/patrol-design.md, "Held-out seeds").
     assert!(got[1].2.contains("return_cost_error"), "v3 must be stopped for its way-home forecast, not for something else: {}", got[1].2);
     // The blind model is stopped by the canary's false alarms, and the code stays on v2. The canary flies the real brain, which
     // counts them over its own sortie; the number is not the twin's (13.3 with the stand-in) and it varies a little from run to

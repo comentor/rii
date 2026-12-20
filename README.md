@@ -46,7 +46,7 @@ What is real and what is not:
 |---|---|---|---|---|---|
 | Fleet manager: CLI, agents, hubs, pull rollouts, rollback | real processes, HTTP, `pixi install --locked` | | | `pixi run test`: 284 Rust tests passed in 962 s, one run on a Mac (log not in the repo) | any device that is not a laptop |
 | The brain: auctions, energy rule, Zenoh | one process per drone | kinematic body; battery and wind are the twin's | | three drones in PX4 SITL for 15 min, once (`docs/brain.md`, "What the box runs showed") | longer runs, more than three drones |
-| Pre-flight | the twin, own code | the canary layout (the release as one drone, the old logic on the rest) in the policy's wind and gusts, and the whole fleet on the release under a steady wind from each of 8 compass points | | `the_stress_scenario_catches_v3_and_passes_v2_and_v1` | boats (a code release flies none), lost or delayed mail, a killed drone |
+| Pre-flight | the twin, own code | the canary layout (the release as one drone, the old logic on the rest) in the policy's wind and gusts, the whole fleet on the release under a steady wind from each of 8 compass points, and, in a milder wind, with 30 % lost mail, with a drone silenced at 700 s, and with eight boats found by a detector model; on seeds 1001-1005, none of which a bound was chosen on | | `the_stress_scenario_catches_v3_and_passes_v2_and_v1`, `fleet/rii/tests/preflight.rs`; held-out seeds 1001-1020: v1 0 red, v2 1 red, v3 20 red (`docs/patrol-design.md`) | whether a killed drone's sector is retaken (no good release meets a bound); a defect of mail or boats (none exists to catch) |
 | Boat detector network (1.86 M parameters) | trained from scratch | Gazebo frames only | | [`docs/evidence/detector/`](docs/evidence/detector) | any real camera |
 | Aircraft, camera, flight controller | | PX4 SITL and Gazebo, optional, on a Linux GPU machine | | | any real one |
 | Compatibility gate | the check | | faked device facts | tests only | a real Jetson |
@@ -60,7 +60,7 @@ a side exploration if it works on its own and no main case needs it to be run ag
 Code: `fleet/rii`, `fleet/rii-agent`, `fleet/rii-proto`, `fleet/twin` (the pre-flight), `payloads/`, `scripts/demo-three.sh`.
 Depth: `pixi run demo-three` gives all seven verdicts ([`docs/evidence/demo-three/`](docs/evidence/demo-three));
 `fleet/rii/tests/story.rs` flies the same story, and the other tests in `fleet/rii/tests` cover hubs, the gate and failures.
-Weak: the pre-flight scenario was fitted to the one defect it catches; the twin and the kinematic brain share one body model;
+Weak: the pre-flight scenes were fitted to the one defect they catch (the seeds it judges on are held out; a good release is stopped on 1 of 40 held-out seeds); the twin and the kinematic brain share one body model;
 keys are files and the laptop holds them all (`docs/limits.md` the first three items, `docs/security.md`). Design: [`docs/rii.md`](docs/rii.md).
 
 **Main 2: delivering a model as a package through the hub.** A model is a conda package (`boat-detector-model`, two versions)

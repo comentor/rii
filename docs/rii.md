@@ -50,7 +50,7 @@ The agents keep running afterwards (`pixi run rii status`); the environments are
 ![Mission control with rollout #2 picked from the history: brain-v3 is red in the pre-flight and no device was touched](img/mission-control-preflight.jpg)
 
 Rollout #2 of `demo-three`, picked from the history in mission control (`pixi run ui`). `brain-v3` went red on 23 of 27 runs
-of the pre-flight in the twin; the first reason is on the panel: seed 1, wind from the north at 5 m/s, drone 4's
+of the pre-flight in the twin (that run was on seeds 1-3, before the pre-flight moved to held-out seeds and three more scenes); the first reason is on the panel: seed 1, wind from the north at 5 m/s, drone 4's
 `return_cost_error` 0.0751 against a bound of 0.025. Neither wave started, so no device was touched. The map is a replay of a
 twin run. Contains information licensed under the Open Government Licence - Canada. Contains information licenced under the
 Open Government Licence - Nanaimo. Contains modified Copernicus Sentinel data 2025.
@@ -91,7 +91,7 @@ baseline = "v2"                # what the rest of the fleet flies
 ```
 
 **The bounds live in one place:** `payloads/fleet-policy.toml`, `[health]` (a report number → a bound) and
-`[preflight]` (wind, gust, seeds, minutes, light, `[preflight.stress]`). Any key is either in the policy or
+`[preflight]` (wind, gust, first seed and number of seeds, minutes, light, `[preflight.stress]`, `[preflight.weather]` and the scenes `[preflight.mail]`, `[preflight.kill]`, `[preflight.boats]`). Any key is either in the policy or
 in the project, never in both: `rii` refuses a project that sets it twice (a test in `rii-proto`).
 Only the operator's side reads the policy (`rii`, the `twin --health` report); the agent on the device
 never sees it.
@@ -115,13 +115,17 @@ refused (wrong name, hash that differs, pixi failure) leaves nothing on the devi
 
 ## How a rollout runs
 
-1. **A run in the twin** (only for a brain release: the candidate is the `logic` of its `brain.toml`; a `[tool.rii.preflight] candidate` that differs from it refuses the rollout, naming both): on every seed 1..`seeds`
+1. **A run in the twin** (only for a brain release: the candidate is the `logic` of its `brain.toml`; a `[tool.rii.preflight] candidate` that differs from it refuses the rollout, naming both): on every seed from `first_seed`, `seeds` of them (the policy names 1001 and five: seeds no bound or scene was chosen on; `rii preflight --seeds 1-20` flies the tuning seeds; the record keeps `preflight_seeds`, and the `preflight.start` step names them)
    - **the canary layout**: the candidate in the canary's place, `baseline` on the rest, the run's wind; the
      canary is judged;
    - **the stress run** (`[preflight.stress]`): **the whole fleet** on the candidate, a steady 5 m/s wind from
-     each of the 8 headings, gust 0.5, **every** drone is judged (why: `docs/patrol-design.md`, "Stress scenario").
+     each of the 8 headings, gust 0.5, **every** drone is judged (why: `docs/patrol-design.md`, "Stress scenario");
+   - **three scenes of the world** (`[preflight.mail]`, `[preflight.kill]`, `[preflight.boats]`), the whole fleet on the candidate
+     in the policy's `[preflight.weather]`: lost and late mail; one drone silenced mid-sortie (the others are judged); boats found by
+     a detector model. A scene may bound a number on its own, in place of the `[health]` bound of that name, or a number
+     of its own (`retake_s`, `boats_found`) (why and how the bounds were set: `docs/patrol-design.md`, "Held-out seeds and three scenes of the world").
 
-   3 seeds x 9 runs = 27, in parallel, about 0.5 s. One red run and the rollout does not start; no device is
+   5 seeds x 12 runs = 60, in parallel, 1.3 to 1.6 s on the Mac (`rii preflight`'s own timing). One red run and the rollout does not start; no device is
    touched. The record holds the first red one (seed, scenario, drone, number, bound) and the list of red runs
    per seed. A model has no such run: the canary flies it right away. A project without a brain (perception)
    has none either.

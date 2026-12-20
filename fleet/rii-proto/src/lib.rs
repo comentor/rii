@@ -131,6 +131,61 @@ pub struct Preflight {
     /// On every seed, besides the canary layout: the whole fleet on the candidate under a steady
     /// wind from several compass points; every drone judged, the worst counts.
     pub stress: Option<Stress>,
+    /// The first of the `seeds` seeds a rollout flies (default 1). The policy sets it to a range no bound was chosen
+    /// on; `rii preflight --seeds` still flies any other range (the tuning seeds, 1-20).
+    pub first_seed: Option<u32>,
+    /// Besides the canary layout: the whole fleet on the candidate, in the pre-flight's wind, with lost and late mail.
+    pub mail: Option<Mail>,
+    /// Besides the canary layout: the whole fleet on the candidate, in the pre-flight's wind, one drone silenced.
+    pub kill: Option<Kill>,
+    /// Besides the canary layout: the whole fleet on the candidate, in the pre-flight's wind, with boats and a
+    /// detector; the number judged is the share of the boats found.
+    pub boats: Option<Boats>,
+    /// The air of those three scenes (default: the pre-flight's `wind` and `gust`).
+    pub weather: Option<Weather>,
+}
+
+/// A steady wind, m/s (east, north: where the air moves) and a gust.
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Weather {
+    pub wind: [f64; 2],
+    pub gust: f64,
+}
+
+/// Messages between the drones: the share lost and the delay range, seconds.
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Mail {
+    pub loss: f64,
+    pub delay: [f64; 2],
+    /// Bounds that hold in this scene instead of the `[health]` ones of the same name, and numbers of the scene alone.
+    #[serde(default)]
+    pub bounds: BTreeMap<String, Bound>,
+}
+
+/// One drone silenced (its radio and flight stop) at a second of the run.
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Kill {
+    pub drone: u8,
+    pub at_s: f64,
+    /// As in [`Mail`]. `retake_s` is the scene's own number: seconds from the silence to a new owner of the sector,
+    /// or the whole rest of the run if nobody took it.
+    #[serde(default)]
+    pub bounds: BTreeMap<String, Bound>,
+}
+
+/// Boats that turn up during the run and a detector model (a path from the repository root) that finds them.
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Boats {
+    pub count: u32,
+    pub model: String,
+    pub light: Option<String>,
+    /// As in [`Mail`]. `boats_found` is the scene's own number: the share of the boats a drone found.
+    #[serde(default)]
+    pub bounds: BTreeMap<String, Bound>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default)]
@@ -281,6 +336,11 @@ fn merge_preflight(a: Preflight, b: Preflight) -> std::result::Result<Preflight,
         minutes: one!(minutes),
         light: one!(light),
         stress: one!(stress),
+        first_seed: one!(first_seed),
+        mail: one!(mail),
+        kill: one!(kill),
+        boats: one!(boats),
+        weather: one!(weather),
     };
     if twice.is_empty() {
         Ok(m)

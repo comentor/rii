@@ -176,6 +176,91 @@ What this does **not** prove: the stress run catches this particular defect (win
 5 m/s of steady wind at a drone speed of 10 m/s is hard, but within what v2 and v1 survive with a margin; at
 7 m/s the reserve is eaten even for correct logic (see "What the twin has already shown").
 
+## Held-out seeds and three scenes of the world
+
+The stress scenario above was fitted on seeds 1-60, so a pre-flight that judges on those seeds shows that the bounds fit the
+data they were chosen on. Two changes follow (`payloads/fleet-policy.toml`, `[preflight]`):
+
+- **A rollout flies seeds no bound was chosen on**: `first_seed = 1001`, `seeds = 5`, so 1001-1005. Every number in the
+  policy was set on seeds 1-20 (the tuning seeds); `rii preflight payloads/brain-vN --seeds 1-20` still flies them. The seeds
+  of a rollout are in its record (`preflight_seeds`) and in the `preflight.start` step.
+- **Three scenes on every seed**, besides the canary layout and the eight stress winds: lost and late mail, one drone silenced
+  mid-sortie, and boats. Each has the whole fleet on the candidate; the twin options are the ones it already had (`--loss`,
+  `--delay`, `--kill`, `--detector`, `--boats`). A scene says what the world does (`World` in `fleet/rii/src/lib.rs`); the fleet
+  list (`v3,v3,v3,v3`) is the only place that says how the candidate is flown, so a later release that is a built binary
+  changes that one place.
+
+### What was measured, and how the bounds were set
+
+The method: v1 and v2 (the two good releases) on seeds 1-20 in the scene, the bound set from their worst value with a stated
+margin, and only then v3 on the held-out seeds. v3 was not flown in a new scene before the bounds were fixed
+(`out/` sweeps, not in the repository; the numbers below were re-flown with `rii preflight` after the policy was written). The only v3 runs
+before the bounds were fixed were three plain runs, seeds 1-3, in the canary layout's wind with no scene, flown to see the size of that wind's effect.
+
+**The weather of the three scenes.** The first sweep used the canary layout's wind (-4, -3) m/s with gust 1.5. In it a good v1
+fleet reads `return_cost_error` 0.032 (bound 0.025) with no fault at all, and v2 reads 0.030 to 0.042 once mail is lost, so a
+scene there is red for the wind and not for what it tests. `[preflight.weather]` is 3 m/s from the north-west, gust 0.5: v1 and v2
+then stay inside `[health]` on all 20 seeds (worst `return_cost_error` 0.0094, lowest landing 0.193). The 3 m/s were set once, before any
+v3 run, as a wind two thirds of the stress run's.
+
+| scene | what v1 and v2 do on seeds 1-20 | bound when it was set (today's: `payloads/fleet-policy.toml`) | margin |
+|---|---|---|---|
+| lost mail 30 %, delay 0.5-3 s (the peer window is 5 s) | `auction_conflicts` 0 to 7.2 s for both (10 % lost: 3.2 s, 50 %: 5.7 s; 2 to 6 s late and nothing lost: 10.3 s) | `auction_conflicts` at most 15 s in this scene instead of 0 | 2.1 x the worst good value |
+| drone 2 silenced at 700 s | survivors' landing charge at least 0.199, `return_cost_error` at most 0.0094; no drone in the air at some moment on 1 seed of 20 (v2) | `airborne_min` has no lower bound here (0); the rest as in `[health]` | none to give: the number is not judged |
+| 8 boats, `boat-good`, evening | v1 found 6 to 8 of 8 (at least 0.75), v2 7 to 8 (at least 0.875); false alarms per sortie at most 1.5 (bound 2) | `boats_found` at least 0.5 | 0.25 (two boats of eight) under the worse good release |
+
+What the silenced-drone scene does **not** judge: whether its sector is retaken. After the silence v2 retook it on 1 seed of 20
+and v1 on 13 of 20 (`retake_s` is printed; a sector nobody took counts as the rest of the run), so no bound can be set from the good
+releases that a release that retakes it passes and one that does not fails. The scene judges the survivors (battery, way home,
+double owners). That a dead drone's sector may stay unpatrolled is the known limit (`docs/limits.md`).
+
+### What the held-out seeds say (today's bounds, none moved)
+
+`rii preflight payloads/brain-vN --seeds 1001-1020` (240 runs each, 5 to 6 s):
+
+| release | red seeds of 20 | by which run |
+|---|---|---|
+| v1 | 0 | none |
+| v2 | **1** (seed 1020) | the stress run from SW, drone 2: lowest landing charge 0.178 against 0.18; every other held-out seed green (lowest landing 0.192) |
+| v3 | 20 | the stress run, every seed (rce 0.064 to 0.13); the canary layout alone: 0 of 20 |
+
+So v1 and v2 are stopped on 1 held-out seed of 40 (seed 1020, v2): on it the stress wind's lowest landing charge reads 0.178, where
+the other held-out seeds read at least 0.192 and the tuning seeds' worst was 0.193. The bound was not moved: the 20 tuning seeds had
+under-stated the tail of a good release. If one seed in 20 is red for v2, a rollout of five seeds stops it with probability
+1 - 0.95^5 = 23 % (an estimate from one red seed, not a measurement). The canary
+layout of v3 was red on 9 of the 20 tuning seeds and on 0 of the 20 held-out ones, which shows how much a layout chosen on its seeds
+overstates (it was already the reason for the stress run).
+
+The new scenes on v3 (the held-out 1001-1020 / the tuning 1-20): lost mail red on 16 / 17 seeds, silenced drone 16 / 20, boats 10 / 11. They are red
+for `return_cost_error` and landing charge, which is v3's one planted defect (no wind in the way-home forecast) seen in a mild wind,
+not a defect of mail, of a lost drone or of boats. So the scenes catch v3, and no release in this repository has a defect that only
+they would catch: whether they catch such a defect is not shown. `auction_conflicts` under lost mail and `boats_found` did not
+separate v3 from the good releases (v3: at most 7.2 s and at least 0.875).
+
+### Time
+
+`rii preflight` flies 12 runs per seed (1 canary layout + 8 winds + 3 scenes), at about 45 runs a second on eight workers
+(240 runs in 5.0 to 5.7 s; the rollout's 60 runs in 1.3 to 1.6 s). Before: 27 runs in about 0.5 s, the figure of the earlier
+documentation (the same rate, not re-measured on the old tree). The runs were already parallel (`fly_scenes`); nothing was added.
+
+### Decision
+
+*Chosen:* held-out seeds for the rollout and fixed tuning seeds for the bounds; three scenes with their own bounds from the good
+releases; the silenced drone's sector is reported and not judged.
+
+*Pros:* the verdict of a rollout no longer rests on the seeds the bounds were fitted to; a good release's false red is now measured
+(1 of 20) and not assumed to be 0; each scene can fail for its own number.
+
+*Cons:* the stress scenario and the three scenes are still chosen by a person who knew v3's defect, so only the seeds are held out, not
+the scenes; five seeds stop a good release in about one rollout of four to five (estimate above, 23 %); the weather of the scenes, the loss
+share and the kill time were picked once, without a sweep over them; `boats_found` 0.5 and `auction_conflicts` 15 s rest on 40 runs of good
+releases each and a margin chosen by hand.
+
+*Rejected:* (1) moving the held-out seeds or the bounds after seeing seed 1020 (it would make the check a fit again); (2) setting the new
+scenes in the canary layout's wind (good releases are red there for the wind); (3) a bound on the time a silenced drone's sector is retaken
+(no good release meets one); (4) more seeds per rollout to cut the false red (it does not: it raises the chance that some seed is the 1020 of
+its range; a wider margin on the landing charge would, and that is a choice for the policy, not made here).
+
 ## The boat detector (`--detector file --light day|evening`)
 
 The model is a parameter file `robolab.detector.v1` (`payloads/models/*.toml`): for day and evening,
