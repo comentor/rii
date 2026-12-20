@@ -19,7 +19,6 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 use tempfile::TempDir;
 
-const TOKEN: &str = "story-token-123";
 /// Lines of each drone's `work/run.log` a wrong verdict prints. After the seven rollouts of one demo-three run two drones
 /// had 97 and 145 lines in it, so this is the last few rollouts of each drone.
 const LOG_TAIL: usize = 60;
@@ -180,7 +179,7 @@ async fn world() -> World {
         ports.insert(n, free_port());
     }
     let mesh_base = free_mesh_base(&ports.values().copied().collect::<Vec<_>>());
-    let url = |n: &str| format!("http://127.0.0.1:{}", ports[n]);
+    let url = |n: &str| format!("https://127.0.0.1:{}", ports[n]);
     let mut agents = Agents(vec![]);
     let mut devices = vec![];
     // The agents are separate processes: they are given the operator's public key and a fleet file with the devices' keys.
@@ -204,7 +203,7 @@ async fn world() -> World {
             .arg(&op_pub)
             .arg("--fleet-file")
             .arg(&fleet_path)
-            .env("RII_TOKEN", TOKEN)
+            .env("RII_TLS_DIR", rii_tls::testing::dir_for(name, "ok", &Default::default()))
             .env("RII_TWIN", bin("twin"))
             .env("RII_SITE", &site)
             .stdin(Stdio::null())
@@ -219,7 +218,7 @@ async fn world() -> World {
         devices.push(Device { name: name.into(), url: url(name), kind, index, pubkey: Some(keys[name].clone()) });
     }
     tokio::time::sleep(Duration::from_secs(1)).await;
-    World { _tmp: tmp, agents, fleet: common::fleet(PathBuf::from("."), devices, TOKEN.into()), site, _one: one }
+    World { _tmp: tmp, agents, fleet: common::fleet(PathBuf::from("."), devices), site, _one: one }
 }
 
 impl World {

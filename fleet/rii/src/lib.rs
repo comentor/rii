@@ -27,8 +27,9 @@ pub struct Device {
 struct FleetFile {
     /// The name of the fleet: what the operator's signatures say they are for.
     fleet: Option<String>,
-    /// Name of the environment variable that holds the bearer token.
-    token_env: Option<String>,
+    /// Name of the environment variable that holds the PATH of the folder with the fleet's certificates (default `RII_TLS`):
+    /// `ca.crt`, and the certificate and key of the caller (`operator.crt`, `operator.key`).
+    tls_dir_env: Option<String>,
     /// Name of the environment variable that holds the PATH of the operator's key file (default `RII_OPERATOR_KEY`).
     operator_key_env: Option<String>,
     /// How long a desired record is good for, in seconds (default one hour): a drone does not act on a late one.
@@ -113,7 +114,6 @@ pub struct Fleet {
     pub dir: PathBuf,
     pub devices: Vec<Device>,
     pub presence_window: u64,
-    token: String,
     http: reqwest::Client,
     /// The name of the fleet that every record and command is signed for.
     pub fleet_name: String,
@@ -133,9 +133,10 @@ fn now() -> f64 {
 }
 
 impl Fleet {
-    pub fn new(dir: PathBuf, devices: Vec<Device>, token: String) -> Fleet {
-        let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(3)).build().expect("http client");
-        Fleet { dir, devices, presence_window: 30, token, http, fleet_name: trust::DEFAULT_FLEET.into(), operator: None, operator_keys: vec![], record_ttl: 3600.0, pins: Default::default() }
+    /// `tls`: this caller's certificate (`operator` for the CLI). Every request this fleet makes goes through the one client it builds.
+    pub fn new(dir: PathBuf, devices: Vec<Device>, tls: rii_tls::Tls) -> Fleet {
+        let http = tls.http(Duration::from_secs(3));
+        Fleet { dir, devices, presence_window: 30, http, fleet_name: trust::DEFAULT_FLEET.into(), operator: None, operator_keys: vec![], record_ttl: 3600.0, pins: Default::default() }
     }
 
     /// With the operator's key: this rii may sign. Its public key is trusted for reading records too.
@@ -198,7 +199,7 @@ impl Fleet {
     fn operator(&self) -> Result<&KeyPair> {
         self.operator.as_deref().ok_or_else(|| anyhow!("this needs the operator's key: make one with `rii keygen` and set RII_OPERATOR_KEY to its path"))
     }
-    /// The request, signed by the operator for this device: a hub or the network that has the token still cannot send it.
+    /// The request, signed by the operator for this device: a hub or the network cannot send it, whatever certificate it holds.
     fn signed(&self, d: &Device, r: reqwest::RequestBuilder, body: &[u8]) -> Result<reqwest::RequestBuilder> {
         let req = r.try_clone().ok_or_else(|| anyhow!("a request with a body that cannot be repeated"))?.build()?;
         let query: Vec<(String, String)> = req.url().query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
@@ -211,10 +212,9 @@ impl Fleet {
         let text = std::fs::read_to_string(path).with_context(|| format!("cannot read the fleet registry {}", path.display()))?;
         let f: FleetFile = toml::from_str(&text).with_context(|| format!("{} is not a valid fleet registry", path.display()))?;
         let devices = clean_devices(f.device).with_context(|| format!("{}", path.display()))?;
-        let var = f.token_env.unwrap_or_else(|| "RII_TOKEN".into());
-        let token = std::env::var(&var).map_err(|_| anyhow!("the token is not set: export {var}=…"))?;
+        let tls = rii_tls::Tls::from_env(f.tls_dir_env.as_deref().unwrap_or("RII_TLS"), rii_tls::OPERATOR)?;
         let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")).to_path_buf();
-        let mut fleet = Fleet::new(dir, devices, token).with_fleet_name(f.fleet.as_deref().unwrap_or(trust::DEFAULT_FLEET)).with_trust_from_env(f.operator_key_env.as_deref().unwrap_or("RII_OPERATOR_KEY"))?;
+        let mut fleet = Fleet::new(dir, devices, tls).with_fleet_name(f.fleet.as_deref().unwrap_or(trust::DEFAULT_FLEET)).with_trust_from_env(f.operator_key_env.as_deref().unwrap_or("RII_OPERATOR_KEY"))?;
         fleet.presence_window = f.presence_window_seconds.unwrap_or(30);
         fleet.record_ttl = f.record_ttl_seconds.map(|t| t as f64).unwrap_or(3600.0);
         Ok(fleet)
@@ -231,7 +231,7 @@ impl Fleet {
     }
 
     async fn done(&self, d: &Device, r: reqwest::RequestBuilder) -> Result<reqwest::Response> {
-        let resp = r.bearer_auth(&self.token).send().await.with_context(|| format!("{}: no answer from {}", d.name, d.url))?;
+        let resp = r.send().await.with_context(|| format!("{}: no answer from {}", d.name, d.url))?;
         if !resp.status().is_success() {
             let code = resp.status();
             bail!("{}: {} — {}", d.name, code, resp.text().await.unwrap_or_default());
@@ -253,7 +253,7 @@ impl Fleet {
 
     /// The last health report, or None when the payload has not written one.
     pub async fn health(&self, d: &Device) -> Result<Option<Health>> {
-        let r = self.http.get(format!("{}/health", d.url)).bearer_auth(&self.token).timeout(Duration::from_secs(5)).send().await?;
+        let r = self.http.get(format!("{}/health", d.url)).timeout(Duration::from_secs(5)).send().await?;
         if r.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
         }
@@ -340,7 +340,7 @@ impl Fleet {
 
     /// `GET path` on a hub: None for a 404 (the hub has no such record).
     async fn hub_get<T: serde::de::DeserializeOwned>(&self, hub: &Device, path: &str) -> Result<Option<T>> {
-        let r = self.http.get(format!("{}{path}", hub.url)).bearer_auth(&self.token).timeout(Duration::from_secs(5)).send().await.with_context(|| format!("{}: no answer from {}", hub.name, hub.url))?;
+        let r = self.http.get(format!("{}{path}", hub.url)).timeout(Duration::from_secs(5)).send().await.with_context(|| format!("{}: no answer from {}", hub.name, hub.url))?;
         if r.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
         }
@@ -382,7 +382,7 @@ impl Fleet {
         if let Some((env, w)) = &winner {
             for (hub, d) in &answers {
                 if d.as_ref().is_none_or(|(_, d)| w.wins_over(d)) {
-                    let _ = self.http.put(format!("{}/desired/{device}", hub.url)).bearer_auth(&self.token).json(env).timeout(Duration::from_secs(5)).send().await;
+                    let _ = self.http.put(format!("{}/desired/{device}", hub.url)).json(env).timeout(Duration::from_secs(5)).send().await;
                 }
             }
         }
@@ -429,7 +429,7 @@ impl Fleet {
         // Hubs that did not answer in time: they may have stored the record and lost the answer.
         let mut unsure: Vec<String> = Vec::new();
         for hub in self.hubs() {
-            let r = self.http.put(format!("{}/desired/{}", hub.url, d.device)).bearer_auth(&self.token).json(&env).timeout(Duration::from_secs(5)).send().await;
+            let r = self.http.put(format!("{}/desired/{}", hub.url, d.device)).json(&env).timeout(Duration::from_secs(5)).send().await;
             match r {
                 Ok(r) if r.status().is_success() => {
                     let won: Desired = match r.json::<Signed>().await.map_err(|e| e.without_url().to_string()).and_then(|e| self.read_desired(&e)) {
@@ -2001,7 +2001,7 @@ mod tests {
     #[test]
     fn a_rollout_record_that_cannot_be_read_is_listed_as_such_and_keeps_its_number() {
         let tmp = tempfile::TempDir::new().unwrap();
-        let fleet = Fleet::new(tmp.path().to_path_buf(), vec![], "test-token-123".into());
+        let fleet = Fleet::new(tmp.path().to_path_buf(), vec![], rii_tls::testing::tls("operator"));
         assert_eq!(list_rollouts(&fleet).unwrap().next_n(), 1, "no folder, no rollouts yet");
         let dir = tmp.path().join("rollouts");
         std::fs::create_dir_all(&dir).unwrap();
@@ -2021,7 +2021,7 @@ mod tests {
     #[test]
     fn a_rollouts_folder_that_cannot_be_listed_is_an_error_not_an_empty_history() {
         let tmp = tempfile::TempDir::new().unwrap();
-        let fleet = Fleet::new(tmp.path().to_path_buf(), vec![], "test-token-123".into());
+        let fleet = Fleet::new(tmp.path().to_path_buf(), vec![], rii_tls::testing::tls("operator"));
         std::fs::write(tmp.path().join("rollouts"), "a file where the folder should be").unwrap();
         let e = list_rollouts(&fleet).unwrap_err().to_string();
         assert!(e.contains("cannot read the rollouts folder"), "{e}");

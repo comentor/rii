@@ -18,7 +18,6 @@ use tokio::task::JoinHandle;
 
 mod common;
 
-const TOKEN: &str = "test-token-123";
 
 const PAYLOAD: &str = r#"#!/bin/sh
 while true; do
@@ -97,10 +96,10 @@ async fn proxy(target: String, log: Log) -> String {
             Err(e) => (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
         }
     }
-    let app = Router::new().fallback(go).with_state(P { target, log, http: reqwest::Client::new() });
+    let app = Router::new().fallback(go).with_state(P { target, log, http: common::http() });
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", l.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    let url = format!("https://{}", l.local_addr().unwrap());
+    tokio::spawn(async move { common::serve_https(l, app).await });
     url
 }
 
@@ -112,9 +111,9 @@ struct Hub {
 
 async fn hub(dir: &Path, name: &str) -> Hub {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", l.local_addr().unwrap());
+    let url = format!("https://{}", l.local_addr().unwrap());
     let root = dir.join(name);
-    let cfg = AgentCfg { name: name.into(), kind: Kind::Hub, root: root.clone(), token: TOKEN.into(), index: 0, keep: 3, pixi: find_pixi(None), hubs: vec![], reconcile_ms: 0, operator_keys: common::operator_keys(), fleet: common::FLEET.into(), enrolled: common::enrolment_of(&root) };
+    let cfg = AgentCfg { name: name.into(), kind: Kind::Hub, root: root.clone(), tls: rii_tls::testing::tls(&name), index: 0, keep: 3, pixi: find_pixi(None), hubs: vec![], reconcile_ms: 0, operator_keys: common::operator_keys(), fleet: common::FLEET.into(), enrolled: common::enrolment_of(&root) };
     let task = tokio::spawn(async move { serve(l, cfg).await.unwrap() });
     Hub { dev: Device { name: name.into(), url, kind: Kind::Hub, index: 0, pubkey: common::enrol(name, &root) }, root, task }
 }
@@ -127,10 +126,10 @@ struct Drone {
 
 async fn drone(dir: &Path, name: &str, index: u32, hubs: &[&Hub]) -> Drone {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let real = format!("http://{}", l.local_addr().unwrap());
+    let real = format!("https://{}", l.local_addr().unwrap());
     let root = dir.join(name);
     let hubs = hubs.iter().map(|h| HubRef { name: h.dev.name.clone(), url: h.dev.url.clone() }).collect();
-    let cfg = AgentCfg { name: name.into(), kind: Kind::Drone, root: root.clone(), token: TOKEN.into(), index, keep: 3, pixi: find_pixi(None), hubs, reconcile_ms: 100, operator_keys: common::operator_keys(), fleet: common::FLEET.into(), enrolled: common::enrolment_of(&root) };
+    let cfg = AgentCfg { name: name.into(), kind: Kind::Drone, root: root.clone(), tls: rii_tls::testing::tls(&name), index, keep: 3, pixi: find_pixi(None), hubs, reconcile_ms: 100, operator_keys: common::operator_keys(), fleet: common::FLEET.into(), enrolled: common::enrolment_of(&root) };
     tokio::spawn(async move { serve(l, cfg).await.unwrap() });
     let log: Log = Arc::default();
     let url = proxy(real, log.clone()).await;
@@ -163,7 +162,7 @@ async fn world_n(n: u32) -> World {
     }
     let mut devices = vec![a.dev.clone(), b.dev.clone()];
     devices.extend(drones.iter().map(|d| d.dev.clone()));
-    let fleet = common::fleet(tmp.path().to_path_buf(), devices, TOKEN.into());
+    let fleet = common::fleet(tmp.path().to_path_buf(), devices);
     let (bytes, good) = pack(&project(tmp.path(), "good", "0.25")).unwrap();
     for d in &drones {
         fleet.send_release(&d.dev, &bytes, &good, true).await.unwrap();
@@ -222,7 +221,7 @@ async fn a_pull_rollout_reaches_the_drones_through_the_hubs_and_the_cli_opens_no
         let c = w.fleet.state(&h.dev).await.unwrap().cache.expect("a hub reports its cache");
         assert_eq!((c.releases, c.models, c.bytes), (1, 0, bytes.len() as u64), "{}", h.dev.name);
         for d in &w.drones {
-            let hub_only = common::fleet(w.tmp.path().to_path_buf(), vec![h.dev.clone()], TOKEN.into());
+            let hub_only = common::fleet(w.tmp.path().to_path_buf(), vec![h.dev.clone()]);
             let held = hub_only.desired_of(&d.dev.name).await.0.unwrap_or_else(|| panic!("{} has no desired state for {}", h.dev.name, d.dev.name));
             assert_eq!((held.release.as_deref(), held.rollout), (Some(id.as_str()), 1));
         }
@@ -305,7 +304,7 @@ async fn a_model_goes_through_the_hubs_too_and_a_hub_does_not_make_it_current() 
 async fn a_fleet_without_hubs_needs_direct_and_says_so() {
     let tmp = TempDir::new().unwrap();
     let d = drone(tmp.path(), "d1", 1, &[]).await;
-    let fleet = common::fleet(tmp.path().to_path_buf(), vec![d.dev.clone()], TOKEN.into());
+    let fleet = common::fleet(tmp.path().to_path_buf(), vec![d.dev.clone()]);
     let p = project(tmp.path(), "p", "0.25");
     let rec = rollout(&fleet, &opts(p.clone(), false)).await.unwrap();
     assert_eq!(rec.verdict, "failed");
@@ -357,7 +356,7 @@ async fn a_rollback_to_a_release_that_no_longer_starts_says_what_was_not_seen() 
 /// A fleet handle that knows only the hubs: all the CLI would still be able to do once the drones are away.
 fn hubs_only(w: &World) -> Fleet {
     // The drones are in its registry for their public keys (a report counts only from the key enrolled for the device); it reads through the hubs.
-    common::fleet(w.tmp.path().to_path_buf(), w.hubs.iter().map(|h| h.dev.clone()).chain(w.drones.iter().map(|d| d.dev.clone())).collect(), TOKEN.into())
+    common::fleet(w.tmp.path().to_path_buf(), w.hubs.iter().map(|h| h.dev.clone()).chain(w.drones.iter().map(|d| d.dev.clone())).collect())
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -419,16 +418,16 @@ async fn a_hub_that_missed_a_write_catches_up_through_the_drones() {
     let w = world().await;
     let (id, _) = stock(&w, project(w.tmp.path(), "next", "0.30")).await;
     // The CLI could reach hub-a only.
-    let only_a = common::fleet(w.tmp.path().to_path_buf(), vec![w.hubs[0].dev.clone()], TOKEN.into());
+    let only_a = common::fleet(w.tmp.path().to_path_buf(), vec![w.hubs[0].dev.clone()]);
     only_a.pin(&id, &w.fleet.pinned(&id).unwrap()).unwrap();
     let (rec, _) = only_a.write_desired(rii_proto::Desired { device: "d1".into(), release: Some(id.clone()), note: "by hand".into(), ..Default::default() }).await.unwrap();
-    let on_b = common::fleet(w.tmp.path().to_path_buf(), vec![w.hubs[1].dev.clone()], TOKEN.into());
+    let on_b = common::fleet(w.tmp.path().to_path_buf(), vec![w.hubs[1].dev.clone()]);
     // hub-b has nothing for d1 yet — until a drone that asks both hubs carries it across.
     until("hub-b to hold the record", || async { on_b.desired_of("d1").await.0.is_some_and(|d| d.generation == rec.generation) }).await;
     until("d1 to converge", || async { w.fleet.report_of("d1").await.is_some_and(|r| r.state == "converged" && r.release.as_deref() == Some(id.as_str())) }).await;
     // And the order of writes does not matter: an older record never replaces a newer one on a hub.
     let older = rii_proto::trust::sign_desired(&rii_proto::Desired { generation: rec.generation - 1, ..rec.clone() }, &common::operator());
-    let r = reqwest::Client::new().put(format!("{}/desired/d1", w.hubs[1].dev.url)).bearer_auth(TOKEN).json(&older).send().await.unwrap();
+    let r = common::http().put(format!("{}/desired/d1", w.hubs[1].dev.url)).json(&older).send().await.unwrap();
     let kept: rii_proto::Desired = serde_json::from_str(&r.json::<rii_proto::trust::Signed>().await.unwrap().payload).unwrap();
     assert_eq!(kept.generation, rec.generation);
 }
@@ -452,7 +451,7 @@ async fn a_release_that_fails_its_health_check_is_rolled_back_by_the_drone_itsel
     assert_eq!((r.release.as_deref(), r.state.as_str()), (Some(w.good.as_str()), "self-rollback"));
     assert_eq!(w.fleet.pull_view().await.1["d1"].generation, rec.generation);
     // Its events say so.
-    let body = reqwest::Client::new().get(format!("{}/events?follow=false&tail=256", "http://".to_string() + &w.drones[0].dev.url.trim_start_matches("http://"))).bearer_auth(TOKEN).send().await.unwrap().text().await.unwrap();
+    let body = common::http().get(format!("{}/events?follow=false&tail=256", w.drones[0].dev.url)).send().await.unwrap().text().await.unwrap();
     for want in ["release.desired", "release.reconcile", "release.fetch", "rollback.self"] {
         assert!(body.contains(&format!("\"kind\":\"{want}\"")), "{want} in the events of d1:\n{body}");
     }
@@ -496,7 +495,7 @@ async fn if_the_cli_dies_mid_rollout_the_fleet_stays_where_the_hubs_say() {
     let next = project(w.tmp.path(), "next", "0.30");
     let id = pack(&next).unwrap().1;
     // The rollout runs as a task of its own; the "laptop" dies the moment the canary's record is on the hubs.
-    let fleet = Arc::new(common::fleet(w.tmp.path().to_path_buf(), w.fleet.devices.clone(), TOKEN.into()));
+    let fleet = Arc::new(common::fleet(w.tmp.path().to_path_buf(), w.fleet.devices.clone()));
     let f = fleet.clone();
     let task = tokio::spawn(async move { rollout(&f, &RolloutOpts { waves: Some(vec![1, 2]), ..opts(next, false) }).await });
     let reader = hubs_only(&w);
@@ -595,7 +594,7 @@ async fn a_reconcile_file_that_cannot_be_read_is_an_error_state_not_a_fresh_star
 
 /// The text of a hub's events (what `GET /events` keeps), for a test to look in.
 async fn events_of(dev: &Device) -> String {
-    reqwest::Client::new().get(format!("{}/events?follow=false&tail=256", dev.url)).bearer_auth(TOKEN).send().await.unwrap().text().await.unwrap()
+    common::http().get(format!("{}/events?follow=false&tail=256", dev.url)).send().await.unwrap().text().await.unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -609,11 +608,11 @@ async fn a_desired_record_on_a_hub_that_cannot_be_read_is_an_error_not_an_absent
     let whole = std::fs::read_to_string(&file).unwrap();
     std::fs::write(&file, &whole[..whole.len() / 2]).unwrap();
     let cut = std::fs::read_to_string(&file).unwrap();
-    let http = reqwest::Client::new();
+    let http = common::http();
     let hub_a = |path: &str| format!("{}{path}", w.hubs[0].dev.url);
 
     // Asked for it, the hub says it cannot read it: not "there is none".
-    let get = http.get(hub_a("/desired/d1")).bearer_auth(TOKEN).send().await.unwrap();
+    let get = http.get(hub_a("/desired/d1")).send().await.unwrap();
     assert_eq!(get.status(), 500, "a record that cannot be read is not a 404");
     let said = get.text().await.unwrap();
     assert!(said.contains("desired/d1.json") && said.contains("corrupt"), "{said}");
@@ -621,7 +620,7 @@ async fn a_desired_record_on_a_hub_that_cannot_be_read_is_an_error_not_an_absent
     // A newer record is not written over it: the file is the operator's to repair or remove.
     let newer = rii_proto::Desired { proto: rii_proto::RECORD_PROTO, device: "d1".into(), fleet: common::FLEET.into(), release: Some(w.good.clone()), release_sha256: w.fleet.pinned(&w.good), generation: 99, set_at: 1.0e10 - 600.0, expires_at: 1.0e10, ..Default::default() };
     let newer = rii_proto::trust::sign_desired(&newer, &common::operator());
-    let put = http.put(hub_a("/desired/d1")).bearer_auth(TOKEN).json(&newer).send().await.unwrap();
+    let put = http.put(hub_a("/desired/d1")).json(&newer).send().await.unwrap();
     assert_eq!(put.status(), 409, "{}", put.text().await.unwrap_or_default());
     assert_eq!(std::fs::read_to_string(&file).unwrap(), cut, "the broken file is left for the operator, not overwritten");
 
@@ -630,7 +629,7 @@ async fn a_desired_record_on_a_hub_that_cannot_be_read_is_an_error_not_an_absent
     assert!(failed.iter().any(|f| f.starts_with("hub-a") && f.contains("desired/d1.json")), "{failed:?}");
 
     // The list has what can be read, and the hub says what it left out.
-    let list: Vec<rii_proto::trust::Signed> = http.get(hub_a("/desired")).bearer_auth(TOKEN).send().await.unwrap().json().await.unwrap();
+    let list: Vec<rii_proto::trust::Signed> = http.get(hub_a("/desired")).send().await.unwrap().json().await.unwrap();
     let list: Vec<rii_proto::Desired> = list.iter().map(|s| serde_json::from_str(&s.payload).unwrap()).collect();
     assert_eq!(list.iter().map(|d| d.device.as_str()).collect::<Vec<_>>(), ["d2"]);
     let events = events_of(&w.hubs[0].dev).await;
@@ -641,8 +640,8 @@ async fn a_desired_record_on_a_hub_that_cannot_be_read_is_an_error_not_an_absent
 
     // Removing the file is the repair: the hub has no record for d1, and takes the next one.
     std::fs::remove_file(&file).unwrap();
-    assert_eq!(http.get(hub_a("/desired/d1")).bearer_auth(TOKEN).send().await.unwrap().status(), 404);
-    let put = http.put(hub_a("/desired/d1")).bearer_auth(TOKEN).json(&newer).send().await.unwrap();
+    assert_eq!(http.get(hub_a("/desired/d1")).send().await.unwrap().status(), 404);
+    let put = http.put(hub_a("/desired/d1")).json(&newer).send().await.unwrap();
     assert!(put.status().is_success(), "{}", put.status());
 }
 
@@ -652,8 +651,8 @@ async fn a_report_on_a_hub_that_cannot_be_read_is_said_and_then_replaced_by_the_
     let hub = hub(tmp.path(), "hub-x").await;
     std::fs::create_dir_all(hub.root.join("reports")).unwrap();
     std::fs::write(hub.root.join("reports/d9.json"), "{\"device\": \"d9\", \"at\"").unwrap();
-    let http = reqwest::Client::new();
-    let get = http.get(format!("{}/reports/d9", hub.dev.url)).bearer_auth(TOKEN).send().await.unwrap();
+    let http = common::http();
+    let get = http.get(format!("{}/reports/d9", hub.dev.url)).send().await.unwrap();
     assert_eq!(get.status(), 500, "a report that cannot be read is not a 404");
     assert!(get.text().await.unwrap().contains("reports/d9.json"));
     // A report is what the device says now, and it says it again every few seconds: the next one replaces
@@ -661,9 +660,9 @@ async fn a_report_on_a_hub_that_cannot_be_read_is_said_and_then_replaced_by_the_
     let report = rii_proto::Report { proto: rii_proto::RECORD_PROTO, device: "d9".into(), at: 5.0, state: "idle".into(), ..Default::default() };
     let key = rii_proto::trust::KeyPair::generate();
     common::enrolment_of(&hub.root).enrol("d9", &key.public_hex());
-    let put = http.put(format!("{}/reports/d9", hub.dev.url)).bearer_auth(TOKEN).json(&rii_proto::trust::sign_report(&report, &key)).send().await.unwrap();
+    let put = http.put(format!("{}/reports/d9", hub.dev.url)).json(&rii_proto::trust::sign_report(&report, &key)).send().await.unwrap();
     assert!(put.status().is_success(), "{}", put.status());
-    let got: rii_proto::trust::Signed = http.get(format!("{}/reports/d9", hub.dev.url)).bearer_auth(TOKEN).send().await.unwrap().json().await.unwrap();
+    let got: rii_proto::trust::Signed = http.get(format!("{}/reports/d9", hub.dev.url)).send().await.unwrap().json().await.unwrap();
     assert_eq!(serde_json::from_str::<rii_proto::Report>(&got.payload).unwrap(), report);
     let events = events_of(&hub.dev).await;
     assert!(events.contains("state.corrupt") && events.contains("reports/d9.json"), "{events}");
@@ -692,9 +691,9 @@ async fn stub_hub(dir: &Path, desired: &str) -> (Hub, Stub) {
     }
     let stub = Stub { desired: Arc::new(Mutex::new(desired.to_string())), report: Arc::default() };
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", l.local_addr().unwrap());
+    let url = format!("https://{}", l.local_addr().unwrap());
     let app = Router::new().fallback(go).with_state(stub.clone());
-    let task = tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    let task = tokio::spawn(async move { common::serve_https(l, app).await });
     (Hub { dev: Device { name: "hub-stub".into(), url, kind: Kind::Hub, index: 0, pubkey: None }, root: dir.join("hub-stub"), task }, stub)
 }
 
@@ -736,9 +735,9 @@ async fn answering_hub(answer: fn(serde_json::Value) -> serde_json::Value) -> De
         StatusCode::NOT_FOUND.into_response()
     }
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", l.local_addr().unwrap());
+    let url = format!("https://{}", l.local_addr().unwrap());
     let app = Router::new().fallback(go).with_state(answer);
-    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    tokio::spawn(async move { common::serve_https(l, app).await });
     Device { name: "hub-old".into(), url, kind: Kind::Hub, index: 0, pubkey: None }
 }
 
@@ -748,7 +747,7 @@ async fn a_hub_of_an_older_build_that_drops_fields_is_told_from_another_rollout(
     let requires = rii_proto::Requires { platform: vec!["linux-64".into()], ..Default::default() };
     let want = || rii_proto::Desired { device: "d1".into(), release: Some("aaaaaaaaaaaaaaaa".into()), release_sha256: Some("a".repeat(64)), requires: Some(requires.clone()), note: "by hand".into(), ..Default::default() };
     let write_to = |hub: Device| {
-        let fleet = common::fleet(tmp.path().to_path_buf(), vec![hub], TOKEN.into());
+        let fleet = common::fleet(tmp.path().to_path_buf(), vec![hub]);
         async move { fleet.write_desired(want()).await.unwrap_err().to_string() }
     };
 
@@ -790,15 +789,15 @@ async fn the_records_carry_their_protocol_version_and_a_later_one_is_refused_not
     let mut later = serde_json::to_value(rii_proto::Desired { device: "d1".into(), fleet: common::FLEET.into(), release: Some(id.clone()), release_sha256: w.fleet.pinned(&id), generation: 7, set_at: 1.0e10 - 600.0, expires_at: 1.0e10, ..Default::default() }).unwrap();
     later["proto"] = 99.into();
     let later = sign_value(&later);
-    let http = reqwest::Client::new();
-    let put = http.put(format!("{}/desired/d1", w.hubs[0].dev.url)).bearer_auth(TOKEN).json(&later).send().await.unwrap();
+    let http = common::http();
+    let put = http.put(format!("{}/desired/d1", w.hubs[0].dev.url)).json(&later).send().await.unwrap();
     assert_eq!(put.status(), 400, "{}", put.text().await.unwrap_or_default());
     assert!(w.fleet.desired_of("d1").await.0.is_none(), "nothing was stored");
     // A record of an older writer has no version at all: it is read as protocol 1.
     let mut old = serde_json::to_value(rii_proto::Desired { device: "d3".into(), fleet: common::FLEET.into(), generation: 3, set_at: 1.0e10 - 600.0, expires_at: 1.0e10, ..Default::default() }).unwrap();
     old.as_object_mut().unwrap().remove("proto");
     let old = sign_value(&old);
-    let put = http.put(format!("{}/desired/d3", w.hubs[0].dev.url)).bearer_auth(TOKEN).json(&old).send().await.unwrap();
+    let put = http.put(format!("{}/desired/d3", w.hubs[0].dev.url)).json(&old).send().await.unwrap();
     assert!(put.status().is_success(), "{}", put.status());
     // A record that is on a hub's disk anyway (a newer rii wrote it there): the drone does not act on it and says why.
     std::fs::create_dir_all(w.hubs[0].root.join("desired")).unwrap();
@@ -994,10 +993,10 @@ async fn changing_proxy(target: String, times: usize) -> String {
         }
         (status, bytes).into_response()
     }
-    let app = Router::new().fallback(go).with_state(P { target, left: Arc::new(Mutex::new(times)), http: reqwest::Client::new() });
+    let app = Router::new().fallback(go).with_state(P { target, left: Arc::new(Mutex::new(times)), http: common::http() });
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", l.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    let url = format!("https://{}", l.local_addr().unwrap());
+    tokio::spawn(async move { common::serve_https(l, app).await });
     url
 }
 
@@ -1011,7 +1010,7 @@ async fn a_write_that_fails_after_the_first_hub_took_the_record_rolls_the_drone_
     let behind = changing_proxy(w.hubs[1].dev.url.clone(), 1).await;
     let mut devices = vec![w.hubs[0].dev.clone(), Device { url: behind, ..w.hubs[1].dev.clone() }];
     devices.extend(w.drones.iter().map(|d| d.dev.clone()));
-    let fleet = common::fleet(w.tmp.path().to_path_buf(), devices, TOKEN.into());
+    let fleet = common::fleet(w.tmp.path().to_path_buf(), devices);
 
     let next = project(w.tmp.path(), "next", "0.30");
     let rec = rollout(&fleet, &opts(next, false)).await.unwrap();
@@ -1023,7 +1022,7 @@ async fn a_write_that_fails_after_the_first_hub_took_the_record_rolls_the_drone_
 
     // Both hubs end on the way back: the previous release, written after the record that failed.
     for h in &w.hubs {
-        let only = common::fleet(w.tmp.path().to_path_buf(), vec![h.dev.clone()], TOKEN.into());
+        let only = common::fleet(w.tmp.path().to_path_buf(), vec![h.dev.clone()]);
         let held = only.desired_of("d1").await.0.unwrap_or_else(|| panic!("{} holds no record of d1", h.dev.name));
         assert_eq!(held.release.as_deref(), Some(w.good.as_str()), "{}: {held:?}", h.dev.name);
         assert!(held.generation >= 2, "written after the record that failed (generation 1): {held:?}");
@@ -1048,10 +1047,10 @@ async fn a_hub_that_does_not_answer_in_time_may_hold_the_record_and_one_that_ref
         StatusCode::NOT_FOUND.into_response()
     }
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", l.local_addr().unwrap());
-    let task = tokio::spawn(async move { axum::serve(l, Router::new().fallback(slow)).await.unwrap() });
+    let url = format!("https://{}", l.local_addr().unwrap());
+    let task = tokio::spawn(async move { common::serve_https(l, Router::new().fallback(slow)).await });
     let hub_slow = Device { name: "hub-slow".into(), url, kind: Kind::Hub, index: 0, pubkey: None };
-    let e = common::fleet(tmp.path().to_path_buf(), vec![hub_slow], TOKEN.into()).write_desired(want()).await.unwrap_err();
+    let e = common::fleet(tmp.path().to_path_buf(), vec![hub_slow]).write_desired(want()).await.unwrap_err();
     let m = e.downcast_ref::<rii::MayBeWritten>().unwrap_or_else(|| panic!("a plain error: {e:#}"));
     assert_eq!(m.hubs, vec!["hub-slow".to_string()]);
     assert!(e.to_string().contains("may still have stored it"), "{e}");
@@ -1059,9 +1058,9 @@ async fn a_hub_that_does_not_answer_in_time_may_hold_the_record_and_one_that_ref
 
     // Nobody listens there any more: refused at once, nothing can have been stored.
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let gone = Device { name: "hub-gone".into(), url: format!("http://{}", l.local_addr().unwrap()), kind: Kind::Hub, index: 0, pubkey: None };
+    let gone = Device { name: "hub-gone".into(), url: format!("https://{}", l.local_addr().unwrap()), kind: Kind::Hub, index: 0, pubkey: None };
     drop(l);
-    let e = common::fleet(tmp.path().to_path_buf(), vec![gone], TOKEN.into()).write_desired(want()).await.unwrap_err();
+    let e = common::fleet(tmp.path().to_path_buf(), vec![gone]).write_desired(want()).await.unwrap_err();
     assert!(e.downcast_ref::<rii::MayBeWritten>().is_none(), "{e:#}");
     assert!(e.to_string().contains("nothing was changed"), "{e}");
 }

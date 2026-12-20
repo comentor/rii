@@ -14,6 +14,7 @@ zenoh = ["dep:zenoh"]
 [dependencies]
 rii = { path = "../rii" }
 rii-proto = { path = "../rii-proto" }
+rii-tls = { path = "../rii-tls" }
 twin = { path = "../twin" }
 patrol-core = { path = "../patrol-core" }
 serde.workspace = true
@@ -27,7 +28,7 @@ futures-util = "0.3"
 clap = { version = "4", features = ["derive", "env"] }
 libc = "0.2"
 # The same build of Zenoh as the brain's (TCP and UDP links only), so the two share one compile.
-zenoh = { version = "1.10.2", default-features = false, features = ["transport_tcp", "transport_udp"], optional = true }
+zenoh = { version = "1.10.2", default-features = false, features = ["transport_tcp", "transport_udp", "transport_tls"], optional = true }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

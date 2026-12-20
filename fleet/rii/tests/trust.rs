@@ -12,7 +12,6 @@ use tempfile::TempDir;
 
 mod common;
 
-const TOKEN: &str = "test-token-123";
 
 const PAYLOAD: &str = r#"#!/bin/sh
 while true; do
@@ -49,7 +48,7 @@ struct World {
 
 async fn serve_agent(cfg: AgentCfg) -> String {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", l.local_addr().unwrap());
+    let url = format!("https://{}", l.local_addr().unwrap());
     tokio::spawn(async move { serve(l, cfg).await.unwrap() });
     url
 }
@@ -60,12 +59,12 @@ async fn world() -> World {
     let tmp = TempDir::new().unwrap();
     let hub_root = tmp.path().join("hub");
     let drone_root = tmp.path().join("d1");
-    let cfg = |name: &str, kind: Kind, root: &Path, hubs: Vec<HubRef>, index| AgentCfg { name: name.into(), kind, root: root.to_path_buf(), token: TOKEN.into(), index, keep: 3, pixi: find_pixi(None), hubs, reconcile_ms: if kind == Kind::Hub { 0 } else { 100 }, operator_keys: common::operator_keys(), fleet: common::FLEET.into(), enrolled: common::enrolment_of(root) };
+    let cfg = |name: &str, kind: Kind, root: &Path, hubs: Vec<HubRef>, index| AgentCfg { name: name.into(), kind, root: root.to_path_buf(), tls: rii_tls::testing::tls(&name), index, keep: 3, pixi: find_pixi(None), hubs, reconcile_ms: if kind == Kind::Hub { 0 } else { 100 }, operator_keys: common::operator_keys(), fleet: common::FLEET.into(), enrolled: common::enrolment_of(root) };
     let hub_url = serve_agent(cfg("hub", Kind::Hub, &hub_root, vec![], 0)).await;
     let drone_url = serve_agent(cfg("d1", Kind::Drone, &drone_root, vec![HubRef { name: "hub".into(), url: hub_url.clone() }], 1)).await;
     let hub = Device { name: "hub".into(), url: hub_url, kind: Kind::Hub, index: 0, pubkey: common::enrol("hub", &hub_root) };
     let drone = Device { name: "d1".into(), url: drone_url, kind: Kind::Drone, index: 1, pubkey: common::enrol("d1", &drone_root) };
-    let fleet = common::fleet(tmp.path().to_path_buf(), vec![hub.clone(), drone.clone()], TOKEN.into());
+    let fleet = common::fleet(tmp.path().to_path_buf(), vec![hub.clone(), drone.clone()]);
     let good = pack(&project(tmp.path(), "good")).unwrap();
     let next = pack(&project(tmp.path(), "next")).unwrap();
     fleet.pin(&good.1, &sha256_hex(&good.0)).unwrap();
@@ -130,10 +129,10 @@ async fn an_unsigned_order_is_not_carried_out() {
     store(&w, &env);
     refused_with(&w, "REFUSES").await;
     // The hub itself does not take it either.
-    let put = reqwest::Client::new().put(format!("{}/desired/d1", w.hub.url)).bearer_auth(TOKEN).json(&env).send().await.unwrap();
+    let put = common::http().put(format!("{}/desired/d1", w.hub.url)).json(&env).send().await.unwrap();
     assert_eq!(put.status(), 403);
     // A bare record with no envelope is not a record.
-    let bare = reqwest::Client::new().put(format!("{}/desired/d1", w.hub.url)).bearer_auth(TOKEN).json(&record(&w, 6, &w.next, 600.0)).send().await.unwrap();
+    let bare = common::http().put(format!("{}/desired/d1", w.hub.url)).json(&record(&w, 6, &w.next, 600.0)).send().await.unwrap();
     assert!(bare.status().is_client_error(), "{}", bare.status());
 }
 
@@ -143,8 +142,8 @@ async fn an_order_signed_by_a_stranger_is_not_carried_out() {
     let stranger = KeyPair::generate();
     store(&w, &trust::sign_desired(&record(&w, 5, &w.next, 600.0), &stranger));
     refused_with(&w, "REFUSES").await;
-    let put = reqwest::Client::new().put(format!("{}/desired/d1", w.hub.url)).bearer_auth(TOKEN).json(&trust::sign_desired(&record(&w, 6, &w.next, 600.0), &stranger)).send().await.unwrap();
-    assert_eq!(put.status(), 403, "a hub with the token still does not store what the operator did not sign");
+    let put = common::http().put(format!("{}/desired/d1", w.hub.url)).json(&trust::sign_desired(&record(&w, 6, &w.next, 600.0), &stranger)).send().await.unwrap();
+    assert_eq!(put.status(), 403, "a hub that the operator's certificate lets in still does not store what the operator did not sign");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -233,28 +232,28 @@ async fn two_archives_with_the_same_short_id_are_never_taken_for_one() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_command_with_only_the_token_is_not_carried_out_and_a_signed_one_only_once() {
+async fn a_command_with_only_the_certificate_is_not_carried_out_and_a_signed_one_only_once() {
     let w = world().await;
-    let http = reqwest::Client::new();
+    let http = common::http();
     let url = format!("{}/stop", w.drone.url);
-    // The token alone.
-    let bare = http.post(&url).bearer_auth(TOKEN).send().await.unwrap();
+    // The operator's certificate alone (no signature on the command).
+    let bare = http.post(&url).send().await.unwrap();
     assert_eq!(bare.status(), 403);
     // Signed by a stranger.
     let c = trust::Command::new(common::FLEET, "d1", "POST", "/stop", &[], b"", now());
-    let stranger = http.post(&url).bearer_auth(TOKEN).header(trust::COMMAND_HEADER, c.sign_header(&KeyPair::generate())).send().await.unwrap();
+    let stranger = http.post(&url).header(trust::COMMAND_HEADER, c.sign_header(&KeyPair::generate())).send().await.unwrap();
     assert_eq!(stranger.status(), 403);
     // Signed for another device.
     let c = trust::Command::new(common::FLEET, "d2", "POST", "/stop", &[], b"", now());
-    let other = http.post(&url).bearer_auth(TOKEN).header(trust::COMMAND_HEADER, c.sign_header(&common::operator())).send().await.unwrap();
+    let other = http.post(&url).header(trust::COMMAND_HEADER, c.sign_header(&common::operator())).send().await.unwrap();
     assert_eq!(other.status(), 403);
     assert!(w.fleet.state(&w.drone).await.unwrap().running, "none of these stopped it");
     // The operator's own, once.
     let c = trust::Command::new(common::FLEET, "d1", "POST", "/stop", &[], b"", now());
     let header = c.sign_header(&common::operator());
-    let first = http.post(&url).bearer_auth(TOKEN).header(trust::COMMAND_HEADER, &header).send().await.unwrap();
+    let first = http.post(&url).header(trust::COMMAND_HEADER, &header).send().await.unwrap();
     assert!(first.status().is_success(), "{}", first.status());
-    let again = http.post(&url).bearer_auth(TOKEN).header(trust::COMMAND_HEADER, &header).send().await.unwrap();
+    let again = http.post(&url).header(trust::COMMAND_HEADER, &header).send().await.unwrap();
     assert_eq!(again.status(), 403, "a command that was heard is not obeyed a second time");
 }
 
@@ -266,15 +265,15 @@ async fn a_report_signed_by_the_wrong_device_is_not_believed() {
     common::enrolment_of(&w.drone_root).enrol("d2", &k2.public_hex());
     let report = Report { device: "d1".into(), at: now(), generation: 77, seen_generation: 77, ..Default::default() };
     let by_d2 = trust::sign_report(&report, &k2);
-    let put = reqwest::Client::new().put(format!("{}/reports/d1", w.hub.url)).bearer_auth(TOKEN).json(&by_d2).send().await.unwrap();
+    let put = common::http().put(format!("{}/reports/d1", w.hub.url)).json(&by_d2).send().await.unwrap();
     assert_eq!(put.status(), 403, "a hub keeps no report of d1 that d1's key did not sign");
     // A hub that was handed it some other way (or is hostile) serves it: the CLI does not read it.
     let dir = w.hub_root.join("reports");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("d9.json"), serde_json::to_string(&trust::sign_report(&Report { device: "d9".into(), at: now(), ..Default::default() }, &KeyPair::generate())).unwrap()).unwrap();
-    let mut fleet2 = common::fleet(w.tmp.path().to_path_buf(), vec![w.hub.clone(), Device { name: "d9".into(), url: "http://127.0.0.1:1".into(), kind: Kind::Drone, index: 9, pubkey: Some(k2.public_hex()) }], TOKEN.into());
+    let mut fleet2 = common::fleet(w.tmp.path().to_path_buf(), vec![w.hub.clone(), Device { name: "d9".into(), url: "https://127.0.0.1:1".into(), kind: Kind::Drone, index: 9, pubkey: Some(k2.public_hex()) }]);
     assert!(fleet2.report_of("d9").await.is_none(), "signed by a key that is not d9's");
-    fleet2 = common::fleet(w.tmp.path().to_path_buf(), vec![w.hub.clone(), Device { name: "d9".into(), url: "http://127.0.0.1:1".into(), kind: Kind::Drone, index: 9, pubkey: None }], TOKEN.into());
+    fleet2 = common::fleet(w.tmp.path().to_path_buf(), vec![w.hub.clone(), Device { name: "d9".into(), url: "https://127.0.0.1:1".into(), kind: Kind::Drone, index: 9, pubkey: None }]);
     assert!(fleet2.report_of("d9").await.is_none(), "a device that is not enrolled has no report that is believed");
     // The drone's own report, signed with its own key, is.
     until("the drone's own report to be believed", || async { w.fleet.report_of("d1").await.is_some() }).await;

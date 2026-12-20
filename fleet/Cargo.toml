@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["patrol-core", "twin", "rii-proto", "rii-agent", "rii", "brain", "rii-ui"]
+members = ["patrol-core", "twin", "rii-proto", "rii-tls", "rii-agent", "rii", "brain", "rii-ui"]
 
 [workspace.package]
 version = "0.1.0"

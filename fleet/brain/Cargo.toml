@@ -15,13 +15,15 @@ patrol-core = { path = "../patrol-core" }
 twin = { path = "../twin" }
 # Health report and scenario, the same types rii holds a rollout against.
 rii-proto = { path = "../rii-proto" }
+# The fleet's certificates: the names in them are the device names that Zenoh's access control goes by.
+rii-tls = { path = "../rii-tls" }
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
 anyhow.workspace = true
 clap = { version = "4", features = ["derive", "env"] }
 libc = "0.2"
-# Peer-to-peer gossip; only the TCP and UDP links, no TLS/QUIC/WebSocket.
-zenoh = { version = "1.10.2", default-features = false, features = ["transport_tcp", "transport_udp"] }
+# Peer-to-peer gossip; the TCP and UDP links, and TLS (mutual) for every link that leaves the machine; no QUIC/WebSocket.
+zenoh = { version = "1.10.2", default-features = false, features = ["transport_tcp", "transport_udp", "transport_tls"] }
 # MAVLink v2, the common dialect, over UDP: the PX4 offboard link.
 mavlink = { version = "0.21.0", default-features = false, features = ["std", "transport-udp", "dialect-common"] }
