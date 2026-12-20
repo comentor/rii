@@ -74,6 +74,9 @@ pub trait Vehicle: Send {
     /// The weather of the scenario changed (the kinematic backend flies in it; a real vehicle
     /// flies in the real one).
     fn set_weather(&mut self, _mean_wind: [f64; 2], _gust: f64) {}
+    /// An operator's live change of the parameters the vehicle itself reads: the patrol's `Params` (speed, reserve, charge
+    /// target), the pad charge time and the lowest height over a leg's ground.
+    fn set_params(&mut self, _p: &Params, _charge_s: f64, _min_agl: f64) {}
     /// Keep the vehicle's state over a restart of the process.
     fn save(&self) -> Result<()> {
         Ok(())
@@ -240,6 +243,11 @@ impl Vehicle for Kinematic {
 
     fn set_human(&mut self, on: bool) {
         self.human = on;
+    }
+
+    fn set_params(&mut self, p: &Params, charge_s: f64, _min_agl: f64) {
+        self.p = p.clone();
+        self.charge_s = charge_s;
     }
 
     fn save(&self) -> Result<()> {

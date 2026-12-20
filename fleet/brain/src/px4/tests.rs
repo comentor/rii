@@ -556,6 +556,7 @@ fn a_drone_the_operator_took_on_the_ground_is_not_handed_back_by_standing_disarm
 fn a_refused_land_command_is_sent_again_and_a_landing_is_left_alone() {
     let (mut f, mut v) = Fake::new();
     step(&f, &mut v, &Command::Idle);
+    step(&f, &mut v, &Command::Idle);
     f.origin();
     step(&f, &mut v, &Command::Idle);
     f.mode = OFFBOARD;
@@ -833,4 +834,61 @@ fn acks_are_kept_one_per_command_and_cannot_grow() {
     }
     assert_eq!(h.acks.len(), 3, "{:?}", h.acks);
     assert!(h.acks.iter().all(|(_, r)| *r == MavResult::MAV_RESULT_ACCEPTED), "the latest answer stands: {:?}", h.acks);
+}
+
+/// A drone in the air over the beach pad, OFFBOARD, as the brain flies it.
+fn in_the_air() -> (Fake, Px4) {
+    let (mut f, mut v) = Fake::new();
+    // The first burst pins the autopilot; the origin comes in the next one.
+    step(&f, &mut v, &Command::Idle);
+    f.origin();
+    step(&f, &mut v, &Command::Idle);
+    f.mode = OFFBOARD;
+    f.armed = true;
+    f.landed = MavLandedState::MAV_LANDED_STATE_IN_AIR;
+    let b = site().hubs[0].clone();
+    f.put_at(b.x, b.y, b.z + 60.0);
+    step(&f, &mut v, &Command::Idle);
+    assert!(v.state().ready, "{:?}", v.state().why_not_ready);
+    (f, v)
+}
+
+#[test]
+fn a_live_change_of_the_parameters_changes_the_setpoint() {
+    let s = site();
+    let hill = s.hubs[1].clone();
+    let (f, mut v) = in_the_air();
+    // A leg to the hill asked 5 m above the ground: the floor over the highest ground of the leg is min_agl above it.
+    let (_, out) = step(&f, &mut v, &Command::Goto { x: hill.x, y: hill.y, agl: 5.0 });
+    let sp0 = setpoints(&out)[0].clone();
+    let (z0, here) = (f.bay_world(&sp0)[2], v.state().pos);
+    let floor = corridor_max(&s, (here[0], here[1]), (hill.x, hill.y));
+    assert!((z0 - (floor + 30.0)).abs() < 1e-3, "the default minimum is 30 m: {z0} vs {}", floor + 30.0);
+    let mut p = Params::default();
+    p.speed = 5.0;
+    v.set_params(&p, 90.0, 55.0);
+    let (_, out) = step(&f, &mut v, &Command::Goto { x: hill.x, y: hill.y, agl: 5.0 });
+    let sp1 = setpoints(&out)[0].clone();
+    assert!((f.bay_world(&sp1)[2] - (floor + 55.0)).abs() < 1e-3, "min_agl 55 raises the floor");
+    let (v0, v1) = ((sp0.vx.powi(2) + sp0.vy.powi(2)).sqrt(), (sp1.vx.powi(2) + sp1.vy.powi(2)).sqrt());
+    assert!(v0 > 9.0 && (v1 - 5.0).abs() < 0.1, "the feed-forward speed follows the speed parameter: {v0} then {v1}");
+    // A higher cruise height is a higher setpoint (the brain asks for it in its own Goto).
+    let (_, out) = step(&f, &mut v, &Command::Goto { x: hill.x, y: hill.y, agl: 90.0 });
+    assert!(f.bay_world(&setpoints(&out)[0])[2] > f.bay_world(&sp1)[2] + 20.0);
+}
+
+#[test]
+fn land_here_sends_nav_land_where_the_drone_is_and_asks_again_if_it_did_not_take() {
+    let (mut f, mut v) = in_the_air();
+    let (_, out) = step(&f, &mut v, &Command::LandHere);
+    let land = commands(&out).into_iter().filter(|(k, _)| *k == MavCmd::MAV_CMD_NAV_LAND).count();
+    assert_eq!(land, 1);
+    assert!(setpoints(&out).is_empty());
+    for _ in 0..30 {
+        let (_, out) = step(&f, &mut v, &Command::LandHere);
+        assert!(commands(&out).iter().all(|(k, _)| *k != MavCmd::MAV_CMD_NAV_LAND), "not repeated while it may be taking");
+    }
+    f.tick(10.0);
+    let (_, out) = step(&f, &mut v, &Command::LandHere);
+    assert!(commands(&out).iter().any(|(k, _)| *k == MavCmd::MAV_CMD_NAV_LAND), "asked again after a while");
 }

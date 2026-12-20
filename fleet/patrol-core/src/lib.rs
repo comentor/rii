@@ -359,6 +359,20 @@ impl Body {
                     m.touched_down = Some(hub);
                 }
             }
+            Command::LandHere => {
+                if self.landed.is_none() {
+                    self.battery -= drain;
+                    // A pad under the drone is a landing on it; anything else is the ground.
+                    let pad = site.hubs.iter().find(|h| dist((h.x, h.y), (self.x, self.y)) <= p.arrive_m);
+                    let floor = pad.map_or(site.ground(self.x, self.y), |h| h.z);
+                    self.z = (self.z - p.descend_ms * dt).max(floor);
+                    if let (Some(h), true) = (pad, self.z <= floor + 1e-9) {
+                        self.landed = Some(h.id);
+                        self.charge_t = 0.0;
+                        m.touched_down = Some(h.id);
+                    }
+                }
+            }
         }
         m
     }
@@ -511,6 +525,9 @@ pub enum Command {
     Takeoff { agl: f64 },
     Goto { x: f64, y: f64, agl: f64 },
     Land { hub: u8 },
+    /// Descend where the drone is (an operator's `land-here`, never the patrol brain's own choice): on a pad if one is under it,
+    /// else on the ground, where the body stays.
+    LandHere,
 }
 
 /// The brain's forecast of the way home, frozen at the moment it decided to leave for the hub.
@@ -602,6 +619,18 @@ impl Brain {
             standby: false,
             stats: BrainStats::default(),
         }
+    }
+
+    /// The parameters the brain plans with now.
+    pub fn params(&self) -> &Params {
+        &self.p
+    }
+
+    /// Replaces the parameters the brain plans with (an operator's live change). Everything that reads them
+    /// (the height of the next command, the energy rule, the gap between take-offs) reads the new values from the next step.
+    pub fn set_params(&mut self, p: Params) {
+        self.p = p;
+        self.dirty = true;
     }
 
     /// The forecast of the latest way home (kept after landing until the next decision to leave).

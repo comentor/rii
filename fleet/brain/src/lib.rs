@@ -9,6 +9,7 @@ pub mod detector;
 pub mod drone;
 pub mod hub;
 pub mod net;
+pub mod params;
 pub mod px4;
 pub mod vehicle;
 pub mod wire;

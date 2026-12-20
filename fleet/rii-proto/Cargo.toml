@@ -13,3 +13,5 @@ anyhow.workspace = true
 sha2.workspace = true
 tar.workspace = true
 ring = "0.17"
+# The defaults of the parameters the patrol already owns (patrol-core has only serde).
+patrol-core = { path = "../patrol-core" }

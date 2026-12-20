@@ -21,6 +21,16 @@ pub trait Detector: Send {
     fn latency_ms_p95(&self) -> Option<f64>;
     /// Forget the latencies (a new sortie).
     fn reset_latency(&mut self);
+    /// The alarm threshold, 0..1 (registry `threshold`; 0.5 is the model as it came). A detector that has none ignores it.
+    fn set_threshold(&mut self, _threshold: f64) {}
+}
+
+/// The stand-in operating curve of the emulated detector, from the alarm threshold to its two rates (docs/params.md): the
+/// model file gives one operating point, at threshold 0.5. A higher threshold asks more of a look before it alarms: false
+/// alarms fall with the square of the distance from it, detections fall more slowly. This is not measured on a real model.
+pub fn operating_point(base: LightParams, threshold: f64) -> LightParams {
+    let s = ((1.0 - threshold) / 0.5).clamp(0.05, 2.0);
+    LightParams { p_detect: base.p_detect.clamp(0.0, 1.0).powf(1.0 / s), false_per_km: base.false_per_km * s * s }
 }
 
 /// The twin's detector for one drone. Boats are drawn exactly as the twin draws them for the same
@@ -29,6 +39,8 @@ pub trait Detector: Send {
 pub struct Emulated {
     name: String,
     lp: LightParams,
+    /// The model's own operating point (threshold 0.5): `lp` is derived from it.
+    base: LightParams,
     site: std::sync::Arc<Site>,
     seed: u64,
     boats_n: u32,
@@ -47,6 +59,7 @@ impl Emulated {
         Emulated {
             name: model.name.clone(),
             lp: model.under(light),
+            base: model.under(light),
             site,
             seed,
             // The twin's defaults (`twin::Config`: 8 boats, each staying 900 s), copied here so a brain run with the
@@ -108,6 +121,9 @@ impl Detector for Emulated {
     }
     fn reset_latency(&mut self) {
         self.lat_ms.clear();
+    }
+    fn set_threshold(&mut self, threshold: f64) {
+        self.lp = operating_point(self.base, threshold);
     }
 }
 
@@ -237,5 +253,15 @@ mod tests {
         let seen = blind.look(1.0, 0.0, 0.0, 100.0, true, false);
         assert_eq!(seen.alarm, Some(((0.0, 0.0), false)), "100 m at 1000 per km is an alarm for sure");
         assert_eq!(blind.look(2.0, 0.0, 0.0, 100.0, false, false).alarm, None, "a camera not looking raises nothing");
+    }
+
+    #[test]
+    fn the_threshold_moves_the_operating_point_and_half_is_the_model_as_it_came() {
+        let b = LightParams { p_detect: 0.8, false_per_km: 1.0 };
+        assert_eq!(operating_point(b, 0.5), b);
+        let hi = operating_point(b, 0.8);
+        assert!(hi.false_per_km < b.false_per_km && hi.p_detect < b.p_detect, "a higher threshold: fewer false alarms and fewer detections");
+        let lo = operating_point(b, 0.2);
+        assert!(lo.false_per_km > b.false_per_km && lo.p_detect > b.p_detect);
     }
 }

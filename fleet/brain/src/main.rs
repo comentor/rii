@@ -124,7 +124,7 @@ struct Cli {
     #[arg(long, value_enum, default_value = "auto")]
     charge: Charge,
     /// Seconds on the pad for a full battery.
-    #[arg(long, default_value_t = 90.0)]
+    #[arg(long, default_value_t = rii_proto::params::CHARGE_S_DEFAULT)]
     charge_s: f64,
     /// The detector's model file (default: the current model under RII_ROOT).
     #[arg(long)]
@@ -163,7 +163,7 @@ struct Cli {
     #[arg(long)]
     px4_spawn_pad: Option<String>,
     /// The lowest height over the highest ground under a leg, m.
-    #[arg(long, default_value_t = 30.0)]
+    #[arg(long, default_value_t = rii_proto::params::MIN_AGL_DEFAULT_M)]
     min_agl: f64,
     /// Take the battery from PX4 instead of the patrol's energy model.
     #[arg(long)]
@@ -487,6 +487,7 @@ fn run_drone(cli: &Cli, toml: BrainToml, clock: Clock, site: Arc<patrol_core::Si
     // A toml charge time is this drone's own timer (the hub's would charge to full by its own, longer clock).
     let own_charge = toml.charge_s.is_some();
     let charge_s = toml.charge_s.unwrap_or(cli.charge_s);
+    let min_agl = cli.min_agl;
     let profile = toml.profile.clone();
     let backend: &'static str = match cli.backend {
         Backend::Kinematic => "kinematic",
@@ -515,7 +516,7 @@ fn run_drone(cli: &Cli, toml: BrainToml, clock: Clock, site: Arc<patrol_core::Si
             bay.align_site(&h.name, h.x, h.y)?;
             let (rx, tx) = udp_link(&url, id)?;
             println!("{device}: px4 backend on {url}, PX4 system {id}, spawn pad top {:.2} m", bay.spawn_top);
-            let cfg = Px4Cfg { params: params.clone(), bay, charge_s, min_agl: cli.min_agl, battery_from_px4: cli.px4_battery, target_system: id, link_timeout_s: 3.0, pos_timeout_s: 3.0 };
+            let cfg = Px4Cfg { params: params.clone(), bay, charge_s, min_agl, battery_from_px4: cli.px4_battery, target_system: id, link_timeout_s: 3.0, pos_timeout_s: 3.0 };
             Box::new(Px4::new(cfg, site.clone(), id, rx, tx, monotonic()))
         }
     };
@@ -526,6 +527,8 @@ fn run_drone(cli: &Cli, toml: BrainToml, clock: Clock, site: Arc<patrol_core::Si
     let start_t = stepper.start_t();
     let cfg = DroneCfg { id, logic, params: params.clone(), wind, circle_s: 60.0, hub_charging: cli.charge == Charge::Auto && !own_charge, start_t, release: cli.release.clone().filter(|r| !r.is_empty()), backend, profile: profile.clone() };
     let mut core = DroneCore::new(cfg, site.clone(), vehicle, cli.initial_age);
+    core.live = brain::params::Live::new(rii_proto::params::Envelope::read(&std::env::current_dir().unwrap_or_default()), &params, min_agl, charge_s);
+    let mut live_files = work.as_ref().map(|w| brain::params::Files::new(w));
     let boot = (unix_now() * 1e6) as u64;
     let mut gate = Inbound::new(&device, boot, clock.epoch, clock.scale);
     let mut gossip = Gossip { device: device.clone(), boot, seq: 0, clock };
@@ -553,7 +556,11 @@ fn run_drone(cli: &Cli, toml: BrainToml, clock: Clock, site: Arc<patrol_core::Si
     let standby_file = work.as_ref().map(|w| w.join("standby"));
     let mut last_standby_poll = f64::NEG_INFINITY;
     if standby_file.as_ref().is_some_and(|f| f.exists()) {
-        core.set_standby(start_t, true);
+        core.live.file_standby = true;
+        core.refresh_standby(start_t);
+    }
+    if let Some(f) = live_files.as_mut() {
+        f.start(&mut core, start_t);
     }
     // The same for a drone handed to a person by hand (`human`): a file, polled once a second, read before the first step.
     let human_file = work.as_ref().map(|w| w.join("human"));
@@ -582,7 +589,8 @@ fn run_drone(cli: &Cli, toml: BrainToml, clock: Clock, site: Arc<patrol_core::Si
                 let wall = unix_now();
                 if wall - last_standby_poll >= 1.0 {
                     last_standby_poll = wall;
-                    core.set_standby(last_t, f.exists());
+                    core.live.file_standby = f.exists();
+                    core.refresh_standby(last_t);
                 }
             }
             if let Some(f) = &human_file {
@@ -591,6 +599,9 @@ fn run_drone(cli: &Cli, toml: BrainToml, clock: Clock, site: Arc<patrol_core::Si
                     core.vehicle.set_human(want);
                 }
                 last_human = Some(want);
+            }
+            if let Some(f) = live_files.as_mut() {
+                f.poll(&mut core, last_t, unix_now());
             }
             let mut latest = None;
             for t in steps {
