@@ -104,7 +104,7 @@ struct Cli {
     /// The drone's number, 1.. (default: RII_INDEX, or the number in RII_NAME).
     #[arg(long)]
     id: Option<u8>,
-    /// v1 · v2 · v3 (default: brain.toml's logic, else v2).
+    /// v1 · v2 · v3 · v4 (default: brain.toml's logic, else v2).
     #[arg(long)]
     logic: Option<String>,
     /// Cruise height above the ground, m (default: brain.toml's agl, else the patrol's 60).
@@ -446,7 +446,7 @@ fn net_cfg(cli: &Cli, site: &patrol_core::Site, port: Option<u16>, delay: (f64, 
 fn run_drone(cli: &Cli, toml: BrainToml, clock: Clock, site: Arc<patrol_core::Site>, id: u8, netcfg: NetCfg) -> Result<()> {
     let device = drone_name(id);
     let logic_s = cli.logic.clone().or(toml.logic).unwrap_or_else(|| "v2".into());
-    let logic = Logic::parse(&logic_s).with_context(|| format!("unknown logic '{logic_s}' (v1, v2, v3)"))?;
+    let logic = Logic::parse(&logic_s).with_context(|| format!("unknown logic '{logic_s}' (v1, v2, v3, v4)"))?;
     let work = cli.work.clone();
     if let Some(w) = &work {
         std::fs::create_dir_all(w).with_context(|| format!("{}", w.display()))?;

@@ -231,14 +231,17 @@ sys.exit(0 if ok and i == len(need) else 1)
 EOF
 notice "canary d2 on PX4" "$(tr '\n' '|' < "$OUT/canary-evidence.txt" | cut -c1-500)"
 
-# ── release C: bad (the brain exits at start): expected ROLLED-BACK, exit code 4 ──────────────────────────
+# ── release C: bad (logic v4: its way-home forecast leaves the landing out): expected ROLLED-BACK by an energy bound ──────────────────────────
 if [ "${SITL_SKIP_BAD:-}" != 1 ]; then
   log "rii rollout $REL_C (expected rolled back)"
   (cd "$ROOT" && RII rollout "$REL_C" --skip-preflight --wind=0,0 --gust 0) > "$OUT/rii-rollout-C.txt" 2>&1
   rc=$?
   tail -n 8 "$OUT/rii-rollout-C.txt"
   [ "$rc" = 4 ] || fail "the rollout of $REL_C should have been rolled back (rii exit 4), it gave exit $rc: $(grep -E '^rollout [0-9]+ → ' "$OUT/rii-rollout-C.txt" | tail -n 1)"
-  log "rollout of C: ROLLED-BACK, as expected"
+  verdict_c=$(grep -E '^rollout [0-9]+ → ' "$OUT/rii-rollout-C.txt" | tail -n 1)
+  # the reason must be the energy bound that the defect breaks, not a crash or a timeout
+  echo "$verdict_c" | grep -Eq 'its health is red under the new release: (return_cost_error|min_landing_charge) = ' || fail "the rollout of $REL_C was rolled back, but not by an energy bound: $verdict_c"
+  log "rollout of C: ROLLED-BACK by an energy bound, as expected"
   notice "rollout C" "$(grep -E '^rollout [0-9]+ → ' "$OUT/rii-rollout-C.txt" | tail -n 1)"
   [ "$(release_of 2)" = "$RB" ] || fail "after the rollback d2 does not run release B again"
 fi
