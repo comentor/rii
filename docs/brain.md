@@ -518,8 +518,8 @@ What it does, in order:
    Every drone's brain is the release's `run.sh` with `--backend px4`.
 4. `rii rollout payloads/brain-px4-sih-high --skip-preflight --wind=0,0 --gust 0` must end green (exit 0). The script then reads the
    canary's own files: a report of the new release that is not a stub, and the phases takeoff, patrol, return, land, charging in order.
-5. `rii rollout payloads/brain-px4-sih-bad` must end rolled back (exit 4) and the canary must be back on the good release.
-   (The bad release is the brain at a logic version that exits at start; it tests the rollback path, not a PX4 failure.)
+5. `rii rollout payloads/brain-px4-sih-bad` must end rolled back (exit 4) by an energy bound named in the reason, and the canary must be
+   back on the good release. (The bad release is logic v4, whose way-home forecast leaves the landing out.)
 6. The drones are stood down, must be docked, and everything is stopped. On a failure the logs are kept
    (artifact `sitl-logs`, 14 days) and the key lines are printed as `::error title=...::` annotations; the flight's numbers
    (PX4 parameters, the phases of each sortie, the rollout verdict) as notices.
@@ -531,25 +531,42 @@ each landing on a pad), the clock is real (the brain refuses `--time-scale` othe
 float inside PX4, so a drone starts up to about half a metre from the pad centre. The pre-flight is skipped (`--skip-preflight`), as
 for every PX4 release. No other drones than three were flown; the Mac was not flown end to end (see "Run it locally").
 
-### The energy numbers on SIH
+### What the energy numbers on SIH showed, and the fix
 
-The two health numbers that read the brain's energy model, `min_landing_charge` and `return_cost_error`, are not gates of the nightly.
-Cause, found from the code and from runs:
+The first runs of this flight went red on `min_landing_charge` (0.176 to 0.178 against its bound) in three of four rollouts of the good
+release, and green once (runs 50637660880, 50639687398, the run of commit 9390711, and 50634770796). Lowering the altitude made them pass and
+was dropped: it hid the cause. The cause, from the code and from the runs:
 
-- The charge the brain reports is its own model: it drains with the time spent in the air and the metres climbed
-  (`energy_used` in `fleet/patrol-core/src/lib.rs`). It reads PX4's `BATTERY_STATUS` only with `--px4-battery`, which `app/run.sh`
-  does not pass. PX4's own battery simulator therefore does not matter here. For the record, `px4-param show` in the three instances
-  (notice `PX4 N params` of the run) printed `SIM_BAT_ENABLE 1`, `SIM_BAT_DRAIN 60`, `SIM_BAT_MIN_PCT 50`: PX4's simulated battery
-  empties to half in 60 s, which no model of this brain could match, and it is unused.
-- So the landing charge on SIH is the model's charge after the time PX4 took to fly the sortie. The numbers measure how PX4's timing
-  (climb, a landing slower than the forecast's descent speed) differs from the model, not a battery. The runs show that: with the
-  same 60 m and 75 m releases as the Gazebo demo, `min_landing_charge` fell between 0.176 and 0.224 and the way-home
-  error between 0.0126 and 0.0231, both on the wrong side of their bounds in `payloads/fleet-policy.toml` on some sorties; three rollouts of the good release were red on one drone with 0.176 to 0.178
-  (runs 50637660880, 50639687398 and the run of commit 9390711), one was green (run 50634770796). A gate that flips on the run
-  is no gate. Measured in run 50648074719 (notice `sortie phases (s)`, 8 sorties of the 75 m release over three drones): PX4 took 52 s to 93 s to land from 75 m, that is 0.8 to 1.4 m/s, where the forecast of the way home assumes a descent speed of 2 m/s and so 37 s. The way-home forecast is short by 15 s to 56 s of flight on every sortie, which is about the size of the margin the bounds leave.
-- The bounds were not changed and the altitudes are those of the Gazebo demo releases. `payloads/fleet-policy-sih.toml` is
-  `payloads/fleet-policy.toml` without those two bounds, and `sim/sih/test_policy.py` fails when anything else differs. The numbers
-  are still reported by the brain and printed.
+- The charge the brain reports on PX4 is its own model: it drains with the time in the air and the metres climbed (`energy_used` in
+  `fleet/patrol-core/src/lib.rs`). PX4's battery is read only with `--px4-battery`, which `app/run.sh` does not pass. PX4's simulated
+  battery (`px4-param show` in the three instances, notice `PX4 N params`: `SIM_BAT_ENABLE` 1, `SIM_BAT_DRAIN` 60, `SIM_BAT_MIN_PCT` 50) is
+  unused, so it does not explain the readings.
+- The way-home forecast (`return_cost`) took the landing as height over a descent speed of 2 m/s. PX4 does not descend like that: it goes
+  down at `MPC_Z_VEL_MAX_DN` above `MPC_LAND_ALT1`, slows to `MPC_LAND_SPEED` at `MPC_LAND_ALT2` and waits `LNDMC_TRIG_TIME` before it
+  calls itself landed. Measured in run 50648074719 (notice `sortie phases (s)`): 52 s to 93 s to land from 75 m where the forecast said
+  37 s. The forecast was short by 15 s to 56 s on every sortie on any PX4 vehicle, Gazebo or SIH, so the energy rule was optimistic on the
+  real autopilot, and the two bounds were right to flag it.
+
+The fix is in the brain, not in the nightly. The PX4 backend asks PX4 for the five parameters at connect (`PARAM_REQUEST_READ`, once a
+second until answered; `LAND_PARAMS` in `fleet/brain/src/px4/mod.rs`), builds a `LandProfile` and the brain's forecast uses its time to
+land (`Params::land_time` in `return_cost`). PX4's documented defaults stand for a parameter it does not answer, said after 20 s on the
+brain's log. The kinematic body has no profile and still lands at `descend_ms`, so its forecast is unchanged. The profile is PX4's
+setting, not a measurement of this drone's landings; a drone whose landings run longer than its parameters say is not corrected.
+Tests: `fleet/patrol-core` (`the_landing_profile_gives_the_time_of_px4s_descent_and_the_forecast_uses_it`,
+`v4_leaves_the_descent_out_of_the_forecast_and_v3_differs_from_v2_only_in_a_wind`) and `fleet/brain/src/px4/tests.rs`
+(`the_landing_parameters_are_asked_for_read_from_px4_and_reach_the_way_home_forecast`, `a_px4_that_does_not_answer_...`). With the
+forecast line put back to height over `descend_ms`, the brain test fails (the forecast does not move; log kept as `out/cargo-neg.log`
+on the machine that ran it, not in the repository).
+
+After the fix, the canary's sortie reports in run 50661444585 (release B, 75 m): `return_cost_error` -0.0014 and 0.0006, `min_landing_charge`
+0.212 and 0.222; before it 0.0126 to 0.0231 and 0.176 to 0.224. The bounds are those of `payloads/fleet-policy.toml`, unchanged, and the SIH
+releases use that file as every other release does: the energy numbers are gates on SIH as everywhere.
+
+Release C is the negative of the energy rule: logic `v4` (`v4-bad-landing`), whose forecast leaves the descent out. The nightly asserts
+that its rollout is rolled back and that the reason names `return_cost_error` or `min_landing_charge`. In run 50661444585 it was
+rolled back with `min_landing_charge` 0.163 and `return_cost_error` 0.0549. `v3` (the forecast ignores the wind) cannot be the negative
+here: SIH has no wind, and in calm air `v3` and `v2` forecast the same (`v4_leaves_the_descent_out...` asserts it). The earlier release C
+(a logic version that does not exist, so the brain exits at start) tested only the rollback path and is no longer flown.
 
 ### Run it locally
 
