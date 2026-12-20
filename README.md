@@ -168,8 +168,8 @@ finds boats at dusk but takes glint, foam and boats painted on the photo for boa
 rates, so its rollout is rolled back on the evening canary sortie. Source: [`docs/evidence/detector/metrics.json`](docs/evidence/detector/metrics.json).
 
 Latency per frame: 0.84 ms median with TensorRT fp16 on the GPU machine (`bench-box.json`, same folder), 13 ms on a laptop CPU
-(Apple M4 Max; file not published); on the GPU machine's CPU under heavy load p95 reaches 72 to 127 ms, over the policy's 50 ms
-bound. A live node (`detector/live/`) runs the ONNX on a simulated drone's camera in the running Gazebo world (filmstrips
+(Apple M4 Max; file not published); on the GPU machine's CPU under heavy load p95 reaches 72 to 127 ms (the policy's bound was 50 ms,
+now 100). A live node (`detector/live/`) runs the ONNX on a simulated drone's camera in the running Gazebo world (filmstrips
 `strip-day.png`, `strip-evening.png` in the evidence folder; the 2.4 MB clip is not published). `payloads/perception-boat` is the
 network as a `rii` release; its health check ran by hand and a rollout of it is not shown. Method and limits:
 [`docs/detector.md`](docs/detector.md).
