@@ -55,7 +55,7 @@ demo-three = { cmd = "bash scripts/demo-three.sh", description = "Three layers o
 # (the local fleet + a replay of a twin run); `pixi run ui --fresh` · `pixi run ui down` · scripts/ui.sh
 ui = { cmd = "bash scripts/ui.sh", description = "Mission control on http://127.0.0.1:7800: the local fleet plus a replay of a twin run (--fresh, --zenoh, down; see scripts/ui.sh)" }
 
-# OPTIONAL, "with the simulator": these need a Linux machine that runs Gazebo + PX4 over ssh (BOX=user@host, see the README).
+# OPTIONAL, "with the simulator": these need a Linux machine that runs Gazebo + PX4 over ssh (BOX=user@host, see docs/simulator.md).
 # the real brains flying real PX4 SITL drones on that machine (bc world): `pixi run swarm-box up|down|status|ui` (docs/brain.md)
 swarm-box = { cmd = "bash scripts/swarm-box.sh", description = "With the simulator (optional): the real brains flying PX4 SITL drones on the Linux machine, needs BOX=user@host (up, down, status, ui)" }
 # the live boat detector of drone 1 in Rerun; the node runs on the simulator machine

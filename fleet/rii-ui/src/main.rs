@@ -335,7 +335,7 @@ fn router(state: AppState) -> Router {
 
 /// Only this machine's own page: the Host must be ours (a DNS-rebinding page has another), and a
 /// change comes as JSON with our own origin named in an `Origin` header (a form on another site can send
-/// neither; a request with no `Origin` is refused: a command-line client has to say it, see the README).
+/// neither; a request with no `Origin` is refused: a command-line client has to say it, see docs/limits.md).
 async fn guard(State(s): State<AppState>, req: Request, next: Next) -> Response {
     let host = req.headers().get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
     if !s.hosts.iter().any(|h| h == host) {

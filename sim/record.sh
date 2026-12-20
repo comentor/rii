@@ -43,7 +43,7 @@ avail() { ssh "$BOX" "free -m | awk '/^Mem:/{print \$7}'"; }
 note() { echo "[record $(date +%H:%M:%S)] $*"; }
 # gcs_check.py runs in a throwaway env of uv (pymavlink is not in the repo's pixi env). Without uv the run used to fail a minute later
 # with "GCS link check did not pass", the real cause only in gcs.log: stop before anything is started instead.
-need_uv() { command -v uv > /dev/null || { note "STOP: uv is not installed on this machine (it runs sim/gcs_check.py; https://docs.astral.sh/uv/, see README Requirements)"; exit 2; }; }
+need_uv() { command -v uv > /dev/null || { note "STOP: uv is not installed on this machine (it runs sim/gcs_check.py; https://docs.astral.sh/uv/, see docs/simulator.md)"; exit 2; }; }
 # what of ours runs on the box: "none" | "<world> <px4 instances>"
 sim_state() {
   ssh "$BOX" "$SIMENV; [ -n \"\$(sim_pgrep -f '^gz sim')\" ] || { echo none; exit; }
