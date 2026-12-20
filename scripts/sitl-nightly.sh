@@ -1,0 +1,240 @@
+#!/usr/bin/env bash
+# The nightly flight: the real brain flies PX4 (SIH, PX4's own simulator, no Gazebo) through a real rollout, without a person.
+# docs/brain.md, "The nightly flight on PX4 SIH". Runs on a CI runner and on a laptop alike; nothing here needs ssh.
+#
+#   sitl-nightly.sh            start 3 PX4 SIH vehicles, the two Zenoh hubs, 5 rii agents and a brain per drone; roll out release A
+#                              by hand, let the drones fly, roll out B (must be green) and C (the brain exits at start: must be
+#                                rolled back); bring the drones home; stop everything. Exit 0 only if every verdict was as expected.
+#   sitl-nightly.sh down       stop what this script started (a run that was killed)
+#
+# What must be there first (the workflow, or by hand):
+#   - PX4 for SITL: `pixi run -e px4 sitl-build` (scripts/sitl-px4-build.sh), or PX4_BUILD=<dir with bin/px4 and etc/>
+#   - the Rust binaries: `pixi run cargo build --locked --release --manifest-path fleet/Cargo.toml -p brain -p rii-agent -p rii -p twin`
+#
+# Drone N = PX4 instance N-1, MAV_SYS_ID N, onboard MAVLink UDP 14540+N-1; drones 2, 3, 4 (instances 1, 2, 3), as on the
+# Gazebo machine (docs/brain.md, "On the box"): payloads/brain-px4-common/run.sh is the same file. Drone 1 (instance 0) is not started.
+# Ports (fixed by run.sh): Zenoh hubs 7741 and 7742, brains 7752-7754; agents 7701, 7702, 7712-7714; PX4 14541-14543 and 19451-19453.
+# Env: SITL_OUT (out/sitl: logs, state, rollout records)  PX4_BUILD (out/px4)  SITL_KEEP=1 (leave everything running at the end)
+#      SITL_SKIP_BAD=1 (do not roll out the bad release)  SITL_HOME_WAIT (seconds to wait for the drones to land, 300)
+set -uo pipefail
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+source "$ROOT/scripts/pids.sh"
+BIN=$ROOT/fleet/target/release
+OUT=${SITL_OUT:-$ROOT/out/sitl}
+ST=$OUT/state
+PX4_BUILD=${PX4_BUILD:-$ROOT/out/px4}
+PIDS=$OUT/pids
+PID_RE_ANY='(^|/)(brain|rii-agent|px4)( |$)'
+PIXI=${RII_PIXI:-$(command -v pixi || echo "$HOME/.pixi/bin/pixi")}
+WORLD=$ROOT/sim/world/bc/bc.json
+SITE=$ROOT/patrol/site-bc
+# the three releases: A flies 60 m, B 75 m (green), C names a logic that does not exist (the brain exits at start)
+REL_A=payloads/brain-px4-sih REL_B=payloads/brain-px4-sih-high REL_C=payloads/brain-px4-sih-bad
+DRONES="2 3 4"
+T0=$(date +%s)
+
+log() { printf '[%4ds] %s\n' $(($(date +%s) - T0)) "$*"; }
+
+# A line the Actions page shows without a login (job logs need one): the annotation. Outside Actions it is just a line.
+annotate() { local title=$1; shift; printf '::error title=%s::%s\n' "$title" "$*"; }
+
+down() {
+  if [ -f "$PIDS" ]; then
+    pids_stop "$PIDS" "$PID_RE_ANY" 3
+    rm -f "$PIDS"
+  fi
+}
+
+# The tail of every log that mentions a failure, as annotations and as plain text. Called on every failure.
+evidence() {
+  local f n
+  echo "::group::the logs of this run ($OUT)"
+  for f in "$OUT"/px4-*.log "$OUT"/zhub-*.log "$ST"/*.log "$OUT"/rii-*.txt; do
+    [ -f "$f" ] || continue
+    n=$(basename "$f")
+    echo "--- $n (last 25 lines)"
+    tail -n 25 "$f" | cut -c1-240
+    grep -iE 'panic|error|refus|failsafe|denied|not running|timed out|rolled|red' "$f" 2> /dev/null | grep -viE 'rolled out|0 errors' | tail -n 3 | cut -c1-230 | while IFS= read -r l; do annotate "$n" "$l"; done
+  done
+  for d in $DRONES; do
+    f=$ST/d$d/work/state.jsonl
+    [ -f "$f" ] && { echo "--- d$d state.jsonl: phases"; sed -n 's/.*"phase":"\([a-z]*\)".*/\1/p' "$f" | uniq | tr '\n' ' '; echo; }
+  done
+  echo "::endgroup::"
+}
+
+fail() {
+  annotate "sitl nightly" "$*"
+  evidence
+  [ "${SITL_KEEP:-}" = 1 ] || down
+  exit 1
+}
+
+phases_of() { sed -n 's/.*"phase":"\([a-z]*\)".*/\1/p' "$ST/d$1/work/state.jsonl" 2> /dev/null | uniq | tr '\n' ' '; }
+docked() { [ "$(cat "$ST/d$1/work/docked" 2> /dev/null)" = 1 ]; }
+release_of() { tail -n1 "$ST/d$1/history.json" 2> /dev/null | tr -d ' \n' | sed 's/.*"\([0-9a-f]\{16\}\)".*/\1/'; }
+
+port_free() { ! (exec 3<> "/dev/tcp/127.0.0.1/$1") 2> /dev/null; }
+
+if [ "${1:-}" = down ]; then down; log "stopped"; exit 0; fi
+
+# ── what is needed ────────────────────────────────────────────────────────────────────────────────
+for b in brain rii-agent rii twin; do [ -x "$BIN/$b" ] || { echo "sitl-nightly: $BIN/$b is not built (see the head of this script)" >&2; exit 2; }; done
+[ -x "$PX4_BUILD/bin/px4" ] && [ -d "$PX4_BUILD/etc/init.d-posix" ] || { echo "sitl-nightly: no PX4 in $PX4_BUILD (pixi run -e px4 sitl-build)" >&2; exit 2; }
+command -v python3 > /dev/null || { echo "sitl-nightly: python3 is needed (pixi run, or the px4 environment)" >&2; exit 2; }
+for p in 7701 7702 7712 7713 7714 7741 7742 7752 7753 7754; do port_free "$p" || { echo "sitl-nightly: port $p is in use: another fleet runs here; not starting" >&2; exit 2; }; done
+mkdir -p "$OUT"
+[ -f "$PIDS" ] && [ -n "$(pids_ours "$PIDS" "$PID_RE_ANY" 2> /dev/null)" ] && { echo "sitl-nightly: a run of this script is still going ($PIDS): sitl-nightly.sh down" >&2; exit 2; }
+rm -rf "$ST" "$OUT"/*.log "$OUT"/rii-*.txt "$OUT/rollouts" "$OUT/px4"
+mkdir -p "$ST" "$OUT/px4"
+: > "$PIDS"
+trap 'echo; log "interrupted"; [ "${SITL_KEEP:-}" = 1 ] || down; exit 130' INT TERM
+
+# the brain release carries the brain binary and the world file (git ignores both: payloads/brain-px4-common/.gitignore)
+mkdir -p "$ROOT/payloads/brain-px4-common/bin"
+cp "$BIN/brain" "$ROOT/payloads/brain-px4-common/bin/brain"
+cp "$WORLD" "$ROOT/payloads/brain-px4-common/bc.json"
+
+# ── PX4 SIH: one process per drone, each at its own pad slot ──────────────────────────────────────────
+# SIH puts the vehicle at SIH_LOC_LAT0/LON0/H0 and the origin of its local frame there. The homes are computed from the
+# file the brain loads (sim/sih/homes.py), so the pads and the homes agree. EKF2_REQ_GPS_H 5 and NAV_DLL_ACT 0 are what the
+# Gazebo machine uses (sim/box/scripts/simenv.sh, add_vehicle.sh): the GNSS must be healthy for 5 s before the EKF uses it, and
+# there is no ground station whose loss would be a failsafe. Time is real: the brain refuses another time scale for PX4.
+start_px4() {
+  local n=$1 i=$(($1 - 1)) lat lon alt
+  read -r lat lon alt < <(python3 "$ROOT/sim/sih/homes.py" "$WORLD" "$n") || fail "homes.py failed for drone $n"
+  mkdir -p "$OUT/px4/$i"
+  log "PX4 SIH instance $i = drone $n (MAV_SYS_ID $n): home $lat $lon, $alt m"
+  ( cd "$OUT/px4/$i" && exec env PX4_SIM_MODEL=sihsim_quadx PX4_HOME_LAT="$lat" PX4_HOME_LON="$lon" PX4_HOME_ALT="$alt" \
+      PX4_PARAM_EKF2_REQ_GPS_H=5 PX4_PARAM_NAV_DLL_ACT=0 \
+      "$PX4_BUILD/bin/px4" -i "$i" -d -w "$OUT/px4/$i" "$PX4_BUILD/etc" ) < /dev/null > "$OUT/px4-$i.log" 2>&1 &
+  echo "px4-$i $!" >> "$PIDS"
+}
+for n in $DRONES; do start_px4 "$n"; done
+for n in $DRONES; do
+  i=$((n - 1))
+  for _ in $(seq 1 240); do
+    grep -q "Ready for takeoff" "$OUT/px4-$i.log" && break
+    sleep 0.5
+  done
+  grep -q "Ready for takeoff" "$OUT/px4-$i.log" || fail "PX4 instance $i (drone $n) was not ready for takeoff after 120 s"
+  log "PX4 instance $i is ready for takeoff"
+done
+
+# ── the fleet: two Zenoh hubs of the brain, two hub agents, three drone agents ────────────────────────────
+TOKEN=$(head -c 24 /dev/urandom | base64 | tr -d '/+=\n')
+export RII_TOKEN=$TOKEN
+printf 'token_env = "RII_TOKEN"\npresence_window_seconds = 30\n' > "$OUT/fleet.toml"
+for h in "hub-beach hub 0 7701" "hub-hill hub 0 7702" "d2 drone 2 7712" "d3 drone 3 7713" "d4 drone 4 7714"; do
+  set -- $h
+  printf '\n[[device]]\nname = "%s"\nkind = "%s"\n' "$1" "$2" >> "$OUT/fleet.toml"
+  [ "$2" = drone ] && printf 'index = %s\n' "$3" >> "$OUT/fleet.toml"
+  printf 'url = "http://127.0.0.1:%s"\n' "$4" >> "$OUT/fleet.toml"
+done
+export RII_FLEET=$OUT/fleet.toml RII_SITE=$SITE RII_TWIN=$BIN/twin RII_PIXI=$PIXI
+spawn() { # name -- command…: detached, its output in $ST/<name>.log, its pid in the pids file
+  local name=$1; shift
+  if command -v setsid > /dev/null; then setsid nohup "$@" < /dev/null > "$ST/$name.log" 2>&1 & else nohup "$@" < /dev/null > "$ST/$name.log" 2>&1 & fi
+  echo "$name $!" >> "$PIDS"
+}
+# the drones stand down on their pads until `resume`: the brain reads the file `standby` before its first step
+for n in $DRONES; do mkdir -p "$ST/d$n/work"; : > "$ST/d$n/work/standby"; done
+EPOCH=$(date +%s)
+for h in beach:7741 hill:7742; do
+  spawn "zhub-${h%%:*}" "$BIN/brain" --role hub --hub "${h%%:*}" --site "$SITE" --epoch "$EPOCH" --time-scale 1 \
+    --listen "tcp/127.0.0.1:${h##*:}" --connect tcp/127.0.0.1:7752,tcp/127.0.0.1:7753,tcp/127.0.0.1:7754
+done
+HUBS="--hub hub-beach=http://127.0.0.1:7701 --hub hub-hill=http://127.0.0.1:7702"
+HUBS_R="--hub hub-hill=http://127.0.0.1:7702 --hub hub-beach=http://127.0.0.1:7701"
+spawn hub-beach "$BIN/rii-agent" --name hub-beach --kind hub --index 0 --listen 127.0.0.1:7701 --root "$ST/hub-beach"
+spawn hub-hill "$BIN/rii-agent" --name hub-hill --kind hub --index 0 --listen 127.0.0.1:7702 --root "$ST/hub-hill"
+# shellcheck disable=SC2086
+{
+  spawn d2 "$BIN/rii-agent" --name d2 --kind drone --index 2 --listen 127.0.0.1:7712 --root "$ST/d2" $HUBS
+  spawn d3 "$BIN/rii-agent" --name d3 --kind drone --index 3 --listen 127.0.0.1:7713 --root "$ST/d3" $HUBS
+  spawn d4 "$BIN/rii-agent" --name d4 --kind drone --index 4 --listen 127.0.0.1:7714 --root "$ST/d4" $HUBS_R
+}
+sleep 3
+RII() { "$BIN/rii" "$@"; }
+for _ in $(seq 1 20); do RII status > "$OUT/rii-status.txt" 2>&1 && break; sleep 1; done
+RII status > "$OUT/rii-status.txt" 2>&1 || fail "rii status: the agents do not answer"
+log "fleet is up: $(grep -c . "$OUT/rii-status.txt") lines of rii status"
+
+# ── release A by hand (the pull path needs a release to start from), then the patrol starts on purpose ─────
+log "rii run $REL_A on d2 d3 d4"
+(cd "$ROOT" && RII run "$REL_A" --node d2 --node d3 --node d4) > "$OUT/rii-run-A.txt" 2>&1 || fail "rii run $REL_A failed: $(tail -n 2 "$OUT/rii-run-A.txt" | tr '\n' ' ')"
+tail -n 3 "$OUT/rii-run-A.txt"
+for n in $DRONES; do
+  for _ in $(seq 1 60); do docked "$n" && break; sleep 1; done
+  docked "$n" || fail "d$n is not docked on its pad after release A: its brain does not see the pad it stands on (home and pad disagree?)"
+done
+log "all three brains run release A and stand docked on their pads (PX4 and pads agree)"
+for n in $DRONES; do rm -f "$ST/d$n/work/standby"; done
+log "stand-down cleared: the drones charge and fly"
+
+# the first take-off of any drone, to show the PX4 flies at all before the rollout begins
+for _ in $(seq 1 240); do
+  for n in $DRONES; do phases_of "$n" | grep -q takeoff && { airborne=$n; break 2; }; done
+  sleep 1
+done
+[ -n "${airborne:-}" ] || fail "no drone took off within 4 minutes of the stand-down being cleared"
+log "d$airborne took off (phases: $(phases_of "$airborne"))"
+
+# ── release B: good, expected GREEN. Exit code 0 is green (docs/interfaces.md) ──────────────────────────
+log "rii rollout $REL_B (expected green)"
+(cd "$ROOT" && RII rollout "$REL_B" --skip-preflight --wind=0,0 --gust 0) > "$OUT/rii-rollout-B.txt" 2>&1
+rc=$?
+tail -n 12 "$OUT/rii-rollout-B.txt"
+[ "$rc" = 0 ] || fail "the rollout of $REL_B was not green (rii exit $rc): $(grep -E '^rollout [0-9]+ → ' "$OUT/rii-rollout-B.txt" | tail -n 1)"
+log "rollout of B: GREEN"
+
+# the canary flew a real sortie on PX4 and landed on its pad: the proof is in its own files, not in rii's verdict alone
+RB=$(release_of 2)
+H=$ST/d2/work/health.jsonl
+[ -f "$H" ] || fail "d2 wrote no health report"
+log "d2 health.jsonl: $(wc -l < "$H" | tr -d ' ') sortie report(s); phases of d2: $(phases_of 2)"
+python3 - "$H" "$ST/d2/work/state.jsonl" "$RB" << 'EOF' || fail "the canary's own files do not show a sortie of release B on PX4 that ended on the pad (see above)"
+import json, sys
+reps = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+st = [json.loads(l) for l in open(sys.argv[2]) if l.strip()]
+ok = [r for r in reps if r.get("stub") is False and r.get("release") == sys.argv[3] and r["numbers"].get("min_landing_charge") is not None]
+print("sortie reports of release", sys.argv[3], "from the real brain (stub false):", len(ok), "of", len(reps))
+for r in ok[-2:]:
+    print("  ", {k: r["numbers"].get(k) for k in ("min_landing_charge", "return_cost_error", "auction_conflicts", "airborne_min")})
+phases = [s["phase"] for s in st]
+need = ["takeoff", "patrol", "return", "land", "charging"]
+i = 0
+for p in phases:
+    if i < len(need) and p == need[i]:
+        i += 1
+print("phases:", " ".join(dict.fromkeys(phases)), "| takeoff, patrol, return, land, charging found in order:", i == len(need))
+sys.exit(0 if ok and i == len(need) else 1)
+EOF
+
+# ── release C: bad (the brain exits at start): expected ROLLED-BACK, exit code 4 ──────────────────────────
+if [ "${SITL_SKIP_BAD:-}" != 1 ]; then
+  log "rii rollout $REL_C (expected rolled back)"
+  (cd "$ROOT" && RII rollout "$REL_C" --skip-preflight --wind=0,0 --gust 0) > "$OUT/rii-rollout-C.txt" 2>&1
+  rc=$?
+  tail -n 8 "$OUT/rii-rollout-C.txt"
+  [ "$rc" = 4 ] || fail "the rollout of $REL_C should have been rolled back (rii exit 4), it gave exit $rc: $(grep -E '^rollout [0-9]+ → ' "$OUT/rii-rollout-C.txt" | tail -n 1)"
+  log "rollout of C: ROLLED-BACK, as expected"
+  [ "$(release_of 2)" = "$RB" ] || fail "after the rollback d2 does not run release B again"
+fi
+
+# ── home: every drone lands on its pad and stays; then stop ────────────────────────────────────────────
+for n in $DRONES; do : > "$ST/d$n/work/standby"; done
+log "called home"
+WAIT=${SITL_HOME_WAIT:-300}
+for t in $(seq 1 "$WAIT"); do
+  air=0
+  for n in $DRONES; do docked "$n" || air=$((air + 1)); done
+  [ "$air" = 0 ] && break
+  sleep 1
+done
+[ "$air" = 0 ] || fail "$air drone(s) are not down on their pads $WAIT s after the call home"
+log "all drones are down on their pads"
+RII status > "$OUT/rii-status-end.txt" 2>&1 || true
+tail -n 8 "$OUT/rii-status-end.txt"
+if [ "${SITL_KEEP:-}" != 1 ]; then down; fi
+log "PASS: a rollout green for B and rolled back for C, flown by the real brain on PX4 SIH"
