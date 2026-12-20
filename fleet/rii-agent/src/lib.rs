@@ -46,6 +46,7 @@ use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt;
 
 mod facts;
+mod params;
 mod reconcile;
 pub use facts::set_from_flags;
 mod system;
@@ -315,7 +316,7 @@ fn is_leftover_tmp(name: &str) -> bool {
 /// A crash between the temp file and the rename of `write_atomic` leaves the temp file behind (in a hub's
 /// cache that is a whole release), and nothing else would ever remove it: the agent does, when it starts.
 fn sweep_tmp(root: &Path) {
-    for dir in ["", "work", "models", "desired", "reports", "cache/releases", "cache/models"] {
+    for dir in ["", "work", "models", "desired", "reports", "params", "cache/releases", "cache/models"] {
         let Ok(entries) = std::fs::read_dir(root.join(dir)) else { continue };
         for e in entries.filter_map(|e| e.ok()).filter(|e| is_leftover_tmp(&e.file_name().to_string_lossy())) {
             let _ = std::fs::remove_file(e.path());
@@ -1724,7 +1725,7 @@ fn is_command(method: &axum::http::Method, path: &str) -> bool {
     if method == axum::http::Method::GET || method == axum::http::Method::HEAD {
         return false;
     }
-    !(method == axum::http::Method::PUT && (path.starts_with("/desired/") || path.starts_with("/reports/")))
+    !(method == axum::http::Method::PUT && (path.starts_with("/desired/") || path.starts_with("/reports/") || path.starts_with("/params/")))
 }
 
 fn refused(app: &App, why: &str, method: &str, path: &str) -> Response {
@@ -1872,6 +1873,7 @@ fn build(cfg: AgentCfg) -> std::io::Result<(Router, App)> {
         .route("/system", get(get_system))
         .route("/identity", get(get_identity))
         .merge(reconcile::routes())
+        .merge(params::routes())
         .layer(axum::extract::DefaultBodyLimit::max(512 * 1024 * 1024))
         .layer(middleware::from_fn_with_state(app.clone(), auth))
         .with_state(app.clone());
