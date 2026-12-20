@@ -10,7 +10,7 @@ A release is a pixi manifest + lock + entrypoint; the schema here (`[tool.rii]` 
 - **It is:** the agent `rii-agent` (one per device: a drone or a hub), the CLI `rii`, and the shared types
   `rii-proto`. All in Rust, in `fleet/`. Today six agents run on localhost on the laptop.
 - **It is not:** a replacement for a real fleet manager. There are no OS images, no firmware, no PX4 parameters,
-  no release signing, no encryption (a private network is assumed), and no dashboard for a remote operator: mission
+  no encryption (a private network is assumed; releases, orders and reports are signed, see "Keys" below), and no dashboard for a remote operator: mission
   control (`pixi run ui`, `fleet/rii-ui`) is one page on `127.0.0.1` with no login. A device that has lost
   contact catches up to the desired state by itself when it docks (section "Pull").
 - **A simulated brain.** On the laptop the drones run the real `brain` (`fleet/brain`), one process per drone, on a kinematic
@@ -236,12 +236,21 @@ the cache this is about 0.5 GB. The price: a load that writes into its own envir
 cache. On a real device the cache and the releases must be on the same filesystem, otherwise there are no hard
 links.
 
+## Keys: who may order what
+
+Two kinds of key, both ed25519, both files of hex that only their owner may read (mode 0600; a key that other users can read is refused).
+
+- **The operator's key** signs every release order, every desired record and every direct command. `rii keygen <out>` makes it (`<out>` and `<out>.pub`); `rii` finds it by the variable `RII_OPERATOR_KEY` (the path). Never put it in git. Agents are started with `--operator-keys <file>`, a list of public keys; to change the key, list the old and the new one, restart the agents, then drop the old one.
+- **A device's key** is made by the agent on its first start under its root (`device.key`) and signs the device's reports. `rii-agent identity <root>` prints the public half; `rii enroll <device> [--pubkey HEX]` writes it into `fleet.toml` (`pubkey = "…"`). A hub and the CLI believe a report only from the key enrolled for that device name; a device with no enrolled key has no report that is believed.
+
+A record names its fleet (`fleet = "…"` in `fleet.toml`), its device, the generation, the whole SHA-256 of the release and of the model, and its time (`record_ttl_seconds`, 1 hour by default, at most 7 days). A drone carries out a record only when all of that fits it, and checks the whole hash of what it fetches against the record. The local scripts make all keys under `out/rii` at every start. What this does not cover: `docs/limits.md`, "Trust".
+
 ## On the device's disk (`--root`)
 
 `releases/<id>/` (old ones stay for rollback; after a switch the agent removes the oldest ones in `history.json`
 beyond the last `--keep`, never the current release or the one before it; a release that is not in the history,
 as on a hub, is never removed: see "Known limits"); in it `.pixi/` and `.rii-env.json`
-if the release had a `pixi.lock`; `history.json`, `payload.pid.json`, `models/`, `model-history.json`,
+if the release had a `pixi.lock`; `device.key` (the device's own key, mode 0600), `trust/` (the whole hash of every release and model that was unpacked, for the check that two archives with one short id are not mixed), `history.json`, `payload.pid.json`, `models/`, `model-history.json`,
 `work/` (`health.json`, `docked`, `scenario.json`, `run.log`). State files are written atomically (tmp + fsync + rename + fsync of the folder; a temp file a crash left behind is removed when the agent starts); a `history.json` that cannot be read is an error state (`error` in `/state`, all changes are rejected with 409), not an "empty device". After a restart the agent brings up the
 current release itself (with its recorded environment); on SIGTERM it stops the load. The agent looks for pixi
 in this order: `--pixi` / `RII_PIXI`, then `PIXI_EXE`, `pixi` in `PATH`, `~/.pixi/bin/pixi`.
