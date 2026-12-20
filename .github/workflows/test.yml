@@ -103,6 +103,8 @@ jobs:
         run: |
           tail -n 60 out/rii/*.log || true
           cat out/rii/last-rollout.txt || true
+          # the same, as notices, readable from the check-run annotations without a login
+          { cat out/rii/last-rollout.txt; tail -n 12 out/rii/*.log; } 2>/dev/null | cut -c1-300 | while read -r l; do echo "::notice title=demo log::$l"; done || true
 
   secrets:
     name: Secret scan (gitleaks)
