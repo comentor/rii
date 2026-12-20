@@ -2,3 +2,10 @@
 logic = "v2"
 # Sim seconds per wall second; 30 is the scale the brain's swarm test flies.
 time_scale = 30
+# What an operator may change live with `rii set` (docs/params.md). Declared by this release's author; pre-flight does not
+# fly the corners yet. A parameter not listed here is refused live and needs a config rollout.
+[envelope]
+agl = [40, 90]
+speed = [6, 12]
+reserve = [0.15, 0.35]
+threshold = [0.3, 0.7]

@@ -500,6 +500,16 @@ the agent's `RII_ROOT`; for a conda package, the package's own `model.toml` read
 twin's seeded world. An ONNX detector on camera frames implements the same trait; the drone loop does not
 change. An alarm makes the drone circle over it for 60 s while it is on duty, as in the twin.
 
+## Live parameters and commands
+
+The brain reads `work/params.json` and `work/command.json` every 0.25 s of wall time, applies a value at the next tick,
+and writes `work/params-applied.json` and `work/command-ack.json`. The values are checked again against the release's
+`[envelope]` in `brain.toml` and against the registry's hard limits. Height, speed and the reserve change the patrol's
+`Params` (the same `Params` the energy forecast reads; `return_cost` itself is not changed); the detector threshold moves
+the emulated detector along a stand-in curve. `hold` is an idle override, `return` and `resume` use the standby of a
+stand-down, `land-here` is a new patrol-core command (`Command::LandHere`); on PX4 it is `NAV_LAND` at the drone's position.
+A person's mode switch still wins. The design, the refusals and the tests: `docs/params.md`.
+
 ## Known gaps
 
 - **px4 backend: flown only on SITL, 15 min, 3 drones** (results and the «not verified» list above). Open: how a
@@ -514,6 +524,7 @@ change. An alarm makes the drone circle over it for 60 s while it is on duty, as
   drop a live peer. x30 is tested; x50 ran in the sandbox.
 - No hub process runs in demo-three; the drones then charge on their own timer.
 - A brain restarted in the air (rii restarts only on a pad) reports a partial sortie.
+- The live parameters on the px4 backend are unit-tested (the setpoint changes) and not flown on SITL; the PX4 releases declare no envelope yet, so a live change on the box is refused until stage G2 (`docs/params.md`).
 - The kinematic takeover is a Zenoh message (`<p>/control/<device>`), a stand-in for a pilot's mode switch.
 - Landing off a pad is not recognised (px4 backend): `pad_under` finds a pad only within the pad's radius, so a drone
   that lands elsewhere (a person's landing, a failsafe) leaves `landed` empty, telemetry keeps saying «airborne», and the

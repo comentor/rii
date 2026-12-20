@@ -155,6 +155,7 @@ A rollout ends in `green`, `held` (the canary cannot run the release, so nothing
 number leaves `rollouts/<N>.json`, also when an error before the first wave ends it as `failed` (exit `1`); a command refused
 before that leaves none, and a `rii` that is killed leaves the record `running` (`docs/limits.md`). `--direct` is the older push
 path for a fleet without hubs. `fleet/rii/tests/hubs.rs` checks that the pull path opens no connection from the CLI to a drone.
+Changing a flying drone's height, speed, reserve or detector threshold from mission control (`rii set`, `rii cmd`), inside a signed envelope: [`docs/params.md`](docs/params.md).
 Releases, the policy and every pixi call: [`docs/releases.md`](docs/releases.md); design: [`docs/rii.md`](docs/rii.md),
 [`docs/interfaces.md`](docs/interfaces.md).
 

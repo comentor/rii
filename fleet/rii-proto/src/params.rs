@@ -454,6 +454,18 @@ pub struct ParamsView {
 
 #[cfg(test)]
 mod tests {
+
+    /// The table in docs/params.md is the registry written out; this fails when one is edited without the other.
+    #[test]
+    fn the_table_in_the_docs_is_the_registry() {
+        let doc = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/params.md")).expect("docs/params.md");
+        let rows: Vec<&str> = doc.lines().filter(|l| l.starts_with("| `") && (l.ends_with("| in flight |") || l.ends_with("| pad only |"))).collect();
+        for d in registry() {
+            let want = format!("| `{}` | {} | {}..{} | {} | {} |", d.name, d.unit, d.hard_min, d.hard_max, d.default, if d.in_flight { "in flight" } else { "pad only" });
+            assert!(rows.contains(&want.as_str()), "docs/params.md has no row {want:?}");
+        }
+        assert_eq!(rows.len(), registry().len(), "docs/params.md lists a parameter the registry does not have");
+    }
     use super::*;
     use crate::trust::KeyPair;
 
