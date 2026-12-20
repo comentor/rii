@@ -294,10 +294,10 @@ Stubbed or weak:
   separate processes (`payloads/perception-boat` runs the real network on 4 golden frames), and none of them flies in the twin.
 - A device runs one load: in `demo-three` perception **replaces** the brain on the drones (there is no brain
   in layer 3). The agent cannot run several loads per device.
-- `model_latency_ms ≤ 2000` is a loose bound for the real network (16 to 20 ms alone on the Mac's CPU, 27 to 39 ms with four
+- The absolute `model_latency_ms` bound is a loose bound for the real network (16 to 20 ms alone on the Mac's CPU, 27 to 39 ms with four
   devices measuring at once, about 70 ms twice when the Mac was busy; 103 to 180 ms on the linux-64 CI machines and 103 to
   559 ms on the osx-arm64 ones). Every device here is a process on one shared machine, so the number measures that machine's
-  load as much as the release: the bound catches only an environment several times slower than the slowest machine it ran on.
+  load as much as the release: the absolute bound catches only an environment several times slower than the slowest machine it ran on. So the policy also holds the canary to a multiple (`[relative]`) of what the drones still on the old release read in the same rollout, on the same machine. In the demo's one rollout with such a baseline (onnxruntime 1.32 over 1.31, `out/` of 2026-12-20, not in the repository) the old drones read 37.9 to 48.9 ms and the canary 37.7 ms. The multiple is not applied when no drone of the old release reports a timing above `min_baseline` (the emulated detector reports 0.001 ms), and the record says "no baseline: the relative bound was not applied".
   It was 50 for the stand-in network; the first demo run with the real one went red on it (55 and 63 ms; then, with 2 threads,
   72 ms). It was 100 and then 500 until CI runs, where both good releases went red on it.
 - There is no run of a model in the twin before the canary: the model goes straight to the canary.

@@ -91,7 +91,10 @@ This section is the only place in the README that describes them. `demo-three` s
   rollback is a swap back to the previous model.
 - **Environment layer.** Three `perception-ort*` releases, each with its own `pixi.lock`, run the real detector network on four
   golden frames: onnxruntime 1.31 and 1.32 go green (`model_latency_ms` p95 15.5 to 39.6 ms in four runs, and one reading of about 70 ms in two of them, against
-  a bound of 2000, which leaves room for the CI machines: 103 to 559 ms there); `perception-ort111` (onnxruntime 1.11, from 2022, does not know the network's
+  an absolute bound that leaves room for the CI machines (103 to 559 ms there), and a second one relative to the old release: the canary may read at most
+  5 times what the drones still on the old release read at the same time, which catches a release several times slower, not a slightly slower one. It is not
+  applied when nothing on the old release reports a real timing (the first perception release replaces the emulated detector: "no baseline: the relative bound was not applied"). In the one
+  rollout with a baseline, onnxruntime 1.32 over 1.31, the old release read 37.9, 42.0, 47.0 and 48.9 ms and the canary 37.7 ms); `perception-ort111` (onnxruntime 1.11, from 2022, does not know the network's
   opset 17) does not start ("the new payload is not running (exit status: 1)") and is rolled back.
 
 All three layers of a rollout:

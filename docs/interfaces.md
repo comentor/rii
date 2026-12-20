@@ -132,7 +132,7 @@ A project without the table is an error, and so are unknown keys.
 
 `[health]`: one number of the health report → `{ min?, max? }`. `[preflight]`: `wind = [E, N]`, `gust`,
 `seeds`, `minutes`, `light`; `[preflight.stress]`: `speed`, `headings`, `gust`. A key may live in the
-policy or in the project, never in both (`rii` refuses the project). Only the operator's side reads it.
+policy or in the project, never in both (`rii` refuses the project). `[relative]`: one required number → `{ max_ratio, min_baseline? }`: the release may read at most `max_ratio` times the median of the same number on the drones still on the old release (readings under `min_baseline` do not count). `rii` turns it into an absolute max for the rollout and writes that to the drones; with no baseline only the `[health]` max applies, and the record says so. Only the operator's side reads it.
 
 ## 4. The payload contract (files and variables)
 

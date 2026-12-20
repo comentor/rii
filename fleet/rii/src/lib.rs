@@ -1141,6 +1141,8 @@ async fn waves_inner<'a>(run: &mut Run<'_>, drones: &[&'a Device], cfg: &rii_pro
         gate::Outcome::Go(e) => e,
     };
     let drones: &[&'a Device] = &eligible;
+    let resolved = resolve_relative(run, cfg, drones, is_model, id).await;
+    let cfg = &resolved;
 
     store_artifact(run, is_model, bytes, id, model_name).await?;
 
@@ -1370,6 +1372,53 @@ fn measures_latency(cfg: &rii_proto::Manifest) -> bool {
     cfg.require.iter().any(|r| r == "model_latency_ms")
 }
 
+/// The relative bounds (`[relative]` in the policy) made absolute for this rollout, before anything is written: the
+/// number of each is read from the drones that are about to be updated, which still run the old release and report
+/// it on the same machine in the same minutes; the median of those readings times `max_ratio` is the limit, and the
+/// stricter of it and the bound's own `max` is what the canary and the drones' own gate are held to. With no reading
+/// (the old release does not report the number, as when the fleet ran a brain before the first perception release)
+/// there is nothing to be relative to: only the bound's own `max` applies, and the record says so.
+async fn resolve_relative(run: &mut Run<'_>, cfg: &rii_proto::Manifest, old: &[&Device], is_model: bool, id: &str) -> rii_proto::Manifest {
+    let mut out = cfg.clone();
+    if cfg.relative.is_empty() {
+        return out;
+    }
+    let mut seen: Vec<(String, Health)> = vec![];
+    if run.direct {
+        for d in old {
+            if let Ok(Some(h)) = run.fleet.health(d).await {
+                seen.push((d.name.clone(), h));
+            }
+        }
+    } else {
+        let (_, reports) = run.fleet.pull_view().await;
+        for d in old {
+            if let Some(h) = reports.get(&d.name).and_then(|r| r.health.clone()) {
+                seen.push((d.name.clone(), h));
+            }
+        }
+    }
+    for (name, rel) in cfg.relative.iter().filter(|(n, _)| cfg.require.contains(n)) {
+        let mut v: Vec<(String, f64)> = seen
+            .iter()
+            .filter(|(_, h)| if is_model { h.model.as_deref() != Some(id) } else { h.release.as_deref() != Some(id) })
+            .filter_map(|(d, h)| h.numbers.get(name).copied().flatten().filter(|x| x.is_finite() && *x > 0.0 && *x >= rel.min_baseline.unwrap_or(0.0)).map(|x| (d.clone(), x)))
+            .collect();
+        if v.is_empty() {
+            run.step("", "health.relative", format!("{name}: no baseline: the relative bound was not applied (no drone on the old release reports it{}); only the bound's own max applies", rel.min_baseline.map(|m| format!(" at {m} or more")).unwrap_or_default()));
+            continue;
+        }
+        v.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let median = if v.len() % 2 == 1 { v[v.len() / 2].1 } else { (v[v.len() / 2 - 1].1 + v[v.len() / 2].1) / 2.0 };
+        let limit = rel.max_ratio * median;
+        let b = out.health.entry(name.clone()).or_default();
+        b.max = Some(b.max.map_or(limit, |m| m.min(limit)));
+        let who: Vec<String> = v.iter().map(|(d, x)| format!("{d} {x}")).collect();
+        run.step("", "health.relative", format!("{name}: the old release reads {} (median {median}); at most {}x that = {limit:.4} is allowed{}", who.join(", "), rel.max_ratio, if b.max != Some(limit) { format!(", the bound's own max {} is stricter", b.max.unwrap_or(limit)) } else { String::new() }));
+    }
+    out
+}
+
 /// The record of what the hubs say about each drone, at the end of a rollout.
 async fn snapshot(run: &mut Run<'_>, drones: &[&Device]) {
     // The last write of a rollout (the scenario reset) is not waited for, so a drone can still be between seeing
@@ -1434,7 +1483,6 @@ async fn waves_pull<'a>(run: &mut Run<'_>, all_drones: &[&'a Device], cfg: &rii_
     let baseline = cfg.preflight.as_ref().and_then(|p| p.baseline.clone()).unwrap_or_default();
     // The drone judges itself too: if no report of the new payload comes within twice the sortie timeout
     // (the CLI gives up at one), it goes back by itself, even if nobody is watching any more.
-    let gate = Gate { bounds: cfg.health.clone(), require: cfg.require.clone(), settle_seconds: Some(sortie_timeout.saturating_mul(2)) };
     let serial = measures_latency(cfg);
     let install_limit = install_limit(cfg);
 
@@ -1465,6 +1513,9 @@ async fn waves_pull<'a>(run: &mut Run<'_>, all_drones: &[&'a Device], cfg: &rii_
     }
     let nothing_to_do = todo.is_empty() && !drones.is_empty();
     let drones: &[&'a Device] = &todo;
+    let resolved = resolve_relative(run, cfg, drones, is_model, id).await;
+    let cfg = &resolved;
+    let gate = Gate { bounds: cfg.health.clone(), require: cfg.require.clone(), settle_seconds: Some(sortie_timeout.saturating_mul(2)) };
     let mut deferred: Vec<String> = Vec::new();
     let mut queue = drones.iter().copied();
     for (wi, size) in waves.iter().enumerate() {
