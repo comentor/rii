@@ -27,6 +27,39 @@ struct FleetFile {
     device: Vec<Device>,
 }
 
+/// The error of a write of a desired record that came AFTER a hub may have kept it: a hub took the record and a later one
+/// refused or answered with something else, or a hub did not answer in time. The record is then live for every drone that reads
+/// one of `hubs`, so a caller that watches drones counts the device as touched and puts it back. The message is the same
+/// sentence the error would be without this wrapper, followed by the hubs.
+#[derive(Debug)]
+pub struct MayBeWritten {
+    /// The hubs that took the record, or may have.
+    pub hubs: Vec<String>,
+    message: String,
+}
+
+impl std::fmt::Display for MayBeWritten {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} (the record may be on: {})", self.message, self.hubs.join(", "))
+    }
+}
+
+impl std::error::Error for MayBeWritten {}
+
+/// `MayBeWritten` when some hub may hold the record, else a plain error with the message.
+fn maybe_written(hubs: Vec<String>, message: String) -> anyhow::Error {
+    if hubs.is_empty() {
+        anyhow!(message)
+    } else {
+        anyhow::Error::new(MayBeWritten { hubs, message })
+    }
+}
+
+/// The hubs that took the record, or may have: the ones that said yes, the ones that did not answer in time, and `also`.
+fn may_hold(taken: &[String], unsure: &[String], also: Option<&str>) -> Vec<String> {
+    taken.iter().chain(unsure).cloned().chain(also.map(String::from)).collect()
+}
+
 /// The devices of a registry as the CLI uses them: a trailing `/` of an address is dropped (it would make
 /// every call go to `//state`, which is a 404), and a name that two devices share is refused (the second
 /// would silently take the first one's desired state and reports).
@@ -221,6 +254,12 @@ impl Fleet {
     /// generation that is not above what it handled). Fails when no hub took it, or when a hub holds a
     /// newer record than the one just written (somebody else is writing: two rollouts at once). The
     /// second value: hubs that did not take it.
+    ///
+    /// The hubs are written one after another, so an error that comes after the first one took the record
+    /// leaves the hubs with different records: the drones that read the hub that took it act on it, whatever
+    /// the error says (the others read the older record, until read repair carries the winner across). Such
+    /// an error is a [`MayBeWritten`], and a caller that watches drones must count the device as touched. A hub that did not answer in
+    /// time is counted among those that may hold the record: it may have stored it and lost the answer.
     pub async fn write_desired(&self, mut d: Desired) -> Result<(Desired, Vec<String>)> {
         let (cur, _) = self.desired_of(&d.device).await;
         // A record of a later protocol is not written over by a CLI that cannot read it.
@@ -232,38 +271,61 @@ impl Fleet {
         d.set_at = now();
         d.proto = rii_proto::RECORD_PROTO;
         let mut failed = Vec::new();
-        let mut taken = 0;
+        let mut taken: Vec<String> = Vec::new();
+        // Hubs that did not answer in time: they may have stored the record and lost the answer.
+        let mut unsure: Vec<String> = Vec::new();
         for hub in self.hubs() {
             let r = self.http.put(format!("{}/desired/{}", hub.url, d.device)).bearer_auth(&self.token).json(&d).timeout(Duration::from_secs(5)).send().await;
             match r {
                 Ok(r) if r.status().is_success() => {
-                    let won: Desired = r.json().await?;
+                    let won: Desired = match r.json().await {
+                        Ok(w) => w,
+                        // The hub said yes, and what it said cannot be read: it has the record.
+                        Err(e) => return Err(maybe_written(may_hold(&taken, &unsure, Some(&hub.name)), format!("{}: hub {} answered, but not with a desired record ({})", d.device, hub.name, e.without_url()))),
+                    };
                     if won != d {
                         // The same record, in another shape: not a second writer. A hub (or a drone that carried the record
                         // by read repair) of an older build read it into the fields it knows and stored those.
                         if let Some(fields) = d.came_back_changed(&won) {
-                            bail!(
-                                "{}: hub {} answered with the record just written (generation {}) changed in {}: that hub, or a drone that carried the record between hubs, is older than this rii and does not know those fields. Upgrade the hubs first, then the drones",
-                                d.device,
-                                hub.name,
-                                d.generation,
-                                fields.join(", ")
-                            );
+                            return Err(maybe_written(
+                                may_hold(&taken, &unsure, Some(&hub.name)),
+                                format!(
+                                    "{}: hub {} answered with the record just written (generation {}) changed in {}: that hub, or a drone that carried the record between hubs, is older than this rii and does not know those fields. Upgrade the hubs first, then the drones",
+                                    d.device,
+                                    hub.name,
+                                    d.generation,
+                                    fields.join(", ")
+                                ),
+                            ));
                         }
-                        bail!("{}: hub {} holds a newer desired state (generation {}) than the one just written ({}): another rollout is writing to this fleet", d.device, hub.name, won.generation, d.generation);
+                        // That hub kept the newer record, not ours; the hubs before it may hold ours.
+                        return Err(maybe_written(
+                            may_hold(&taken, &unsure, None),
+                            format!("{}: hub {} holds a newer desired state (generation {}) than the one just written ({}): another rollout is writing to this fleet", d.device, hub.name, won.generation, d.generation),
+                        ));
                     }
-                    taken += 1;
+                    taken.push(hub.name.clone());
                 }
                 Ok(r) => {
                     let status = r.status();
                     let said = r.text().await.unwrap_or_default();
                     failed.push(if said.trim().is_empty() { format!("{}: {status}", hub.name) } else { format!("{}: {status} — {}", hub.name, said.trim()) });
                 }
-                Err(e) => failed.push(format!("{}: not reachable ({})", hub.name, e.without_url())),
+                Err(e) => {
+                    // A refused connection reached nobody; anything else (a timeout, a cut answer) may have reached the hub.
+                    if !e.is_connect() {
+                        unsure.push(hub.name.clone());
+                    }
+                    failed.push(format!("{}: not reachable ({})", hub.name, e.without_url()));
+                }
             }
         }
-        if taken == 0 {
-            bail!("{}: no hub took the desired state ({}); nothing was changed", d.device, failed.join("; "));
+        if taken.is_empty() {
+            let said = format!("{}: no hub took the desired state ({})", d.device, failed.join("; "));
+            if unsure.is_empty() {
+                bail!("{said}; nothing was changed");
+            }
+            return Err(maybe_written(unsure.clone(), format!("{said}; nothing is known to have been changed, but a hub that did not answer in time may still have stored it")));
         }
         Ok((d, failed))
     }
@@ -687,7 +749,9 @@ pub fn parse_seeds(s: &str) -> Result<Vec<u32>> {
 }
 
 /// The pre-flight of a code rollout: every scene on seeds 1..=N; one red run stops the rollout.
-fn preflight(run: &mut Run, opts: &RolloutOpts, m: &rii_proto::Manifest, scenario: &Scenario, canary: usize, fleet_size: usize) -> Result<bool> {
+/// The twin runs are blocking work (child processes, and threads that wait for them), so they go to a
+/// thread of their own: whatever else runs on the same runtime keeps going while the twin flies.
+async fn preflight(run: &mut Run<'_>, opts: &RolloutOpts, m: &rii_proto::Manifest, scenario: &Scenario, canary: usize, fleet_size: usize) -> Result<bool> {
     let Some(pf) = &m.preflight else {
         run.rec.preflight = "not run: the project has no [tool.rii.preflight]".into();
         run.step("", "preflight.skipped", "pre-flight: skipped, the project has no [tool.rii.preflight]");
@@ -705,7 +769,11 @@ fn preflight(run: &mut Run, opts: &RolloutOpts, m: &rii_proto::Manifest, scenari
     if let Some(st) = &pf.stress {
         run.say("", format!("  stress         the whole fleet on {} under a steady {} m/s from {stress} compass points, gust {}, every drone judged", pf.candidate.as_deref().unwrap_or("?"), st.speed.unwrap_or(5.0), st.gust()));
     }
-    let results = fly_scenes(&find_twin(opts.twin.as_deref()), &opts.site, scenario.minutes, &scenes, &m.health, &m.require)?;
+    let (twin, site, minutes) = (find_twin(opts.twin.as_deref()), opts.site.clone(), scenario.minutes);
+    let (bounds, required) = (m.health.clone(), m.require.clone());
+    let results = tokio::task::spawn_blocking(move || fly_scenes(&twin, &site, minutes, &scenes, &bounds, &required))
+        .await
+        .context("the pre-flight task did not finish")??;
     let worst = worst_of(results.iter().map(|r| &r.numbers), &m.health);
     run.rec.preflight_checks = rii_proto::check_required(&worst, &m.health, &m.require);
     let red: Vec<&SceneResult> = results.iter().filter(|r| r.red.is_some()).collect();
@@ -828,6 +896,55 @@ pub fn plan_waves(asked: Option<&[usize]>, manifest: Option<&[usize]>, drones: u
 }
 
 pub async fn rollout(fleet: &Fleet, opts: &RolloutOpts) -> Result<Record> {
+    // The number comes first: from here on the rollout leaves a record whichever way it ends. An error before the
+    // first wave (a project that cannot be read, a fleet with no drones, a wave plan that is refused) is written into
+    // the record as `failed`, with its reason, and is still returned as the error it is. Only a rollouts folder that
+    // cannot be read stops it earlier: without it there is no telling which number is free.
+    let n = list_rollouts(fleet)?.next_n();
+    let rec = Record {
+        n,
+        kind: if opts.model.is_some() { "model" } else { "code" }.into(),
+        artifact: String::new(),
+        project: opts.payload.display().to_string(),
+        started: now(),
+        finished: 0.0,
+        waves: vec![],
+        preflight: String::new(),
+        preflight_checks: vec![],
+        steps: vec![],
+        verdict: "failed".into(),
+        reason: None,
+        canary: None,
+        canary_checks: vec![],
+        devices: vec![],
+        sortie_timeout_seconds: None,
+        install_timeout_seconds: None,
+        dock_timeout_seconds: None,
+    };
+    let mut run = Run { fleet, rec, quiet: opts.quiet, direct: opts.direct, requires: None, held: vec![], facts: BTreeMap::new() };
+    let ended = rollout_run(&mut run, opts).await;
+    match ended {
+        Ok(()) => Ok(run.rec),
+        Err(e) => {
+            // A rollout that did not get to say how it ended (`finished` is set by the save that says it).
+            if run.rec.finished == 0.0 {
+                run.rec.verdict = "failed".into();
+                run.rec.reason = Some(format!("{e:#}"));
+                run.step("", "rollout.failed", format!("FAILED — {e:#}"));
+                if let Err(w) = run.save() {
+                    return Err(anyhow!("{e:#} (and the record rollouts/{n}.json could not be written: {w:#})"));
+                }
+            }
+            Err(e)
+        }
+    }
+}
+
+/// The rollout itself, on the record that `rollout` has opened: what becomes known (the artifact, the waves, the
+/// timeouts) is put into it as it does. An error that is returned has not been recorded yet.
+async fn rollout_run(run: &mut Run<'_>, opts: &RolloutOpts) -> Result<()> {
+    let fleet = run.fleet;
+    let n = run.rec.n;
     let mut cfg = read_project(&opts.payload)?;
     let drones = fleet.drones();
     if drones.is_empty() {
@@ -853,31 +970,14 @@ pub async fn rollout(fleet: &Fleet, opts: &RolloutOpts) -> Result<Record> {
         }
     };
     let waves = plan_waves(opts.waves.as_deref(), cfg.waves.as_deref(), drones.len())?;
-    let n = list_rollouts(fleet)?.next_n();
-    let rec = Record {
-        n,
-        kind: if is_model { "model" } else { "code" }.into(),
-        artifact: id.clone(),
-        project: opts.payload.display().to_string(),
-        started: now(),
-        finished: 0.0,
-        waves: waves.clone(),
-        preflight: String::new(),
-        preflight_checks: vec![],
-        steps: vec![],
-        verdict: "failed".into(),
-        reason: None,
-        canary: None,
-        canary_checks: vec![],
-        devices: vec![],
-        sortie_timeout_seconds: cfg.sortie_timeout_seconds,
-        install_timeout_seconds: cfg.install_timeout_seconds,
-        dock_timeout_seconds: cfg.dock_timeout_seconds,
-    };
+    run.rec.artifact = id.clone();
+    run.rec.waves = waves.clone();
+    run.rec.sortie_timeout_seconds = cfg.sortie_timeout_seconds;
+    run.rec.install_timeout_seconds = cfg.install_timeout_seconds;
+    run.rec.dock_timeout_seconds = cfg.dock_timeout_seconds;
     // What the release needs of a device (code only: a model does not change the environment). A
     // project that cannot be read for it is an error before anything happens.
-    let requires = if is_model { None } else { Some(rii_proto::facts::requirements(&opts.payload, &cfg.requires.clone().unwrap_or_default(), cfg.environment.as_deref())?) }.filter(|(r, _)| !r.is_empty());
-    let mut run = Run { fleet, rec, quiet: opts.quiet, direct: opts.direct, requires, held: vec![], facts: BTreeMap::new() };
+    run.requires = if is_model { None } else { Some(rii_proto::facts::requirements(&opts.payload, &cfg.requires.clone().unwrap_or_default(), cfg.environment.as_deref())?) }.filter(|(r, _)| !r.is_empty());
     run.step("", "rollout.start", format!("rollout {n}: {} {id}, waves {waves:?}", if is_model { "model" } else { "code" }));
 
     let pf = cfg.preflight.clone().unwrap_or_default();
@@ -901,36 +1001,25 @@ pub async fn rollout(fleet: &Fleet, opts: &RolloutOpts) -> Result<Record> {
     } else {
         // The candidate flies in the place of the drone that will be the canary.
         let canary = if opts.direct { drones[0] } else { expected_canary(fleet, &drones, &id).await };
-        match preflight(&mut run, opts, &cfg, &scenario, canary.index.max(1) as usize, drones.len()) {
-            Ok(true) => {}
-            Ok(false) => {
-                run.rec.verdict = "red-preflight".into();
-                run.step("", "rollout.not_started", "the rollout did not start; no device was touched");
-                run.save()?;
-                return Ok(run.rec);
-            }
-            Err(e) => {
-                // The record must not stay `running`: it says why it stopped.
-                run.rec.verdict = "failed".into();
-                run.rec.reason = Some(format!("{e:#}"));
-                run.step("", "rollout.failed", format!("FAILED — {e:#}"));
-                run.save()?;
-                return Err(e);
-            }
+        // An error here is returned and recorded as `failed` by `rollout`: the record does not stay `running`.
+        if !preflight(run, opts, &cfg, &scenario, canary.index.max(1) as usize, drones.len()).await? {
+            run.rec.verdict = "red-preflight".into();
+            run.step("", "rollout.not_started", "the rollout did not start; no device was touched");
+            run.save()?;
+            return Ok(());
         }
     }
 
-    let outcome = waves_loop(&mut run, &drones, &cfg, &waves, is_model, &bytes, &id, &model_name, &mut scenario).await;
+    let outcome = waves_loop(run, &drones, &cfg, &waves, is_model, &bytes, &id, &model_name, &mut scenario).await;
     if let Err(e) = outcome {
         run.rec.verdict = "failed".into();
         run.rec.reason = Some(format!("{e:#}"));
         run.step("", "rollout.failed", format!("FAILED — {e:#}"));
     }
     if !opts.direct {
-        snapshot(&mut run, &drones).await;
+        snapshot(run, &drones).await;
     }
-    run.save()?;
-    Ok(run.rec)
+    run.save()
 }
 
 /// The artifact to one drone: the install command (it fetches from its hub), or with --direct the bytes.
@@ -1351,8 +1440,19 @@ async fn waves_pull<'a>(run: &mut Run<'_>, all_drones: &[&'a Device], cfg: &rii_
             let (rel0, mod0) = before[&d.name].clone();
             // The stub needs to know what its peers fly (the baseline, while it is the canary) and the light.
             scenario.peers = if is_model || wi != 0 { String::new() } else { baseline.clone() };
-            // From the moment the record is written the drone may change; it is in `touched` from then on.
-            let rec = write_one(run, d, if is_model { rel0.clone() } else { Some(id.to_string()) }, if is_model { Some(id.to_string()) } else { mod0.clone() }, wi + 1, Some(scenario.clone()), Some(gate.clone()), run.requires.as_ref().map(|r| r.0.for_facts(run.facts.get(&d.name))), format!("rollout {}: {kind} {id}", run.rec.n)).await?;
+            // From the moment the record is written the drone may change; it is in `touched` from then on. That
+            // includes a write that failed after one hub kept the record: the drones that read that hub act on it.
+            let written = write_one(run, d, if is_model { rel0.clone() } else { Some(id.to_string()) }, if is_model { Some(id.to_string()) } else { mod0.clone() }, wi + 1, Some(scenario.clone()), Some(gate.clone()), run.requires.as_ref().map(|r| r.0.for_facts(run.facts.get(&d.name))), format!("rollout {}: {kind} {id}", run.rec.n)).await;
+            let rec = match written {
+                Ok(rec) => rec,
+                Err(e) => {
+                    if let Some(m) = e.downcast_ref::<MayBeWritten>() {
+                        run.step(&d.name, "release.desired_partial", format!("the desired state may be on {} although the write failed; the drone is counted as touched and goes back", m.hubs.join(", ")));
+                        touched.push(Touched { d, release: rel0, model: mod0 });
+                    }
+                    return Err(e);
+                }
+            };
             touched.push(Touched { d, release: rel0, model: mod0 });
             pending.push((d, rec));
             if serial || k + 1 == wave.len() {
@@ -1470,7 +1570,13 @@ async fn roll_back_pull(run: &mut Run<'_>, touched: &[Touched<'_>], is_model: bo
             Ok(rec) => written.push((t.d, rec, want)),
             Err(e) => {
                 run.step(&t.d.name, "rollback.failed", format!("ROLLBACK FAILED — {e:#}"));
-                problems.push(format!("{}: the rollback could not be written to any hub ({})", t.d.name, e.to_string().lines().next().unwrap_or("")));
+                let first = e.to_string();
+                let first = first.lines().next().unwrap_or("");
+                problems.push(match e.downcast_ref::<MayBeWritten>() {
+                    // Some hub has the way back: the drones that read it go back, the others when a hub carries it across.
+                    Some(m) => format!("{}: the rollback may be on {} only ({first})", t.d.name, m.hubs.join(", ")),
+                    None => format!("{}: the rollback could not be written to any hub ({first})", t.d.name),
+                });
             }
         }
     }

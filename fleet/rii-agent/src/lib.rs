@@ -187,10 +187,12 @@ const MODEL_PACKAGE_SHARE: &str = "share/boat-detector";
 
 const BASE_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 /// The longest grace between SIGTERM and SIGKILL, whatever the manifest says. A stop runs under the agent's lock,
-/// so a payload that ignores SIGTERM with a huge timeout would freeze the device (an absurd one does not even fit
-/// the clock). Documented in docs/interfaces.md.
+/// so a payload that ignores SIGTERM with a huge timeout would keep every other change (install, stop, rollback)
+/// waiting (an absurd one does not even fit the clock). Reading the state does not wait: see [`App::view`].
+/// Documented in docs/interfaces.md.
 const MAX_STOP_TIMEOUT: u64 = 60;
 
+#[derive(Clone)]
 struct Running {
     pid: i32,
     stop_timeout: u64,
@@ -206,6 +208,9 @@ struct Starts {
     last_exit: Option<String>,
 }
 
+/// What the agent knows of its payload. Changed only under the lock of `App::inner`, and every change is
+/// followed by [`App::publish`], so that readers find the same facts in `App::view` without waiting.
+#[derive(Clone, Default)]
 struct Inner {
     running: Option<Running>,
     /// A payload is supposed to be running: set when a start is attempted, cleared by a deliberate
@@ -220,6 +225,11 @@ struct App {
     cfg: Arc<AgentCfg>,
     started: Instant,
     inner: Arc<Mutex<Inner>>,
+    /// A copy of `inner` for readers (`GET /state`, `GET /system`): a stop or a start holds `inner` for as long
+    /// as the payload needs to leave or to come up (up to a minute), and a question about the state must not
+    /// wait that long. Written by [`App::publish`] after each change made under `inner`; read for a moment,
+    /// never held across an await.
+    view: Arc<std::sync::Mutex<Inner>>,
     /// One environment install at a time; held apart from `inner`, so the state answers meanwhile.
     prep: Arc<Mutex<()>>,
     log: broadcast::Sender<String>,
@@ -560,9 +570,17 @@ impl App {
         let _ = ev.1.send(json);
     }
 
+    /// The state as the last change left it. Does not take the lock of `inner`: a stop or a start in
+    /// progress does not hold it up (the payload that is being stopped shows as running until it has gone).
     async fn state(&self) -> DeviceState {
-        let inner = self.inner.lock().await;
-        self.state_with(&inner)
+        let seen = self.view.lock().unwrap().clone();
+        self.state_with(&seen)
+    }
+
+    /// Makes what `inner` holds visible to the readers of [`App::view`]. Called by whoever changed `inner`,
+    /// while still holding it.
+    fn publish(&self, inner: &Inner) {
+        *self.view.lock().unwrap() = inner.clone();
     }
 
     /// The state, read while the caller holds `inner`, so that a check made right before a switch
@@ -678,14 +696,17 @@ impl App {
         if !res.status.success() {
             anyhow::bail!("pixi install of the model package failed:\n{}", tail(&res.stderr, 12));
         }
-        let share = env.join(".pixi/envs/default").join(MODEL_PACKAGE_SHARE);
-        let cfg_text = std::fs::read_to_string(share.join("model.toml")).with_context(|| format!("the package has no {MODEL_PACKAGE_SHARE}/model.toml"))?;
+        // What pixi unpacked is not looked into by anybody here: only the two files the model needs are read,
+        // and each must really be inside the environment (a link in the package may lead anywhere).
+        let prefix = env.join(".pixi/envs/default");
+        let share = prefix.join(MODEL_PACKAGE_SHARE);
+        let cfg_text = String::from_utf8(read_inside(&prefix, &share, "model.toml")?).context("the package's model.toml is not valid text")?;
         let t: toml::Value = toml::from_str(&cfg_text).context("the package's model.toml is not valid TOML")?;
         let onnx = t.get("onnx");
         let want = onnx.and_then(|o| o.get("sha256")).and_then(|v| v.as_str()).context("model.toml has no [onnx] sha256")?;
         let file = onnx.and_then(|o| o.get("file")).and_then(|v| v.as_str()).context("model.toml has no [onnx] file")?;
         anyhow::ensure!(plain_name(file), "model.toml names the ONNX file '{file}', which is not a plain file name");
-        let onnx_bytes = std::fs::read(share.join(file)).with_context(|| format!("the package has no {MODEL_PACKAGE_SHARE}/{file}"))?;
+        let onnx_bytes = read_inside(&prefix, &share, file)?;
         let got = sha256_hex(&onnx_bytes);
         anyhow::ensure!(got == want, "REFUSED: {file} has sha256 {got}, the package's model.toml names {want}");
         // Published whole or not at all: the folder appears by one rename.
@@ -829,10 +850,12 @@ impl App {
     /// SIGTERM to the payload's process group, SIGKILL after its stop timeout.
     async fn stop(&self, inner: &mut Inner) {
         inner.want_running = false;
-        let Some(r) = inner.running.take() else { return };
-        if r.done.load(Ordering::SeqCst) {
+        let Some(r) = inner.running.take().filter(|r| !r.done.load(Ordering::SeqCst)) else {
+            self.publish(inner);
             return;
-        }
+        };
+        // Until it has gone, the payload is still there for anyone who asks.
+        self.publish(&Inner { running: Some(r.clone()), ..inner.clone() });
         self.say(format!("[agent] stopping the payload (SIGTERM, {} s to finish)", r.stop_timeout)).await;
         signal_group(r.pid, libc::SIGTERM);
         let until = Instant::now() + Duration::from_secs(r.stop_timeout);
@@ -845,6 +868,7 @@ impl App {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         let _ = std::fs::remove_file(self.work().join("docked"));
+        self.publish(inner);
     }
 
     /// A payload left behind by an earlier agent (it was killed, or crashed) must not run beside a
@@ -887,6 +911,7 @@ impl App {
             anyhow::bail!("a payload is already running (pid {}); it must be stopped before release {id} is started", r.pid);
         }
         inner.want_running = true;
+        self.publish(inner);
         let dir = self.cfg.root.join("releases").join(id);
         let m = read_manifest(&dir)?;
         self.reap_orphan().await;
@@ -925,6 +950,7 @@ impl App {
         }
         inner.env_note = Some(env.note.clone());
         inner.env_prefix = env.prefix.clone();
+        self.publish(inner);
         let model = self.history("model-history.json")?.last().cloned().unwrap_or_default();
         cmd.args(&argv[1..])
             .current_dir(&dir)
@@ -986,6 +1012,7 @@ impl App {
         });
         self.starts.lock().unwrap().count += 1;
         inner.running = Some(Running { pid, stop_timeout, done, command: argv, started_at: now() });
+        self.publish(inner);
         Ok(())
     }
 
@@ -1253,6 +1280,18 @@ fn conda_package_name(file: &str) -> Option<String> {
 /// A file name that is one path component, safe to put under a folder of ours.
 fn plain_name(n: &str) -> bool {
     !n.is_empty() && !n.contains(['/', '\\']) && !n.starts_with('.')
+}
+
+/// Reads `<folder>/<name>` out of the environment pixi made from a model package. The file's real path, after
+/// every link on the way (the file itself, or the folder it is in), has to lie inside `prefix`: a package
+/// that carries a link to some other file of the device would otherwise get that file copied into the models
+/// folder, and it would pass the hash check as long as the package's own `model.toml` names that file's hash.
+fn read_inside(prefix: &Path, folder: &Path, name: &str) -> anyhow::Result<Vec<u8>> {
+    let shown = format!("{MODEL_PACKAGE_SHARE}/{name}");
+    let real = std::fs::canonicalize(folder.join(name)).with_context(|| format!("the package has no {shown}"))?;
+    let root = std::fs::canonicalize(prefix).context("pixi made no environment from the package")?;
+    anyhow::ensure!(real.starts_with(&root), "REFUSED: {shown} leads out of the package's environment (to {})", real.display());
+    std::fs::read(&real).with_context(|| format!("cannot read {shown}"))
 }
 
 /// A hub serves what it was given, byte for byte; the drone checks the hash.
@@ -1539,7 +1578,8 @@ struct SystemQ {
 /// The slow facts are cached (system.rs); the rest is read now, off the async threads.
 async fn get_system(State(app): State<App>, Query(q): Query<SystemQ>) -> Result<Json<rii_proto::system::SystemReport>, Fail> {
     let inputs = {
-        let inner = app.inner.lock().await;
+        // The copy, not the lock: a stop in progress must not hold up the report.
+        let inner = app.view.lock().unwrap().clone();
         let run = inner.running.as_ref();
         let (starts, last_exit) = {
             let s = app.starts.lock().unwrap();
@@ -1624,7 +1664,8 @@ fn build(cfg: AgentCfg) -> std::io::Result<(Router, App)> {
     let app = App {
         cfg: Arc::new(cfg),
         started: Instant::now(),
-        inner: Arc::new(Mutex::new(Inner { running: None, want_running: false, env_note: None, env_prefix: None })),
+        inner: Arc::new(Mutex::new(Inner::default())),
+        view: Arc::new(std::sync::Mutex::new(Inner::default())),
         prep: Arc::new(Mutex::new(())),
         log: broadcast::channel(1024).0,
         log_lock: Arc::new(Mutex::new(())),
@@ -1665,7 +1706,11 @@ fn build(cfg: AgentCfg) -> std::io::Result<(Router, App)> {
                 a.reap_orphan().await;
                 return;
             };
-            a.inner.lock().await.want_running = true;
+            {
+                let mut inner = a.inner.lock().await;
+                inner.want_running = true;
+                a.publish(&inner);
+            }
             let r = match a.env_for_restart(&id).await {
                 Ok(env) => a.restart_if_still_current(&id, &env).await,
                 Err(e) => Err(e),
@@ -1750,9 +1795,15 @@ mod tests {
     /// A pixi that "installs" the model package: it writes what a package of ours holds, the model's config and
     /// ONNX file, into the environment folder. `<root>/fixture.toml` is the config the test chose.
     fn fake_model_pixi(root: &Path, weights: &str) {
+        fake_model_pixi_then(root, weights, "");
+    }
+
+    /// The same, and then `after` (shell, with `$d` the folder of the two files): what a package with something
+    /// else in it would leave, such as a link.
+    fn fake_model_pixi_then(root: &Path, weights: &str, after: &str) {
         use std::os::unix::fs::PermissionsExt;
         let script = format!(
-            "#!/bin/sh\nm=\"\"; p=\"\"\nfor a in \"$@\"; do if [ \"$p\" = \"--manifest-path\" ]; then m=\"$a\"; fi; p=\"$a\"; done\nd=$(dirname \"$m\")/.pixi/envs/default/share/boat-detector\nmkdir -p \"$d\"\ncp \"{}/fixture.toml\" \"$d/model.toml\"\nprintf '{weights}' > \"$d/model.onnx\"\ngrep -q 'file://' \"$m\" || exit 3\n",
+            "#!/bin/sh\nm=\"\"; p=\"\"\nfor a in \"$@\"; do if [ \"$p\" = \"--manifest-path\" ]; then m=\"$a\"; fi; p=\"$a\"; done\nd=$(dirname \"$m\")/.pixi/envs/default/share/boat-detector\nmkdir -p \"$d\"\ncp \"{}/fixture.toml\" \"$d/model.toml\"\nprintf '{weights}' > \"$d/model.onnx\"\n{after}\ngrep -q 'file://' \"$m\" || exit 3\n",
             root.display()
         );
         std::fs::write(root.join("fake-pixi"), script).unwrap();
@@ -1791,6 +1842,52 @@ mod tests {
         // and a file that is not a package name at all
         let err = install_model(&app, b"x", "weights.conda").await.map(|_| ()).expect_err("not <name>-<version>-<build>.conda");
         assert_eq!(err.0, StatusCode::UNPROCESSABLE_ENTITY);
+        stop_and_clean(&app, &d).await;
+    }
+
+    /// What a package can leave in the environment that pixi makes of it, and what the agent does with each: a
+    /// link that leads out of the environment, and a config that names a file outside its own folder. (How
+    /// pixi unpacks the package itself is pixi's; no archive is built here.)
+    #[tokio::test]
+    async fn a_conda_package_that_leads_out_of_its_environment_is_refused() {
+        let name = "boat-detector-model-2.0.0-h1_0.conda";
+        let good = |file: &str| format!("[onnx]\nfile = \"{file}\"\nsha256 = \"{}\"\n", sha256_hex(b"weights"));
+        // (what, the config, what the fake pixi does after it wrote the two files, the words the refusal must have)
+        let cases: Vec<(&str, String, String, &str)> = vec![
+            ("the ONNX file is a link to a file outside, with the very bytes the config names", good("model.onnx"), "ln -sf \"$OUT/secret.onnx\" \"$d/model.onnx\"".into(), "leads out of"),
+            ("the config is a link to a file outside", good("model.onnx"), "ln -sf \"$OUT/secret.toml\" \"$d/model.toml\"".into(), "leads out of"),
+            ("the folder of the two files is a link to a folder outside", good("model.onnx"), "rm \"$d/model.onnx\" \"$d/model.toml\"; rmdir \"$d\"; ln -s \"$OUT/share\" \"$d\"".into(), "leads out of"),
+            ("the config names a file one folder up", good("../model.onnx"), String::new(), "not a plain file name"),
+            ("the config names an absolute path", good("/etc/hosts"), String::new(), "not a plain file name"),
+        ];
+        for (i, (what, config, after, words)) in cases.into_iter().enumerate() {
+            let (d, app) = test_app(&format!("condalink{i}"), Kind::Drone, vec![]);
+            let out = d.join("outside");
+            std::fs::create_dir_all(out.join("share")).unwrap();
+            std::fs::write(out.join("secret.onnx"), "weights").unwrap();
+            std::fs::write(out.join("secret.toml"), good("model.onnx")).unwrap();
+            std::fs::write(out.join("share/model.onnx"), "weights").unwrap();
+            std::fs::write(out.join("share/model.toml"), good("model.onnx")).unwrap();
+            std::fs::write(d.join("fixture.toml"), &config).unwrap();
+            fake_model_pixi_then(&d, "weights", &format!("OUT=\"{}\"\n{after}", out.display()));
+            let err = install_model(&app, b"the conda package", name).await.map(|_| ()).expect_err(what);
+            assert_eq!(err.0, StatusCode::UNPROCESSABLE_ENTITY, "{what}: {}", err.1);
+            assert!(err.1.contains(words), "{what}: {}", err.1);
+            assert!(app.history("model-history.json").unwrap().is_empty(), "{what}: a refused model never becomes current");
+            let left: Vec<_> = std::fs::read_dir(d.join("models")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+            assert!(left.is_empty(), "{what}: nothing of it stays: {left:?}");
+            stop_and_clean(&app, &d).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_link_inside_the_packages_own_environment_is_fine() {
+        let (d, app) = test_app("condainner", Kind::Drone, vec![]);
+        std::fs::write(d.join("fixture.toml"), format!("[onnx]\nfile = \"model.onnx\"\nsha256 = \"{}\"\n", sha256_hex(b"weights"))).unwrap();
+        fake_model_pixi_then(&d, "weights", "mv \"$d/model.onnx\" \"$d/../weights-1.onnx\"; ln -s ../weights-1.onnx \"$d/model.onnx\"");
+        install_model(&app, b"the conda package", "boat-detector-model-2.0.0-h1_0.conda").await.map(|_| ()).map_err(|e| e.1).expect("a link that stays inside the environment is how conda packages are often made");
+        let id = format!("{}-boat-detector-model-2.0.0-h1_0.conda", hash_id(b"the conda package"));
+        assert_eq!(std::fs::read(d.join("models").join(format!("{id}.d")).join("model.onnx")).unwrap(), b"weights", "the file, not the link, is what is published");
         stop_and_clean(&app, &d).await;
     }
 
@@ -2014,6 +2111,62 @@ esac
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// A tar archive of one entry, written by hand (this crate does not link a tar writer): a name, a link
+    /// target and a kind that `tar::Builder` would not write, as an attacker's archive has them.
+    fn tar_of_one(name: &str, kind: u8, link: &str, data: &[u8]) -> Vec<u8> {
+        let mut h = [0u8; 512];
+        h[..name.len()].copy_from_slice(name.as_bytes());
+        h[100..108].copy_from_slice(b"0000644\0");
+        h[108..116].copy_from_slice(b"0000000\0");
+        h[116..124].copy_from_slice(b"0000000\0");
+        h[124..136].copy_from_slice(format!("{:011o}\0", data.len()).as_bytes());
+        h[136..148].copy_from_slice(b"00000000000\0");
+        h[148..156].copy_from_slice(b"        ");
+        h[156] = kind;
+        h[157..157 + link.len()].copy_from_slice(link.as_bytes());
+        h[257..265].copy_from_slice(b"ustar\x0000");
+        let sum: u32 = h.iter().map(|&b| u32::from(b)).sum();
+        h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        let mut out = h.to_vec();
+        out.extend_from_slice(data);
+        out.resize(512 + data.len().div_ceil(512) * 512, 0);
+        out.extend_from_slice(&[0u8; 1024]);
+        out
+    }
+
+    /// Every file and folder under `p`, as paths relative to it.
+    fn tree(p: &Path) -> Vec<String> {
+        fn walk(base: &Path, p: &Path, out: &mut Vec<String>) {
+            for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
+                out.push(e.path().strip_prefix(base).unwrap().display().to_string());
+                if e.file_type().is_ok_and(|t| t.is_dir()) {
+                    walk(base, &e.path(), out);
+                }
+            }
+        }
+        let mut v = vec![];
+        walk(p, p, &mut v);
+        v.sort();
+        v
+    }
+
+    #[tokio::test]
+    async fn a_release_archive_that_leaves_its_folder_is_refused_with_400_and_leaves_nothing_on_the_device() {
+        let (d, app) = test_app("hostilerel", Kind::Drone, vec![]);
+        let before = tree(&d);
+        // The name goes one folder up; the name is an absolute path; a symlink points out of the folder.
+        for (what, bytes) in [("a name with ..", tar_of_one("../x", b'0', "", b"x")), ("an absolute name", tar_of_one("/rii-hostile/x", b'0', "", b"x")), ("a symlink to outside", tar_of_one("link", b'2', "../../elsewhere", b""))] {
+            let id = hash_id(&bytes);
+            let err = install_release(&app, &bytes, id.clone(), false, false).await.map(|_| ()).expect_err(what);
+            assert_eq!(err.0, StatusCode::BAD_REQUEST, "{what}: {}", err.1);
+            assert!(err.1.contains("refused"), "{what}: {}", err.1);
+            assert!(!d.join("releases").join(&id).exists(), "{what}: no release folder");
+            assert_eq!(tree(&d).into_iter().filter(|p| !before.contains(p) && p != "releases").collect::<Vec<_>>(), Vec::<String>::new(), "{what}: nothing else was written, in or next to the releases folder");
+            assert!(!app.cache_dir("releases").join(&id).exists(), "{what}: not kept in the cache either");
+        }
+        stop_and_clean(&app, &d).await;
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn models_installed_at_the_same_time_all_reach_the_history() {
         let (d, app) = test_app("models", Kind::Drone, vec![]);
@@ -2092,6 +2245,46 @@ esac
         let mut inner = app.inner.lock().await;
         app.stop(&mut inner).await;
         drop(inner);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A stop holds the lock of `inner` for as long as the payload needs to leave (its grace is up to 60 s).
+    /// A question about the state, and the system report, must not wait for it.
+    #[tokio::test]
+    async fn the_state_and_the_system_report_are_answered_while_a_payload_is_being_stopped() {
+        let (d, app) = test_app("stopview", Kind::Drone, vec![]);
+        let p = d.join("proj-stubborn");
+        std::fs::create_dir_all(&p).unwrap();
+        // A payload that ignores SIGTERM: only SIGKILL after the grace ends it.
+        std::fs::write(p.join("pixi.toml"), "[tool.rii]\nentrypoint = [\"sh\", \"-c\", \"trap '' TERM; while true; do sleep 1; done\"]\nstop-timeout-seconds = 3\n").unwrap();
+        let (bytes, id) = rii_proto::pack(&p).unwrap();
+        let _ = install_release(&app, &bytes, id, true, false).await.map_err(|e| e.1).unwrap();
+        assert!(app.state().await.running);
+
+        let stopper = tokio::spawn({
+            let app = app.clone();
+            async move {
+                let mut inner = app.inner.lock().await;
+                app.stop(&mut inner).await;
+            }
+        });
+        // Let the stop take the lock and send SIGTERM; the payload ignores it for the next 3 s.
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(!stopper.is_finished(), "the stop is still waiting for the payload");
+        let began = Instant::now();
+        let st = tokio::time::timeout(Duration::from_secs(1), app.state()).await.expect("GET /state waited for the stop to end");
+        assert!(st.running, "the payload that has not left yet is still shown as running");
+        let report = tokio::time::timeout(Duration::from_secs(1), get_system(State(app.clone()), Query(SystemQ { packages: Some(false) })))
+            .await
+            .expect("GET /system waited for the stop to end")
+            .map_err(|e| e.1)
+            .unwrap();
+        assert!(report.0.process.running, "and so does the system report");
+        assert!(began.elapsed() < Duration::from_secs(2), "both answered in {:?}", began.elapsed());
+
+        stopper.await.unwrap();
+        let st = app.state().await;
+        assert!(!st.running && st.docked, "once the payload is gone the state says so: {st:?}");
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -380,9 +380,9 @@ pub fn unpack(bytes: &[u8], dest: &Path) -> Result<()> {
     let tmp = dest.with_file_name(format!("{name}.{}-{}.part", std::process::id(), SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp)?;
-    if let Err(e) = tar::Archive::new(bytes).unpack(&tmp) {
+    if let Err(e) = unpack_checked(bytes, &tmp) {
         let _ = std::fs::remove_dir_all(&tmp);
-        return Err(anyhow::Error::new(e).context("the release archive is not a readable tar"));
+        return Err(e);
     }
     if let Err(e) = std::fs::rename(&tmp, dest) {
         let _ = std::fs::remove_dir_all(&tmp);
@@ -391,6 +391,60 @@ pub fn unpack(bytes: &[u8], dest: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Writes the entries of a release archive into `into`, one by one, after each of them has been looked at.
+/// `pack` writes regular files only, each under a plain relative path; an archive that holds anything else
+/// did not come from `pack`, and the device refuses all of it rather than write part of it.
+fn unpack_checked(bytes: &[u8], into: &Path) -> Result<()> {
+    // The folder is named by its real path: `unpack_in` compares every parent folder with it, and on macOS
+    // the temporary folders sit behind a link (`/var` is `/private/var`).
+    let into = into.canonicalize().unwrap_or_else(|_| into.to_path_buf());
+    let mut archive = tar::Archive::new(bytes);
+    let mut folders = Vec::new();
+    for entry in archive.entries().context("the release archive is not a readable tar")? {
+        let mut entry = entry.context("the release archive is not a readable tar")?;
+        check_entry(&mut entry)?;
+        if entry.header().entry_type() == tar::EntryType::Directory {
+            folders.push(entry); // as `tar` itself does: after the files, so that a folder's mode cannot hinder them
+        } else {
+            place(&mut entry, &into)?;
+        }
+    }
+    folders.sort_by(|a, b| b.path_bytes().cmp(&a.path_bytes()));
+    for mut folder in folders {
+        place(&mut folder, &into)?;
+    }
+    Ok(())
+}
+
+fn place<R: std::io::Read>(entry: &mut tar::Entry<'_, R>, into: &Path) -> Result<()> {
+    let name = entry.path().map(|p| p.display().to_string()).unwrap_or_default();
+    let written = entry.unpack_in(into).with_context(|| format!("the release archive is not a readable tar (entry '{name}')"))?;
+    if !written {
+        bail!("the release archive is refused: the entry '{name}' could not be placed inside the release's folder");
+    }
+    Ok(())
+}
+
+/// The rules for one entry of a release archive: a name that stays inside the folder (no `..`, no root, no
+/// drive), and a regular file or a folder. A link is refused whatever it points to: one that points outside
+/// would let the next entry, or the payload, reach a file the release does not own, and a chain of links that
+/// each look harmless cannot be judged one at a time.
+fn check_entry<R: std::io::Read>(entry: &mut tar::Entry<'_, R>) -> Result<()> {
+    let path = entry.path().context("the release archive is not a readable tar (a name that cannot be read)")?.into_owned();
+    let name = path.display().to_string();
+    if path.components().any(|c| !matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir)) {
+        bail!("the release archive is refused: the entry '{name}' is not a path inside the release's own folder (no '..', no absolute path)");
+    }
+    match entry.header().entry_type() {
+        tar::EntryType::Regular | tar::EntryType::Continuous | tar::EntryType::Directory => Ok(()),
+        tar::EntryType::Symlink | tar::EntryType::Link => {
+            let to = entry.link_name().ok().flatten().map(|t| t.display().to_string()).unwrap_or_default();
+            bail!("the release archive is refused: the entry '{name}' is a link to '{to}'; a release holds files and folders only")
+        }
+        other => bail!("the release archive is refused: the entry '{name}' is of kind {other:?}; a release holds files and folders only"),
+    }
 }
 
 // ───────────────────────── device state ─────────────────────────
@@ -1159,6 +1213,68 @@ mod tests {
         assert!(unpack(&[b'x'; 1024], &out.join("bad")).is_err(), "a file that is no archive is refused");
         assert!(!out.join("bad").exists());
         assert_eq!(left(&out), vec!["abc".to_string()], "a refused archive leaves no work folder either");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A tar archive with its entries written as given, also with names and links that `tar::Builder`
+    /// would not take, as an archive from some other tool (or from an attacker) can have them.
+    fn hostile(entries: &[(&str, tar::EntryType, &str, &[u8])]) -> Vec<u8> {
+        let mut b = tar::Builder::new(Vec::new());
+        for (name, kind, link, data) in entries {
+            let mut h = tar::Header::new_gnu();
+            h.set_entry_type(*kind);
+            h.set_size(data.len() as u64);
+            h.set_mode(if *kind == tar::EntryType::Directory { 0o755 } else { 0o644 });
+            let old = h.as_old_mut();
+            old.name[..name.len()].copy_from_slice(name.as_bytes());
+            old.linkname[..link.len()].copy_from_slice(link.as_bytes());
+            h.set_cksum();
+            b.append(&h, *data).unwrap();
+        }
+        b.into_inner().unwrap()
+    }
+
+    fn names_in(p: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(p).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn a_release_archive_with_an_entry_that_leaves_its_folder_is_refused_and_leaves_nothing_behind() {
+        use tar::EntryType::{Fifo, Link, Regular, Symlink};
+        let cases: &[(&str, &[(&str, tar::EntryType, &str, &[u8])])] = &[
+            ("a name with '..'", &[("../x", Regular, "", b"x")]),
+            ("a '..' in the middle of a name", &[("a/../../x", Regular, "", b"x")]),
+            ("an absolute path", &[("/rii-hostile/x", Regular, "", b"x")]),
+            ("a symlink to a folder outside", &[("link", Symlink, "../../elsewhere", b"")]),
+            ("a symlink to an absolute path", &[("link", Symlink, "/etc", b"")]),
+            ("a symlink that stays inside", &[("a.txt", Regular, "", b"x"), ("link", Symlink, "a.txt", b"")]),
+            ("a hard link to a file outside", &[("link", Link, "../x", b"")]),
+            ("a file written through a symlink", &[("link", Symlink, "..", b""), ("link/x", Regular, "", b"x")]),
+            ("a named pipe", &[("pipe", Fifo, "", b"")]),
+            ("a bad entry after good ones", &[("pixi.toml", Regular, "", b"x"), ("sub/a.txt", Regular, "", b"x"), ("../x", Regular, "", b"x")]),
+        ];
+        for (i, (what, entries)) in cases.iter().enumerate() {
+            let d = tmp(&format!("hostile-{i}"));
+            let releases = d.join("releases");
+            std::fs::create_dir_all(&releases).unwrap();
+            let err = unpack(&hostile(entries), &releases.join("r")).expect_err(what);
+            assert!(format!("{err:#}").contains("refused"), "{what}: {err:#}");
+            assert_eq!(names_in(&releases), Vec::<String>::new(), "{what}: neither the release, nor a work folder, nor a file outside it is left");
+            assert_eq!(names_in(&d), vec!["proj".to_string(), "releases".to_string()], "{what}: nothing next to the releases folder either");
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    #[test]
+    fn a_release_archive_of_another_tool_with_folders_and_dot_names_is_still_unpacked() {
+        use tar::EntryType::{Directory, Regular};
+        let d = tmp("foreign");
+        let bytes = hostile(&[("./pixi.toml", Regular, "", b"a"), ("src/", Directory, "", b""), ("src/run.sh", Regular, "", b"b")]);
+        unpack(&bytes, &d.join("r")).unwrap();
+        assert_eq!(std::fs::read_to_string(d.join("r/pixi.toml")).unwrap(), "a");
+        assert_eq!(std::fs::read_to_string(d.join("r/src/run.sh")).unwrap(), "b");
         let _ = std::fs::remove_dir_all(&d);
     }
 

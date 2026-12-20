@@ -16,6 +16,8 @@ use std::sync::{Arc, Mutex};
 use tempfile::TempDir;
 use tokio::task::JoinHandle;
 
+mod common;
+
 const TOKEN: &str = "test-token-123";
 
 const PAYLOAD: &str = r#"#!/bin/sh
@@ -143,6 +145,7 @@ struct World {
     hubs: [Hub; 2],
     drones: Vec<Drone>,
     good: String,
+    _slot: tokio::sync::SemaphorePermit<'static>, // see common/mod.rs: only a few worlds run at once
 }
 
 async fn world() -> World {
@@ -150,6 +153,7 @@ async fn world() -> World {
 }
 
 async fn world_n(n: u32) -> World {
+    let slot = common::a_slot_for_one_world().await;
     let tmp = TempDir::new().unwrap();
     let (a, b) = (hub(tmp.path(), "hub-a").await, hub(tmp.path(), "hub-b").await);
     let mut drones = vec![];
@@ -165,7 +169,7 @@ async fn world_n(n: u32) -> World {
         fleet.send_release(&d.dev, &bytes, &good, true).await.unwrap();
         d.log.lock().unwrap().clear();
     }
-    let w = World { tmp, fleet, hubs: [a, b], drones, good };
+    let w = World { tmp, fleet, hubs: [a, b], drones, good, _slot: slot };
     // Wait until the hubs know every drone runs `good` (the agents report on their own).
     for d in &w.drones {
         let want = Some(w.good.clone());
@@ -906,4 +910,113 @@ async fn a_rollout_is_not_numbered_over_a_record_that_cannot_be_read() {
     assert_eq!(second.n, 2, "the number of a record that cannot be read is not given out again");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), broken, "and the file is left as it was");
     assert!(w.tmp.path().join("rollouts/2.json").exists());
+}
+
+/// Forwards everything to `target`; the first `times` answers to `PUT /desired/<device>` come back with the record's note
+/// changed, as a hub of an older build gives back what it read into the fields it knows. The hub behind it has stored the
+/// record as it was sent.
+async fn changing_proxy(target: String, times: usize) -> String {
+    #[derive(Clone)]
+    struct P {
+        target: String,
+        left: Arc<Mutex<usize>>,
+        http: reqwest::Client,
+    }
+    async fn go(State(p): State<P>, req: Request) -> Response {
+        let (parts, body) = req.into_parts();
+        let body: Bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+        let pq = parts.uri.path_and_query().map(|x| x.to_string()).unwrap_or_default();
+        let mut r = p.http.request(parts.method.clone(), format!("{}{pq}", p.target)).body(body.to_vec());
+        for name in ["authorization", "content-type"] {
+            if let Some(v) = parts.headers.get(name) {
+                r = r.header(name, v);
+            }
+        }
+        let Ok(resp) = r.send().await else { return StatusCode::BAD_GATEWAY.into_response() };
+        let status = StatusCode::from_u16(resp.status().as_u16()).unwrap();
+        let bytes = resp.bytes().await.unwrap_or_default();
+        if parts.method == axum::http::Method::PUT && parts.uri.path().starts_with("/desired/") && status.is_success() {
+            let changed = {
+                let mut left = p.left.lock().unwrap();
+                let go = *left > 0;
+                *left = left.saturating_sub(1);
+                go
+            };
+            if let (true, Ok(mut v)) = (changed, serde_json::from_slice::<serde_json::Value>(&bytes)) {
+                v["note"] = format!("{}!", v["note"].as_str().unwrap_or("")).into();
+                return (status, [("content-type", "application/json")], v.to_string()).into_response();
+            }
+        }
+        (status, bytes).into_response()
+    }
+    let app = Router::new().fallback(go).with_state(P { target, left: Arc::new(Mutex::new(times)), http: reqwest::Client::new() });
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    url
+}
+
+/// The hubs are written one after another. When the second one gives an answer that stops the write, the first one holds the
+/// record already, and a drone that reads it acts on it: the rollout must put that drone back, not leave it on the new release
+/// with the verdict `failed` and nothing rolled back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_that_fails_after_the_first_hub_took_the_record_rolls_the_drone_back() {
+    let w = world().await;
+    // The CLI sees hub-b through a proxy that answers the first write of a desired record with the record changed.
+    let behind = changing_proxy(w.hubs[1].dev.url.clone(), 1).await;
+    let mut devices = vec![w.hubs[0].dev.clone(), Device { url: behind, ..w.hubs[1].dev.clone() }];
+    devices.extend(w.drones.iter().map(|d| d.dev.clone()));
+    let fleet = Fleet::new(w.tmp.path().to_path_buf(), devices, TOKEN.into());
+
+    let next = project(w.tmp.path(), "next", "0.30");
+    let rec = rollout(&fleet, &opts(next, false)).await.unwrap();
+    assert_eq!(rec.verdict, "rolled-back", "{:?}", rec.reason);
+    assert!(rec.reason.as_deref().is_some_and(|r| r.contains("changed in note") && r.contains("hub-a")), "{:?}", rec.reason);
+    assert!(rec.steps.iter().any(|s| s.kind == "release.desired_partial" && s.device == "d1"), "{:?}", rec.steps);
+    assert!(rec.steps.iter().any(|s| s.kind == "rollback.done" && s.device == "d1"), "{:?}", rec.steps);
+    assert!(!rec.steps.iter().any(|s| s.kind == "wave.start" && s.what.contains("d2")), "the second wave never started");
+
+    // Both hubs end on the way back: the previous release, written after the record that failed.
+    for h in &w.hubs {
+        let only = Fleet::new(w.tmp.path().to_path_buf(), vec![h.dev.clone()], TOKEN.into());
+        let held = only.desired_of("d1").await.0.unwrap_or_else(|| panic!("{} holds no record of d1", h.dev.name));
+        assert_eq!(held.release.as_deref(), Some(w.good.as_str()), "{}: {held:?}", h.dev.name);
+        assert!(held.generation >= 2, "written after the record that failed (generation 1): {held:?}");
+        assert!(held.note.starts_with("rollback of rollout"), "{}: {}", h.dev.name, held.note);
+    }
+    assert_eq!(fleet.state(&w.drones[0].dev).await.unwrap().release.as_deref(), Some(w.good.as_str()), "d1 runs what it ran");
+    assert_eq!(on_disk(&w.drones[0]).as_deref(), Some(w.good.as_str()));
+    assert!(w.fleet.desired_of("d2").await.0.is_none(), "d2 was never written");
+}
+
+/// A hub that does not answer in time may have stored the record and lost the answer: the error says so and is the
+/// kind that makes a rollout count the drone as touched. A hub that refuses the connection has stored nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hub_that_does_not_answer_in_time_may_hold_the_record_and_one_that_refuses_does_not() {
+    let tmp = TempDir::new().unwrap();
+    let want = || rii_proto::Desired { device: "d1".into(), release: Some("r1".into()), note: "by hand".into(), ..Default::default() };
+
+    async fn slow(req: Request) -> Response {
+        if req.method() == axum::http::Method::PUT {
+            tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+        }
+        StatusCode::NOT_FOUND.into_response()
+    }
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    let task = tokio::spawn(async move { axum::serve(l, Router::new().fallback(slow)).await.unwrap() });
+    let hub_slow = Device { name: "hub-slow".into(), url, kind: Kind::Hub, index: 0 };
+    let e = Fleet::new(tmp.path().to_path_buf(), vec![hub_slow], TOKEN.into()).write_desired(want()).await.unwrap_err();
+    let m = e.downcast_ref::<rii::MayBeWritten>().unwrap_or_else(|| panic!("a plain error: {e:#}"));
+    assert_eq!(m.hubs, vec!["hub-slow".to_string()]);
+    assert!(e.to_string().contains("may still have stored it"), "{e}");
+    task.abort();
+
+    // Nobody listens there any more: refused at once, nothing can have been stored.
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gone = Device { name: "hub-gone".into(), url: format!("http://{}", l.local_addr().unwrap()), kind: Kind::Hub, index: 0 };
+    drop(l);
+    let e = Fleet::new(tmp.path().to_path_buf(), vec![gone], TOKEN.into()).write_desired(want()).await.unwrap_err();
+    assert!(e.downcast_ref::<rii::MayBeWritten>().is_none(), "{e:#}");
+    assert!(e.to_string().contains("nothing was changed"), "{e}");
 }
