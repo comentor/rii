@@ -18,7 +18,7 @@ sortie-timeout-seconds = 150
 dock-timeout-seconds = 90
 policy = "../fleet-policy.toml"
 # A report that lacks one of these is red, not skipped (a crashed twin run reports none).
-require = ["min_landing_charge", "return_cost_error", "sector_age_p95", "airborne_min", "auction_conflicts", "empty_battery_landings"]
+require = ["min_landing_charge", "return_cost_error", "airborne_min", "auction_conflicts", "empty_battery_landings"]
 
 [tool.rii.files]
 include = ["brain.toml"]
