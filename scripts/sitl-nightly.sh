@@ -30,7 +30,7 @@ PID_RE_ANY='(^|/)(brain|rii-agent|px4)( |$)'
 PIXI=${RII_PIXI:-$(command -v pixi || echo "$HOME/.pixi/bin/pixi")}
 WORLD=$ROOT/sim/world/bc/bc.json
 SITE=$ROOT/patrol/site-bc
-# the three releases: A flies 60 m, B 75 m (green), C names a logic that does not exist (the brain exits at start)
+# the three releases: A flies 40 m, B 45 m (green), C names a logic that does not exist (the brain exits at start)
 REL_A=payloads/brain-px4-sih REL_B=payloads/brain-px4-sih-high REL_C=payloads/brain-px4-sih-bad
 DRONES="2 3 4"
 B=${SITL_PORT_BASE:-7700}
