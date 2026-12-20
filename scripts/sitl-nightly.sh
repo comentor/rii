@@ -13,9 +13,11 @@
 #
 # Drone N = PX4 instance N-1, MAV_SYS_ID N, onboard MAVLink UDP 14540+N-1; drones 2, 3, 4 (instances 1, 2, 3), as on the
 # Gazebo machine (docs/brain.md, "On the box"): payloads/brain-px4-common/run.sh is the same file. Drone 1 (instance 0) is not started.
-# Ports (fixed by run.sh): Zenoh hubs 7741 and 7742, brains 7752-7754; agents 7701, 7702, 7712-7714; PX4 14541-14543 and 19451-19453.
+# Ports, with B = SITL_PORT_BASE (7700, as on the Gazebo machine): Zenoh hubs B+41 and B+42, brains B+52..B+54; agents B+1, B+2,
+# B+12..B+14; PX4 14541-14543 (MAVLink to the brains) and 19451-19453 (SIH's own link). A laptop that already runs a fleet on the
+# default ports sets another base (run.sh reads it from the file `mesh-base` in each agent's root).
 # Env: SITL_OUT (out/sitl: logs, state, rollout records)  PX4_BUILD (out/px4)  SITL_KEEP=1 (leave everything running at the end)
-#      SITL_SKIP_BAD=1 (do not roll out the bad release)  SITL_HOME_WAIT (seconds to wait for the drones to land, 300)
+#      SITL_PORT_BASE (7700)  SITL_SKIP_BAD=1 (do not roll out the bad release)  SITL_HOME_WAIT (seconds to wait for the drones to land, 300)
 set -uo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 source "$ROOT/scripts/pids.sh"
@@ -31,6 +33,7 @@ SITE=$ROOT/patrol/site-bc
 # the three releases: A flies 60 m, B 75 m (green), C names a logic that does not exist (the brain exits at start)
 REL_A=payloads/brain-px4-sih REL_B=payloads/brain-px4-sih-high REL_C=payloads/brain-px4-sih-bad
 DRONES="2 3 4"
+B=${SITL_PORT_BASE:-7700}
 T0=$(date +%s)
 
 log() { printf '[%4ds] %s\n' $(($(date +%s) - T0)) "$*"; }
@@ -55,11 +58,20 @@ evidence() {
     n=$(basename "$f")
     echo "--- $n (last 25 lines)"
     tail -n 25 "$f" | cut -c1-240
-    grep -iE 'panic|error|refus|failsafe|denied|not running|timed out|rolled|red' "$f" 2> /dev/null | grep -viE 'rolled out|0 errors' | tail -n 3 | cut -c1-230 | while IFS= read -r l; do annotate "$n" "$l"; done
+    grep -iE 'panic|error|refus|failsafe|denied|not running|timed out|rolled back|red under' "$f" 2> /dev/null | grep -viE 'rolled out|0 errors' | tail -n 3 | cut -c1-230 | while IFS= read -r l; do annotate "$n" "$l"; done
   done
   for d in $DRONES; do
     f=$ST/d$d/work/state.jsonl
     [ -f "$f" ] && { echo "--- d$d state.jsonl: phases"; sed -n 's/.*"phase":"\([a-z]*\)".*/\1/p' "$f" | uniq | tr '\n' ' '; echo; }
+  done
+  for d in $DRONES; do
+    f=$ST/d$d/work/health.jsonl
+    [ -f "$f" ] && annotate "d$d sortie reports" "$(python3 -c "
+import json,sys
+for l in open(sys.argv[1]):
+    r=json.loads(l); n=r['numbers']
+    print('sortie', r['sortie'], 'release', (r.get('release') or '')[:8], 'landing', n.get('min_landing_charge'), 'way-home error', n.get('return_cost_error'), end=' | ')
+" "$f" 2> /dev/null)"
   done
   echo "::endgroup::"
 }
@@ -83,7 +95,7 @@ if [ "${1:-}" = down ]; then down; log "stopped"; exit 0; fi
 for b in brain rii-agent rii twin; do [ -x "$BIN/$b" ] || { echo "sitl-nightly: $BIN/$b is not built (see the head of this script)" >&2; exit 2; }; done
 [ -x "$PX4_BUILD/bin/px4" ] && [ -d "$PX4_BUILD/etc/init.d-posix" ] || { echo "sitl-nightly: no PX4 in $PX4_BUILD (pixi run -e px4 sitl-build)" >&2; exit 2; }
 command -v python3 > /dev/null || { echo "sitl-nightly: python3 is needed (pixi run, or the px4 environment)" >&2; exit 2; }
-for p in 7701 7702 7712 7713 7714 7741 7742 7752 7753 7754; do port_free "$p" || { echo "sitl-nightly: port $p is in use: another fleet runs here; not starting" >&2; exit 2; }; done
+for p in $((B + 1)) $((B + 2)) $((B + 12)) $((B + 13)) $((B + 14)) $((B + 41)) $((B + 42)) $((B + 52)) $((B + 53)) $((B + 54)); do port_free "$p" || { echo "sitl-nightly: port $p is in use: another fleet runs here; not starting" >&2; exit 2; }; done
 mkdir -p "$OUT"
 [ -f "$PIDS" ] && [ -n "$(pids_ours "$PIDS" "$PID_RE_ANY" 2> /dev/null)" ] && { echo "sitl-nightly: a run of this script is still going ($PIDS): sitl-nightly.sh down" >&2; exit 2; }
 rm -rf "$ST" "$OUT"/*.log "$OUT"/rii-*.txt "$OUT/rollouts" "$OUT/px4"
@@ -126,7 +138,7 @@ done
 TOKEN=$(head -c 24 /dev/urandom | base64 | tr -d '/+=\n')
 export RII_TOKEN=$TOKEN
 printf 'token_env = "RII_TOKEN"\npresence_window_seconds = 30\n' > "$OUT/fleet.toml"
-for h in "hub-beach hub 0 7701" "hub-hill hub 0 7702" "d2 drone 2 7712" "d3 drone 3 7713" "d4 drone 4 7714"; do
+for h in "hub-beach hub 0 $((B + 1))" "hub-hill hub 0 $((B + 2))" "d2 drone 2 $((B + 12))" "d3 drone 3 $((B + 13))" "d4 drone 4 $((B + 14))"; do
   set -- $h
   printf '\n[[device]]\nname = "%s"\nkind = "%s"\n' "$1" "$2" >> "$OUT/fleet.toml"
   [ "$2" = drone ] && printf 'index = %s\n' "$3" >> "$OUT/fleet.toml"
@@ -139,21 +151,21 @@ spawn() { # name -- command…: detached, its output in $ST/<name>.log, its pid 
   echo "$name $!" >> "$PIDS"
 }
 # the drones stand down on their pads until `resume`: the brain reads the file `standby` before its first step
-for n in $DRONES; do mkdir -p "$ST/d$n/work"; : > "$ST/d$n/work/standby"; done
+for n in $DRONES; do mkdir -p "$ST/d$n/work"; : > "$ST/d$n/work/standby"; echo "$B" > "$ST/d$n/mesh-base"; done
 EPOCH=$(date +%s)
-for h in beach:7741 hill:7742; do
+for h in beach:$((B + 41)) hill:$((B + 42)); do
   spawn "zhub-${h%%:*}" "$BIN/brain" --role hub --hub "${h%%:*}" --site "$SITE" --epoch "$EPOCH" --time-scale 1 \
-    --listen "tcp/127.0.0.1:${h##*:}" --connect tcp/127.0.0.1:7752,tcp/127.0.0.1:7753,tcp/127.0.0.1:7754
+    --listen "tcp/127.0.0.1:${h##*:}" --connect "tcp/127.0.0.1:$((B + 52)),tcp/127.0.0.1:$((B + 53)),tcp/127.0.0.1:$((B + 54))"
 done
-HUBS="--hub hub-beach=http://127.0.0.1:7701 --hub hub-hill=http://127.0.0.1:7702"
-HUBS_R="--hub hub-hill=http://127.0.0.1:7702 --hub hub-beach=http://127.0.0.1:7701"
-spawn hub-beach "$BIN/rii-agent" --name hub-beach --kind hub --index 0 --listen 127.0.0.1:7701 --root "$ST/hub-beach"
-spawn hub-hill "$BIN/rii-agent" --name hub-hill --kind hub --index 0 --listen 127.0.0.1:7702 --root "$ST/hub-hill"
+HUBS="--hub hub-beach=http://127.0.0.1:$((B + 1)) --hub hub-hill=http://127.0.0.1:$((B + 2))"
+HUBS_R="--hub hub-hill=http://127.0.0.1:$((B + 2)) --hub hub-beach=http://127.0.0.1:$((B + 1))"
+spawn hub-beach "$BIN/rii-agent" --name hub-beach --kind hub --index 0 --listen "127.0.0.1:$((B + 1))" --root "$ST/hub-beach"
+spawn hub-hill "$BIN/rii-agent" --name hub-hill --kind hub --index 0 --listen "127.0.0.1:$((B + 2))" --root "$ST/hub-hill"
 # shellcheck disable=SC2086
 {
-  spawn d2 "$BIN/rii-agent" --name d2 --kind drone --index 2 --listen 127.0.0.1:7712 --root "$ST/d2" $HUBS
-  spawn d3 "$BIN/rii-agent" --name d3 --kind drone --index 3 --listen 127.0.0.1:7713 --root "$ST/d3" $HUBS
-  spawn d4 "$BIN/rii-agent" --name d4 --kind drone --index 4 --listen 127.0.0.1:7714 --root "$ST/d4" $HUBS_R
+  spawn d2 "$BIN/rii-agent" --name d2 --kind drone --index 2 --listen "127.0.0.1:$((B + 12))" --root "$ST/d2" $HUBS
+  spawn d3 "$BIN/rii-agent" --name d3 --kind drone --index 3 --listen "127.0.0.1:$((B + 13))" --root "$ST/d3" $HUBS
+  spawn d4 "$BIN/rii-agent" --name d4 --kind drone --index 4 --listen "127.0.0.1:$((B + 14))" --root "$ST/d4" $HUBS_R
 }
 sleep 3
 RII() { "$BIN/rii" "$@"; }

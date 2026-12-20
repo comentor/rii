@@ -1,9 +1,11 @@
-# SIH FLIGHT (nightly-sitl.yml, scripts/sitl-nightly.sh), DEMO PROFILE (B, logic v2, 75 m). Declared openly, not a hidden change: the real brain, the real PX4, the same fleet policy and the same
+# SIH FLIGHT (nightly-sitl.yml, scripts/sitl-nightly.sh), DEMO PROFILE (B, logic v2, 65 m). Declared openly, not a hidden change: the real brain, the real PX4, the same fleet policy and the same
 # bounds as the full-length release `brain-px4-high`, but the pad tops the battery up only to 40% (`charge_to`) in 30 s
 # (`charge_s`) and the take-off gap between drones is 30 s (`stagger_s`), so one sortie is a few minutes, not ten.
 # The full-length profile is `brain-px4-high` and is untouched. docs/rii.md, "The demo profile".
+# 65 m, not the Gazebo demo's 75 m: in the second of two CI runs PX4 SIH landed d3 with 0.177 against the 0.18 bound at 75 m (the first run was green), so the
+# good release of the nightly job flies 5 m above release A: a difference the gate can see, with more margin.
 logic = "v2"
-agl = 75
+agl = 65
 profile = "demo"
 charge_to = 0.4
 charge_s = 30
