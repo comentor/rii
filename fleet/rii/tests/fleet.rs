@@ -262,7 +262,7 @@ async fn a_bad_model_is_rolled_back_on_the_canary_only() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_model_whose_canary_reports_no_false_alarms_is_not_green() {
     let tmp = TempDir::new().unwrap();
-    let (fleet, good_dir, _) = fleet(&tmp, 2).await;
+    let (fleet, _, _) = fleet(&tmp, 2).await;
     // The same project, but its payload has nothing to say about false alarms (a detector that did not run).
     let silent = project(tmp.path(), "silent", "0.25");
     std::fs::write(silent.join("run.sh"), PAYLOAD.replace(r#","false_alarms":%s"#, "").replace(r#" "$(cat charge.txt)" "$FA""#, r#" "$(cat charge.txt)""#)).unwrap();
