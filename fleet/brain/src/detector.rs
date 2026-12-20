@@ -117,7 +117,8 @@ pub enum ModelSource {
     None,
     /// One model file (a manual run).
     File(PathBuf),
-    /// The rii agent's root: `model-history.json` names the current model, `models/<id>` holds it.
+    /// The rii agent's root: `model-history.json` names the current model, `models/<id>` holds it (a model that is a conda
+    /// package has its config in `models/<id>.d/model.toml`, see [`rii_proto::model_config_path`]).
     RiiRoot(PathBuf),
 }
 
@@ -131,7 +132,7 @@ impl ModelSource {
                 let Ok(text) = std::fs::read_to_string(root.join("model-history.json")) else { return Ok(None) };
                 let h: Vec<String> = serde_json::from_str(&text).map_err(|e| format!("model-history.json: {e}"))?;
                 let Some(id) = h.last().cloned() else { return Ok(None) };
-                let p = root.join("models").join(&id);
+                let p = rii_proto::model_config_path(root, &id);
                 (id, p)
             }
         };
@@ -167,6 +168,53 @@ mod tests {
         assert_eq!(mine, twins.iter().map(|b| (b.x, b.y, b.from)).collect::<Vec<_>>());
         d.boats_for(1900.0);
         assert!(d.all_turn_up_after(1800.0));
+    }
+
+    const RATES: &str = "schema = \"robolab.detector.v1\"\nname = \"boat-good\"\n[day]\np_detect = 0.98\nfalse_per_km = 0.0\n[evening]\np_detect = 0.93\nfalse_per_km = 0.04\n";
+
+    /// The rii agent's root with a model history and the model files as the agent leaves them.
+    fn root_with(tag: &str, id: &str, files: &[(&str, &str)]) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("brain-model-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("models")).unwrap();
+        std::fs::write(root.join("model-history.json"), format!("[\"{id}\"]")).unwrap();
+        for (path, text) in files {
+            let p = root.join("models").join(path);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        root
+    }
+
+    #[test]
+    fn a_model_that_is_a_toml_file_is_read_from_the_models_folder() {
+        let id = "0123456789abcdef-boat-good.toml";
+        let root = root_with("toml", id, &[(id, RATES)]);
+        let (got, m) = ModelSource::RiiRoot(root.clone()).current().unwrap().expect("the current model");
+        assert_eq!((got.as_str(), m.name.as_str()), (id, "boat-good"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A conda package the agent has installed: `models/<id>` is the package (a zip, not a toml), and the model's config
+    /// is the `model.toml` of `models/<id>.d/`. The brain used to read `models/<id>` as a toml whatever the model was,
+    /// failed on the package, and flew without a detector: a blind model then raised no false alarms and would have passed the canary.
+    #[test]
+    fn a_model_that_is_a_conda_package_is_read_from_its_published_config() {
+        let id = "0123456789abcdef-boat-detector-model-2.0.0-h1_0.conda";
+        let root = root_with("conda", id, &[(id, "PK\u{3}\u{4} not a toml"), (&format!("{id}.d/model.toml"), RATES), (&format!("{id}.d/model.onnx"), "weights")]);
+        let (got, m) = ModelSource::RiiRoot(root.clone()).current().unwrap().expect("the current model");
+        assert_eq!((got.as_str(), m.name.as_str()), (id, "boat-good"), "the id is what health.json reports, the rates are the package's");
+        assert_eq!(m.under(Light::Evening).false_per_km, 0.04);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_conda_package_whose_config_was_never_published_cannot_be_read() {
+        let id = "0123456789abcdef-boat-detector-model-2.0.0-h1_0.conda";
+        let root = root_with("conda-bare", id, &[(id, "PK")]);
+        let e = ModelSource::RiiRoot(root.clone()).current().unwrap_err();
+        assert!(e.contains("model.toml"), "{e}");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     impl Emulated {
