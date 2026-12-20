@@ -34,6 +34,9 @@ pub struct VehicleState {
     pub link: &'static str,
     /// The vehicle knows where it is and can take commands.
     pub ready: bool,
+    /// Why it is not ready, in a few words, while `ready` is false. The words do not change from one step to the next, so
+    /// the drone can say them once.
+    pub why_not_ready: Option<String>,
     /// The battery ran out in the air; the drone is gone.
     pub lost: bool,
 }
@@ -182,6 +185,7 @@ impl Vehicle for Kinematic {
             control_note: if self.human { "a person holds the drone (control topic)".into() } else { String::new() },
             link: "none",
             ready: true,
+            why_not_ready: None,
             lost: self.lost,
         }
     }

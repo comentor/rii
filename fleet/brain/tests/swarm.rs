@@ -249,8 +249,11 @@ fn thirty_sim_minutes_under_loss_and_delay_one_owner_per_sector_two_in_the_air_n
     println!("loss/delay run: {} ownership stretches, airborne min {air}, {} landings, lowest {lowest:.3}", own.len(), landings.len());
 }
 
+/// What it checks: every survivor drops the killed drone after the liveness window and names its sector free, and no sector
+/// ever has two owners. What it does not check: that any peer takes the orphaned sector. Nothing in the swarm guarantees
+/// that (see the comment below and docs/limits.md), so a takeover is watched for, printed and not required.
 #[test]
-fn a_killed_drone_is_dropped_after_the_liveness_window_and_its_sector_is_free_to_a_peer() {
+fn a_killed_drone_is_dropped_after_the_liveness_window_and_its_sector_is_named_free() {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let mut s = Swarm::start("kill", 17840, 30.0, &[]);
     // As the twin's test: drone 2 silenced at 300 s (every drone owns a sector by then).

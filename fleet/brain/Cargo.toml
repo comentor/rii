@@ -19,7 +19,6 @@ serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
 anyhow.workspace = true
-tokio.workspace = true
 clap = { version = "4", features = ["derive", "env"] }
 libc = "0.2"
 # Peer-to-peer gossip; only the TCP and UDP links, no TLS/QUIC/WebSocket.

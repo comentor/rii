@@ -101,6 +101,10 @@ pub struct DroneCore {
     last_claim: Option<SectorClaim>,
     last_yields: u32,
     last_second: i64,
+    /// Why the vehicle was last said to be not ready (None: it is ready), so the cause is said once, not at every step.
+    unready: Option<String>,
+    /// The vehicle has been ready at least once: not being ready after that is a loss, not a start-up.
+    was_ready: bool,
     st: VehicleState,
 }
 
@@ -156,6 +160,8 @@ impl DroneCore {
             last_claim: None,
             last_yields: 0,
             last_second: i64::MIN,
+            unready: None,
+            was_ready: false,
         }
     }
 
@@ -259,8 +265,22 @@ impl DroneCore {
         self.vehicle.poll(now);
         let st = self.vehicle.state();
         if !st.ready {
-            // The body has not said where it is (a PX4 still starting, or its link down): no decision on a guess.
+            // The body has not said where it is, or has not said so for too long (a PX4 still starting, its link down, its
+            // position invalid): no decision on a guess, no gossip, and so no new sector (a bid is made in a decision).
+            // The peers drop this drone after `peer_timeout` and its sector is free to them. The cause is said once.
+            let why = st.why_not_ready.clone().unwrap_or_else(|| "the vehicle is not ready".into());
+            if self.unready.as_ref() != Some(&why) {
+                let level = if self.was_ready { "warn" } else { "info" };
+                self.ev(now, level, "link.not_ready", format!("{} decides nothing: {why}", self.name()), json!({"why": why}));
+                self.unready = Some(why);
+            }
+            // What the telemetry says about the link (`waiting`, `lost`) is this state, not the last one of a decision step.
+            self.st = st;
             return vec![];
+        }
+        self.was_ready = true;
+        if self.unready.take().is_some() {
+            self.ev(now, "info", "link.ready", format!("{} knows where it is again and decides again", self.name()), json!({}));
         }
         let own = self.own(&st);
         match (st.control, self.brain.phase() == Phase::Manual) {

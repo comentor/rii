@@ -136,7 +136,7 @@ a drone is free to bid (see «Losing a peer»). Loss and delay can be injected o
 
 **Event kinds** a brain emits: `state.changed` · `auction.bid` · `auction.won` · `auction.yield` ·
 `auction.pad_overbooked` · `sector.released` · `energy.leave` · `energy.landed` · `energy.charging` ·
-`energy.charged` · `energy.empty` · `detect.alarm` · `link.peer_up` · `link.peer_lost` · `human.took_over` ·
+`energy.charged` · `energy.empty` · `detect.alarm` · `link.peer_up` · `link.peer_lost` · `link.not_ready` · `link.ready` · `human.took_over` ·
 `human.released` · `human.peer_took_over` · `human.peer_released` · `standby.on` · `standby.off`.
 
 `standby.on` / `standby.off` (level `info`): the drone was called home (`standby` file below) or released from it. On, it
@@ -263,7 +263,8 @@ no age can exceed 30 minutes. The twin itself crossed the bound on longer runs (
 That cause is removed: the brain and the twin measure `sector_age_p95` with `Site::worst_sector_p95_age` over a rolling window of
 `HEALTH_WINDOW_S` (patrol-core, 1800 s): a cell not seen within the window counts as exactly 1800 s old, however long the brain has been up. So the same
 number means the same thing in a brain and in the twin and does not grow with uptime. The other side of it: it cannot exceed 1800 either, so the bound can no
-longer fail, on a run of any length (README, "Honest limits").
+longer fail, on a run of any length (README, "Limits", the bullet "The sector-age bound catches nothing yet"; the long list is
+[`docs/limits.md`](limits.md)).
 
 ### Not run
 
@@ -310,7 +311,7 @@ twin test holds the deterministic bound. Not fixed: a bidder would need a term f
 
 `pixi run test` (all crates). Brain-specific:
 
-- unit (38 in the library, 3 in the binary: the silent-drone watcher, brain.toml, the drone and mesh numbers): wire
+- unit (46 in the library, 3 in the binary: the silent-drone watcher, brain.toml, the drone and mesh numbers): wire
   (clock shift, order across restarts, drops, the gate), hub (pad numbering, charge timer,
   overbooking, silent drone forgotten), mesh, vehicle (pad fill order, gusts across restarts, takeover state
   across a restart), detector, px4 geo (baylib reference numbers, bc.json against the site), px4 against a scripted PX4 (see below).
@@ -319,7 +320,7 @@ twin test holds the deterministic bound. Not fixed: a bidder would need a term f
   - 30 sim min, loss 5 %, delay 0–0.5 s: never two owners of a sector (22 ownership stretches), every
     sector owned, **≥ 2 airborne** at every moment after the first minute, 8 landings, lowest landing charge
     0.201 (bound 0.18), nobody empty, `health.json` with `stub: false` and `auction_conflicts 0`.
-  - kill d2: every survivor drops it after 5 s and names its sector free, never two owners; a takeover within 1200 s is watched and printed, not required (see "Losing a peer").
+  - kill d2: every survivor drops it after 5 s and names its sector free, never two owners; a takeover within 1200 s is watched and printed, not required (see "Losing a peer"; the test is `a_killed_drone_is_dropped_after_the_liveness_window_and_its_sector_is_named_free`).
   - takeover: `brain --role control` takes d3 over; d3 goes `manual`, gives its sector up, stays in the air;
     every peer logs `human.peer_took_over` within 3 s; after the hand-back d3 owns a sector again 2 s later;
     never two owners.
@@ -353,16 +354,35 @@ send that fails is reported on stderr (the first one, then at most one per 10 s)
 LOCAL_POSITION_NED 20 Hz, GLOBAL_POSITION_INT 5 Hz, BATTERY_STATUS 1 Hz, EXTENDED_SYS_STATE 4 Hz,
 HEARTBEAT 1 Hz; `REQUEST_MESSAGE GPS_GLOBAL_ORIGIN` until the origin arrives;
 `SET_POSITION_TARGET_LOCAL_NED` (position + velocity feed-forward, accel and yaw masked) at every step;
-`DO_SET_MODE` OFFBOARD and `COMPONENT_ARM_DISARM` (each once a second until acknowledged, after at least
-10 setpoints); `NAV_LAND` once. **Reads:** HEARTBEAT (mode, armed, system_status), LOCAL_POSITION_NED,
+`DO_SET_MODE` OFFBOARD and `COMPONENT_ARM_DISARM` after at least 10 setpoints (repeated, see the next paragraph);
+`NAV_LAND` (again after 6 s if PX4 is not landing by then). **Reads:** HEARTBEAT (mode, armed, system_status), LOCAL_POSITION_NED,
 GLOBAL_POSITION_INT, GPS_GLOBAL_ORIGIN, EXTENDED_SYS_STATE (landed state), BATTERY_STATUS, COMMAND_ACK.
 Only component 1 of the first PX4 system heard counts; anything else is ignored.
+**Commands that must be done.** `DO_SET_MODE` OFFBOARD and `COMPONENT_ARM_DISARM` are sent again every second until PX4
+acknowledges them (`COMMAND_ACK` ACCEPTED or IN_PROGRESS) or its HEARTBEAT shows the mode or the armed flag, at most 5 sends in a
+burst. A burst that nobody answers, and a refusal (DENIED, FAILED, UNSUPPORTED and the like), end in 10 s of quiet and one line
+on stderr (`px4 d<N>: PX4 answered ...` or `... did not accept ... in 5 tries`); then a new burst begins, so a drone that cannot
+arm yet (a pre-arm check fails) is asked again, slowly, for as long as the brain wants it to fly. TEMPORARILY_REJECTED is "not
+now": the next send of the burst is the answer. A command that was acknowledged but whose result does not show within 3 s is
+asked again. The acks are kept one per command (a newer one replaces the older), so they cannot pile up. Not repeated by
+this rule: the stream requests (until their data comes), the hand-over to POSCTL (PX4's offboard-loss failsafe acts if it is
+lost). Tested against the scripted PX4 only (`a_command_nobody_answers_is_repeated_in_a_burst_and_not_for_ever` and the five tests
+next to it in `px4/tests.rs`); how a real PX4 answers a refused arming was not flown.
 **Observed stream rates** (`hz[...]` in the trace): HEARTBEAT 1.0, LOCAL_POSITION_NED 20.0,
 GLOBAL_POSITION_INT 4.8-5.0, BATTERY_STATUS 1.0, EXTENDED_SYS_STATE 4.0-4.3 Hz, as requested.
 
-**No decisions before PX4 has been heard.** The drone loop returns without a decision until the body reports
-`ready` (a first position and state from PX4). Before this guard a brain that started first decided on a guess
-(CHARGING to HANDOVER to RETURN).
+**No decisions before PX4 has been heard, and none without a position.** The drone loop returns without a decision until the body
+reports `ready`: PX4 has been heard in the last 3 s, has said where its frame is (GPS_GLOBAL_ORIGIN), and has sent a valid
+position (LOCAL_POSITION_NED with no NaN in it) in the last 3 s. Before this guard a brain that started first decided on a guess
+(CHARGING to HANDOVER to RETURN). A position that stays invalid on a live link (PX4 keeps sending its HEARTBEAT and NaN
+positions while its estimate is invalid) used to leave the last good position standing for ever, so the drone looked healthy
+while frozen; now, 3 s after the last valid position, the drone is not ready: it decides nothing, gossips nothing (its peers
+drop it after the 5 s liveness window and its sector is free to them, see «Losing a peer»), takes no new sector, and says why once
+per cause as `link.not_ready` (`data.why`; level `warn` if it had been ready, `info` at start-up). `link.px4` stays `ok` in this
+case, because the link is alive; the cause is in the event. When a valid position is back it decides again and says
+`link.ready`. Tested against the scripted PX4 only (`a_position_that_stays_invalid_makes_the_vehicle_not_ready_though_the_link_is_alive`,
+`a_drone_whose_position_stays_invalid_stops_gossiping_and_says_why_once`); a PX4 that sends NaN positions was not
+flown, and what PX4 itself does with a drone that stops getting setpoints is its own offboard-loss failsafe (see below).
 
 **Frames.** The brain's SITE frame is the patrol square in local metres (bc: the square starts at world
 (900, 1290); `site.json` hub x/y are `local_m`). `bc.json` pads are in WORLD metres. `Bay::align_site(hub, x,
@@ -396,7 +416,7 @@ brain still waits for a hand-back (observed: crit=true in AUTO_RTL after offboar
 NaN = land here). **Battery:** from the patrol's energy model by default (the SITL battery simulation drains
 by its own rules; the two do not agree, see below); `--px4-battery` takes BATTERY_STATUS instead. After 3 s
 without any message from PX4 the link counts as lost (`link.px4: "lost"`) and the body is not driven until it
-is back; PX4's own offboard-loss failsafe acts meanwhile.
+is back; PX4's own offboard-loss failsafe acts meanwhile. The same holds after 3 s without a valid position on a link that is alive (see «No decisions before PX4 has been heard»).
 
 **Trace:** `BRAIN_PX4_TRACE=1` prints one line per 2 s: message rates, system id, mode, armed, crit, landed
 state, local/global position, EKF origin, site position, battery, engaged/human flags, setpoints streamed and

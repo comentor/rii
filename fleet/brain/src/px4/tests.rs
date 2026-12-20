@@ -1,6 +1,7 @@
 //! The px4 backend against synthetic MAVLink: a scripted PX4 that answers the way PX4 SITL
 //! answers on its onboard link (modes, arming, landed state, local position around its origin).
-//! NOT FLOWN: no real PX4 has been flown by this code.
+//! These tests fly nothing: the PX4 here is a stand-in. What was flown on a real PX4 (SITL, not a flight controller) is
+//! in docs/brain.md, «The px4 backend».
 
 use super::*;
 use std::net::UdpSocket;
@@ -45,7 +46,7 @@ impl Fake {
         let (o, c) = (out.clone(), clock.clone());
         let tx: Tx = Box::new(move |m: &MavMessage| o.lock().unwrap().push(m.clone()));
         let wall = Box::new(move || *c.lock().unwrap());
-        let cfg = Px4Cfg { params: Params::default(), bay: bay(), charge_s: 90.0, min_agl: 30.0, battery_from_px4: false, target_system: 1, link_timeout_s: 3.0 };
+        let cfg = Px4Cfg { params: Params::default(), bay: bay(), charge_s: 90.0, min_agl: 30.0, battery_from_px4: false, target_system: 1, link_timeout_s: 3.0, pos_timeout_s: 3.0 };
         let px4 = Px4::new(cfg, site(), 1, rx.clone(), tx, wall);
         (Fake { rx, out, clock, mode: POSCTL, armed: false, landed: MavLandedState::MAV_LANDED_STATE_ON_GROUND, ned: [0.0; 3] }, px4)
     }
@@ -188,7 +189,7 @@ fn the_corridor_floor_follows_the_highest_ground_under_the_leg() {
     }
 }
 
-/// NOT FLOWN — the whole flight against the scripted PX4.
+/// Not a flight: the whole sortie against the scripted PX4.
 #[test]
 fn a_sortie_against_a_scripted_px4_with_a_person_taking_over_and_handing_back() {
     let (mut f, mut v) = Fake::new();
@@ -373,7 +374,7 @@ fn a_person_landing_by_hand_hands_back_when_disarmed() {
     assert_eq!(v.state().control, Control::Brain);
 }
 
-/// NOT FLOWN — the real UDP link against a fake PX4 socket on localhost.
+/// Not a flight: the real UDP link against a fake PX4 socket on localhost.
 #[test]
 fn the_udp_link_talks_to_a_fake_px4_on_localhost() {
     let port = UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
@@ -585,4 +586,251 @@ fn a_refused_land_command_is_sent_again_and_a_landing_is_left_alone() {
         let (_, out) = step(&f, &mut v, &Command::Land { hub: 0 });
         assert_eq!(nav_lands(&out), 0);
     }
+}
+
+// ───────────────────────────── a position that is not a position ─────────────────────────────
+
+/// PX4 keeps its link up and sends NaN positions while its estimate is invalid. The last good position must not stand for
+/// ever: after `pos_timeout_s` (3 s) without a valid one the vehicle is not ready, with the link still `ok`, and it says why.
+#[test]
+fn a_position_that_stays_invalid_makes_the_vehicle_not_ready_though_the_link_is_alive() {
+    let (mut f, mut v) = Fake::new();
+    step(&f, &mut v, &Command::Idle);
+    f.origin();
+    step(&f, &mut v, &Command::Idle);
+    assert!(v.state().ready && v.state().why_not_ready.is_none());
+
+    // The estimate goes invalid; heartbeats and every other message go on.
+    f.ned = [f64::NAN; 3];
+    for _ in 0..25 {
+        step(&f, &mut v, &Command::Idle);
+    }
+    let st = v.state();
+    assert!(st.ready, "2.6 s without a valid position is within the 3 s: {st:?}");
+    for _ in 0..10 {
+        step(&f, &mut v, &Command::Idle);
+    }
+    let st = v.state();
+    assert_eq!(st.link, "ok", "the link is alive");
+    assert!(!st.ready, "3.6 s without a valid position: {st:?}");
+    let why = st.why_not_ready.clone().expect("a cause is named");
+    assert!(why.contains("no valid position") && why.contains("3 s"), "{why}");
+    // The same words a second later: a drone can say them once.
+    for _ in 0..10 {
+        step(&f, &mut v, &Command::Idle);
+    }
+    assert_eq!(v.state().why_not_ready, Some(why));
+
+    // A valid position is enough to be ready again.
+    f.ned = [0.0; 3];
+    step(&f, &mut v, &Command::Idle);
+    let st = v.state();
+    assert!(st.ready && st.why_not_ready.is_none(), "{st:?}");
+}
+
+/// What the drone does about it: no decision, no gossip (so its peers drop it after `peer_timeout` and its sector is free
+/// to them), no new sector; the cause is said once, and said again as a different one; and when the position is back the
+/// drone decides again.
+#[test]
+fn a_drone_whose_position_stays_invalid_stops_gossiping_and_says_why_once() {
+    use crate::drone::{DroneCfg, DroneCore};
+    use patrol_core::{FleetMsg, Logic};
+
+    fn tick(f: &Fake, core: &mut DroneCore, now: &mut f64, say: bool) -> Vec<FleetMsg> {
+        if say {
+            f.say();
+        }
+        let out = core.tick(*now, 0.1, vec![]);
+        f.tick(0.1);
+        *now += 0.1;
+        out
+    }
+    fn said(core: &DroneCore, kind: &str) -> usize {
+        core.events.iter().filter(|e| e.kind == kind).count()
+    }
+
+    let (mut f, px4) = Fake::new();
+    let cfg = DroneCfg { id: 1, logic: Logic::V2StaleGreedy, params: Params::default(), wind: [0.0; 2], circle_s: 60.0, hub_charging: false, start_t: 0.0, release: None, backend: "px4", profile: None };
+    let mut core = DroneCore::new(cfg, site(), Box::new(px4), 0.0);
+    let mut now = 0.0;
+
+    // PX4 not heard, then heard but without its origin: nothing is decided, each cause is said once (`info`: a start-up).
+    for _ in 0..5 {
+        assert!(tick(&f, &mut core, &mut now, false).is_empty());
+    }
+    for _ in 0..5 {
+        assert!(tick(&f, &mut core, &mut now, true).is_empty());
+    }
+    assert_eq!(said(&core, "link.not_ready"), 2, "{:?}", core.events);
+    assert!(core.events.iter().filter(|e| e.kind == "link.not_ready").all(|e| e.level == "info"), "{:?}", core.events);
+    assert!(!core.state().ready && core.state().link == "ok", "the telemetry's link is this state: {:?}", core.state());
+
+    // On the pad, then up under OFFBOARD until the drone owns a sector.
+    f.origin();
+    for _ in 0..30 {
+        tick(&f, &mut core, &mut now, true);
+    }
+    assert_eq!(said(&core, "link.ready"), 1);
+    f.mode = OFFBOARD;
+    f.armed = true;
+    for _ in 0..5 {
+        tick(&f, &mut core, &mut now, true);
+    }
+    f.landed = MavLandedState::MAV_LANDED_STATE_IN_AIR;
+    f.ned = [0.0, 0.0, -60.0];
+    let mut owned = None;
+    for _ in 0..100 {
+        tick(&f, &mut core, &mut now, true);
+        owned = core.brain.claim().filter(|c| c.owned);
+        if owned.is_some() {
+            break;
+        }
+    }
+    let owned = owned.unwrap_or_else(|| panic!("no sector after take-off: phase {:?}, {:?}", core.brain.phase(), core.events));
+    let gossip: Vec<FleetMsg> = (0..20).flat_map(|_| tick(&f, &mut core, &mut now, true)).collect();
+    assert!(gossip.iter().any(|m| m.sector.map(|c| c.sector) == Some(owned.sector)), "it gossips its sector while it knows where it is");
+
+    // The position goes invalid; the link does not. Within the timeout the drone goes on.
+    let last_valid = now - 0.1;
+    f.ned = [f64::NAN; 3];
+    let early: Vec<FleetMsg> = (0..25).flat_map(|_| tick(&f, &mut core, &mut now, true)).collect();
+    assert!(!early.is_empty() && said(&core, "link.not_ready") == 2, "2.5 s are within the timeout");
+    // Past it: nothing is decided and nothing is gossiped, and the cause is said once, as a warning (the drone was ready).
+    let mut after = vec![];
+    let mut stopped_at = None;
+    for _ in 0..150 {
+        let out = tick(&f, &mut core, &mut now, true);
+        if stopped_at.is_none() && said(&core, "link.not_ready") == 3 {
+            stopped_at = Some(now - 0.1 - last_valid);
+        }
+        if stopped_at.is_some() {
+            after.extend(out);
+        }
+    }
+    let stopped_at = stopped_at.expect("the drone never said it had lost its position");
+    assert!((3.0..=3.6).contains(&stopped_at), "said {stopped_at:.1} s after the last valid position");
+    assert!(after.is_empty(), "no gossip after the timeout: {after:?}");
+    assert_eq!(said(&core, "link.not_ready"), 3, "said once: {:?}", core.events);
+    let e = core.events.iter().rev().find(|e| e.kind == "link.not_ready").unwrap();
+    assert!(e.level == "warn" && e.data["why"].as_str().is_some_and(|w| w.contains("no valid position")), "{e:?}");
+    assert_eq!(core.brain.claim(), Some(owned), "no new sector, no change of the old one: nothing was decided");
+    let st = core.state();
+    assert!(!st.ready && st.link == "ok" && st.why_not_ready.is_some(), "{st:?}");
+
+    // The position is back: the drone decides and gossips again, and says so once.
+    f.ned = [0.0, 0.0, -60.0];
+    let back: Vec<FleetMsg> = (0..20).flat_map(|_| tick(&f, &mut core, &mut now, true)).collect();
+    assert!(!back.is_empty());
+    assert_eq!(said(&core, "link.ready"), 2);
+}
+
+// ───────────────────────────── commands that must be done ─────────────────────────────
+
+impl Fake {
+    fn ack(&self, command: MavCmd, result: MavResult) {
+        self.push(MavMessage::COMMAND_ACK(COMMAND_ACK_DATA { command, result }));
+    }
+}
+
+/// A scripted PX4 with its origin and the first nine setpoints of a take-off behind it: the next step is the tenth, and the
+/// brain asks for OFFBOARD in it.
+fn about_to_engage() -> (Fake, Px4) {
+    let (f, mut v) = Fake::new();
+    step(&f, &mut v, &Command::Idle);
+    f.origin();
+    step(&f, &mut v, &Command::Idle);
+    for _ in 0..9 {
+        let (_, out) = step(&f, &mut v, &Command::Takeoff { agl: 60.0 });
+        assert!(commands(&out).iter().all(|(k, _)| *k != MavCmd::MAV_CMD_DO_SET_MODE), "not before ten setpoints");
+    }
+    (f, v)
+}
+
+/// Runs `n` take-off steps and says in which of them `which` went out (the step's start, wall seconds).
+fn sends_of(f: &Fake, v: &mut Px4, n: usize, which: impl Fn(&(MavCmd, [f32; 2])) -> bool) -> Vec<f64> {
+    let mut at = vec![];
+    for _ in 0..n {
+        let t = *f.clock.lock().unwrap();
+        let (_, out) = step(f, v, &Command::Takeoff { agl: 60.0 });
+        at.extend(commands(&out).iter().filter(|c| which(c)).map(|_| t));
+    }
+    at
+}
+
+fn set_mode_offboard(c: &(MavCmd, [f32; 2])) -> bool {
+    c.0 == MavCmd::MAV_CMD_DO_SET_MODE && c.1[1] == MAIN_OFFBOARD as f32
+}
+
+/// Nobody answers: the command is repeated, a burst of `ASK_TRIES` a second apart, not for ever; then quiet, one line on
+/// stderr, and a new burst.
+#[test]
+fn a_command_nobody_answers_is_repeated_in_a_burst_and_not_for_ever() {
+    let (f, mut v) = about_to_engage();
+    let first = sends_of(&f, &mut v, 140, set_mode_offboard);
+    assert_eq!(first.len(), ASK_TRIES as usize, "a burst, then quiet: {first:?}");
+    assert!(first.windows(2).all(|w| (0.99..=1.2).contains(&(w[1] - w[0]))), "about a second apart: {first:?}");
+    assert!(v.last_problem.as_deref().is_some_and(|p| p.contains("MAV_CMD_DO_SET_MODE") && p.contains("did not accept")), "{:?}", v.last_problem);
+    // The quiet is over after ASK_QUIET_S: the next burst.
+    let later = sends_of(&f, &mut v, 40, set_mode_offboard);
+    assert!(!later.is_empty(), "asked again after the quiet");
+}
+
+/// The arming command goes by the same rule.
+#[test]
+fn the_arming_command_is_repeated_in_a_burst_too() {
+    let (mut f, mut v) = about_to_engage();
+    f.mode = OFFBOARD;
+    let arms = |c: &(MavCmd, [f32; 2])| c.0 == MavCmd::MAV_CMD_COMPONENT_ARM_DISARM && c.1[0] == 1.0;
+    let sent = sends_of(&f, &mut v, 140, arms);
+    assert_eq!(sent.len(), ASK_TRIES as usize, "{sent:?}");
+    // PX4 arms: nothing more is sent.
+    f.armed = true;
+    assert!(sends_of(&f, &mut v, 200, arms).is_empty());
+}
+
+/// An acknowledged command is not sent again at once (PX4 has it); if its result does not show, it is asked again later.
+#[test]
+fn an_acknowledged_command_waits_for_its_result_and_is_asked_again_if_it_does_not_show() {
+    let (f, mut v) = about_to_engage();
+    assert_eq!(sends_of(&f, &mut v, 1, set_mode_offboard).len(), 1);
+    f.ack(MavCmd::MAV_CMD_DO_SET_MODE, MavResult::MAV_RESULT_ACCEPTED);
+    assert!(sends_of(&f, &mut v, 25, set_mode_offboard).is_empty(), "accepted: nothing for the next 2.5 s");
+    assert!(!sends_of(&f, &mut v, 15, set_mode_offboard).is_empty(), "the mode never showed: asked again");
+}
+
+/// A refusal is said, and the command is not sent again for ASK_QUIET_S.
+#[test]
+fn a_refused_command_is_said_and_left_alone_for_a_while() {
+    let (f, mut v) = about_to_engage();
+    assert_eq!(sends_of(&f, &mut v, 1, set_mode_offboard).len(), 1);
+    f.ack(MavCmd::MAV_CMD_DO_SET_MODE, MavResult::MAV_RESULT_DENIED);
+    assert!(sends_of(&f, &mut v, 90, set_mode_offboard).is_empty(), "9 s of quiet");
+    let said = v.last_problem.clone().unwrap_or_default();
+    assert!(said.contains("MAV_CMD_DO_SET_MODE") && said.contains("MAV_RESULT_DENIED"), "{said}");
+    assert!(!sends_of(&f, &mut v, 30, set_mode_offboard).is_empty(), "asked again after the quiet");
+}
+
+/// "Not now" is no refusal: the next try of the burst is the answer to it.
+#[test]
+fn a_command_that_is_temporarily_rejected_is_tried_again_at_the_usual_pace() {
+    let (f, mut v) = about_to_engage();
+    assert_eq!(sends_of(&f, &mut v, 1, set_mode_offboard).len(), 1);
+    f.ack(MavCmd::MAV_CMD_DO_SET_MODE, MavResult::MAV_RESULT_TEMPORARILY_REJECTED);
+    assert_eq!(sends_of(&f, &mut v, 12, set_mode_offboard).len(), 1, "asked again a second later");
+    assert!(v.last_problem.is_none());
+}
+
+/// Acks must not pile up: PX4 answers every command, and the brain asks for streams all the time.
+#[test]
+fn acks_are_kept_one_per_command_and_cannot_grow() {
+    let mut h = Heard::default();
+    let ap = MavHeader { system_id: 1, component_id: 1, sequence: 0 };
+    h.feed(&ap, &MavMessage::HEARTBEAT(HEARTBEAT_DATA { autopilot: MavAutopilot::MAV_AUTOPILOT_PX4, ..Default::default() }), 0.0);
+    for i in 0..10_000 {
+        let command = [MavCmd::MAV_CMD_DO_SET_MODE, MavCmd::MAV_CMD_COMPONENT_ARM_DISARM, MavCmd::MAV_CMD_SET_MESSAGE_INTERVAL][i % 3];
+        let result = if i < 9_990 { MavResult::MAV_RESULT_DENIED } else { MavResult::MAV_RESULT_ACCEPTED };
+        h.feed(&ap, &MavMessage::COMMAND_ACK(COMMAND_ACK_DATA { command, result }), i as f64);
+    }
+    assert_eq!(h.acks.len(), 3, "{:?}", h.acks);
+    assert!(h.acks.iter().all(|(_, r)| *r == MavResult::MAV_RESULT_ACCEPTED), "the latest answer stands: {:?}", h.acks);
 }

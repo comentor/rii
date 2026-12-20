@@ -363,12 +363,7 @@ impl Body {
         m
     }
 
-    /// `dt` more seconds on the pad; true when that finished the charge.
-    pub fn charge_tick(&mut self, dt: f64, charge_s: f64) -> bool {
-        self.charge_tick_to(dt, charge_s, 1.0)
-    }
-
-    /// Like [`Body::charge_tick`], but the charge ends at `to` (a fraction; 1.0 is full).
+    /// `dt` more seconds on the pad, ending the charge at `to` (a fraction; 1.0 is full); true when that finished the charge.
     pub fn charge_tick_to(&mut self, dt: f64, charge_s: f64, to: f64) -> bool {
         self.charge_t += dt;
         if self.charge_t >= charge_s && self.battery < to {
