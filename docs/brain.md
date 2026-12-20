@@ -219,8 +219,8 @@ What the real brain changes in the numbers, not in the verdicts:
 - The canary's `sector_age_p95` of `boat-good` is 1636–1689, near the ceiling of 1800 that the rolling window sets. `brain-v2`
   reads about 910 after one sortie. The bound `sector_age_p95 ≤ 1800` cannot fail (`payloads/fleet-policy.toml`, "HONEST NOTE").
 - A sortie that ends within 600 sim s of the process start reports no `sector_age_p95`. Over runs 2 to 5 that happened once per run: drone 4's first sortie under
-  the release the demo starts on (landing charge 0.491), before any rollout. No report that a gate judged lacked it. Because the policy requires the
-  number, such a report would be red; see `docs/limits.md`.
+  the release the demo starts on (landing charge 0.491), before any rollout. No report that a gate judged lacked it. The releases required the number
+  then; they no longer do, so such a report is not red for its lack (`docs/limits.md`).
 
 ### Timeouts, measured
 

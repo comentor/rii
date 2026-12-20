@@ -120,6 +120,23 @@ fn calm_air_v1_decides_as_in_the_twin() {
     same(lockstep(vec![Logic::V1Lawnmower; 4], [0.0, 0.0], 3));
 }
 
+/// The first sortie of a brain process can end before the freshness period (600 s) is over and then reports no
+/// `sector_age_p95`. Its bound (`payloads/fleet-policy.toml`) cannot fail on 30-minute runs, so no brain release
+/// requires the number: such a report is not red, and the number stays in the report wherever it is measured.
+#[test]
+fn a_report_without_sector_age_is_not_red_under_the_brain_releases() {
+    for release in ["brain-v1", "brain-v2", "brain-v3"] {
+        let m = rii_proto::read_project(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../payloads").join(release)).expect("the release reads");
+        assert!(m.health.contains_key("sector_age_p95"), "{release}: the number keeps its bound and so its line in the report");
+        // Every other bounded number sits on its bound, which is inside it.
+        let mut numbers: std::collections::BTreeMap<String, Option<f64>> =
+            m.health.iter().map(|(k, b)| (k.clone(), Some(b.min.or(b.max).unwrap_or(0.0)))).collect();
+        numbers.insert("sector_age_p95".into(), None);
+        let e = rii_proto::evaluate(&numbers, &m.health, &m.require);
+        assert!(e.red.is_none(), "{release}: a report without sector_age_p95 is red: {:?}", e.red);
+    }
+}
+
 /// What a drone reports after a sortie must hold every number the brain releases ask for (`require` in
 /// `payloads/brain-v2/pixi.toml`): a number that is required and missing is a red report. The real brain left out
 /// `empty_battery_landings` (the twin has it), so under the rii agent `demo-three` rolled v2 and a good model back.

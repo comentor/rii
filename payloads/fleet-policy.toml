@@ -19,6 +19,8 @@ empty_battery_landings = { max = 0 }
 # exceed 1800, and on the Nanaimo site a 30-minute run reaches that ceiling for the starting logic (v1, steady
 # 5 m/s from NE) and gets close for v2 (1591 s worst in 80 runs). No value below 1800 separates a good brain from
 # a bad one on a run this short; 1550 and 1700 were tried and both failed v1. The number is still reported.
+# No release requires it: a sortie that ends within 600 sim s of the brain's start reports no age, and a required
+# number that is missing makes the report red. Missing, it shows as skipped.
 # To make it a real gate: judge it on runs of 60 minutes or more, or measure it over a longer window.
 sector_age_p95 = { max = 1800 }
 # Fact minus forecast of the charge for the way home, worst return of the sortie, share of the
