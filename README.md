@@ -19,6 +19,12 @@ to its previous release by itself. The map is a replay of a twin run and says so
 Government Licence - Canada. Contains information licenced under the Open Government Licence - Nanaimo. Contains modified
 Copernicus Sentinel data 2025.
 
+![The whole demo-three on mission control, 8 times faster: seven rollouts, their verdicts in the history, the drones in flight](docs/img/demo-three.webp)
+
+The whole `demo-three` on today's tree, recorded from mission control in a headless browser on one Mac and sped up 8 times
+(about 9 minutes in 70 s): the seven rollouts get their verdicts in the history, and the drones fly live over Zenoh. From the
+environment layer on, the log panel is covered: it prints local paths.
+
 ## Run the demo (5 minutes)
 
 ```
