@@ -7,6 +7,7 @@
 //! and with no network; the perception releases (payloads/perception-*) are the same path with
 //! numpy and onnxruntime in it (`pixi run demo-three`, docs/rii.md).
 
+mod common;
 use rii::{rollout, Device, Fleet, RolloutOpts};
 use rii_agent::{find_pixi, serve, AgentCfg};
 use rii_proto::{pack, Kind};
@@ -62,9 +63,9 @@ fn calls(log: &Path) -> Vec<String> {
 async fn agent(dir: &Path, name: &str, kind: Kind, index: u32, pixi: &Path) -> Device {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    let cfg = AgentCfg { name: name.into(), kind, root: dir.join(name), token: TOKEN.into(), index, keep: 3, pixi: pixi.to_path_buf(), hubs: vec![], reconcile_ms: 0 };
+    let cfg = AgentCfg { name: name.into(), kind, root: dir.join(name), token: TOKEN.into(), index, keep: 3, pixi: pixi.to_path_buf(), hubs: vec![], reconcile_ms: 0, operator_keys: common::operator_keys(), fleet: common::FLEET.into(), enrolled: common::enrolment_of(&dir.join(name)) };
     tokio::spawn(async move { serve(listener, cfg).await.unwrap() });
-    Device { name: name.into(), url, kind, index }
+    Device { name: name.into(), url, kind, index, pubkey: common::enrol(name, &dir.join(name)) }
 }
 
 /// The payload's own word on where it runs, once it reports under `release`.
@@ -86,7 +87,7 @@ async fn every_release_gets_its_own_environment_and_a_rollback_calls_no_pixi() {
     let tmp = TempDir::new().unwrap();
     let (pixi, log) = pixi_with_log(tmp.path());
     let d1 = agent(tmp.path(), "d1", Kind::Drone, 1, &pixi).await;
-    let fleet = Fleet::new(tmp.path().to_path_buf(), vec![d1.clone()], TOKEN.into());
+    let fleet = common::fleet(tmp.path().to_path_buf(), vec![d1.clone()], TOKEN.into());
     let releases = tmp.path().join("d1/releases");
 
     let (a_bytes, a) = pack(&project(tmp.path(), "a", "0.25", "")).unwrap();
@@ -133,7 +134,7 @@ async fn locked_refuses_a_lock_that_does_not_match_the_manifest_and_the_old_payl
     let tmp = TempDir::new().unwrap();
     let (pixi, log) = pixi_with_log(tmp.path());
     let d1 = agent(tmp.path(), "d1", Kind::Drone, 1, &pixi).await;
-    let fleet = Fleet::new(tmp.path().to_path_buf(), vec![d1.clone()], TOKEN.into());
+    let fleet = common::fleet(tmp.path().to_path_buf(), vec![d1.clone()], TOKEN.into());
     let (a_bytes, a) = pack(&project(tmp.path(), "a", "0.25", "")).unwrap();
     fleet.send_release(&d1, &a_bytes, &a, true).await.unwrap();
     reported_prefix(&fleet, &d1, &a).await;
@@ -159,7 +160,7 @@ async fn a_canary_whose_environment_is_refused_stops_the_rollout_and_nobody_else
     for i in 1..=3 {
         devices.push(agent(tmp.path(), &format!("d{i}"), Kind::Drone, i, &pixi).await);
     }
-    let fleet = Fleet::new(tmp.path().to_path_buf(), devices, TOKEN.into());
+    let fleet = common::fleet(tmp.path().to_path_buf(), devices, TOKEN.into());
     let (a_bytes, a) = pack(&project(tmp.path(), "a", "0.25", "")).unwrap();
     for d in fleet.drones() {
         fleet.send_release(d, &a_bytes, &a, true).await.unwrap();

@@ -2,6 +2,7 @@
 //! middle of the waves, an agent that restarts, a state file that is corrupt, a payload that crashes.
 //! Real agents on localhost, as in fleet.rs.
 
+mod common;
 use rii::{rollout, Device, Fleet, RolloutOpts};
 use rii_agent::{find_pixi, serve, AgentCfg};
 use rii_proto::{pack, Kind};
@@ -55,14 +56,14 @@ fn project(dir: &Path, name: &str, charge: &str) -> PathBuf {
 }
 
 fn cfg(dir: &Path, name: &str, kind: Kind, index: u32) -> AgentCfg {
-    AgentCfg { name: name.into(), kind, root: dir.join(name), token: TOKEN.into(), index, keep: 3, pixi: find_pixi(None), hubs: vec![], reconcile_ms: 0 }
+    AgentCfg { name: name.into(), kind, root: dir.join(name), token: TOKEN.into(), index, keep: 3, pixi: find_pixi(None), hubs: vec![], reconcile_ms: 0, operator_keys: common::operator_keys(), fleet: common::FLEET.into(), enrolled: common::enrolment_of(&dir.join(name)) }
 }
 
 /// An agent on a free port; the task handle lets a test take it away.
 async fn agent_task(c: AgentCfg) -> (Device, JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    let d = Device { name: c.name.clone(), url, kind: c.kind, index: c.index };
+    let d = Device { name: c.name.clone(), url, kind: c.kind, index: c.index, pubkey: common::enrol(&c.name, &c.root) };
     (d, tokio::spawn(async move { serve(listener, c).await.unwrap() }))
 }
 
@@ -80,7 +81,7 @@ async fn fleet_of(tmp: &TempDir, n: u32) -> (Fleet, String) {
     for i in 1..=n {
         devices.push(agent(tmp.path(), &format!("d{i}"), Kind::Drone, i).await);
     }
-    let fleet = Fleet::new(tmp.path().to_path_buf(), devices, TOKEN.into());
+    let fleet = common::fleet(tmp.path().to_path_buf(), devices, TOKEN.into());
     let (bytes, id) = pack(&project(tmp.path(), "good", "0.25")).unwrap();
     for d in fleet.drones() {
         fleet.send_release(d, &bytes, &id, true).await.unwrap();
@@ -142,7 +143,7 @@ async fn an_error_in_the_second_wave_rolls_the_canary_back() {
         devices.push(d);
         tasks.push(t);
     }
-    let fleet = Fleet::new(tmp.path().to_path_buf(), devices, TOKEN.into());
+    let fleet = common::fleet(tmp.path().to_path_buf(), devices, TOKEN.into());
     let (bytes, good) = pack(&project(tmp.path(), "good", "0.25")).unwrap();
     for d in fleet.drones() {
         fleet.send_release(d, &bytes, &good, true).await.unwrap();
@@ -201,7 +202,7 @@ async fn a_restarted_agent_stops_the_payload_its_predecessor_left() {
     let tmp = TempDir::new().unwrap();
     let c = cfg(tmp.path(), "d1", Kind::Drone, 1);
     let (d1, task) = agent_task(c.clone()).await;
-    let fleet = Fleet::new(tmp.path().to_path_buf(), vec![d1.clone()], TOKEN.into());
+    let fleet = common::fleet(tmp.path().to_path_buf(), vec![d1.clone()], TOKEN.into());
     let (b, id) = pack(&project(tmp.path(), "good", "0.25")).unwrap();
     fleet.send_release(&d1, &b, &id, true).await.unwrap();
     let pids = tmp.path().join("d1/pids.txt");
@@ -220,7 +221,7 @@ async fn a_restarted_agent_stops_the_payload_its_predecessor_left() {
     let second = std::fs::read_to_string(&pids).unwrap().lines().nth(1).unwrap().to_string();
     until("the orphan to be gone", || !alive(&first)).await;
     assert!(alive(&second));
-    let fleet2 = Fleet::new(tmp.path().to_path_buf(), vec![d1b.clone()], TOKEN.into());
+    let fleet2 = common::fleet(tmp.path().to_path_buf(), vec![d1b.clone()], TOKEN.into());
     assert_eq!(fleet2.state(&d1b).await.unwrap().release.as_deref(), Some(id.as_str()));
 }
 
@@ -237,7 +238,7 @@ async fn a_corrupt_or_empty_history_is_an_error_state_not_an_empty_device() {
         fleet.post(&d1, "/stop").await.unwrap();
         std::fs::write(tmp.path().join("d1/history.json"), bad).unwrap();
         let d1b = agent(tmp.path(), "d1", Kind::Drone, 1).await;
-        let fleet2 = Fleet::new(tmp.path().to_path_buf(), vec![d1b.clone()], TOKEN.into());
+        let fleet2 = common::fleet(tmp.path().to_path_buf(), vec![d1b.clone()], TOKEN.into());
         tokio::time::sleep(Duration::from_millis(500)).await;
         let s = fleet2.state(&d1b).await.unwrap();
         assert!(s.error.as_deref().unwrap_or("").contains("history.json"), "history {bad:?}: {:?}", s.error);
@@ -258,7 +259,7 @@ async fn releases_on_disk_with_no_history_file_is_an_error_too() {
     fleet.post(&d1, "/stop").await.unwrap();
     std::fs::remove_file(tmp.path().join("d1/history.json")).unwrap();
     let d1b = agent(tmp.path(), "d1", Kind::Drone, 1).await;
-    let s = Fleet::new(tmp.path().to_path_buf(), vec![d1b.clone()], TOKEN.into()).state(&d1b).await.unwrap();
+    let s = common::fleet(tmp.path().to_path_buf(), vec![d1b.clone()], TOKEN.into()).state(&d1b).await.unwrap();
     assert!(s.error.as_deref().unwrap_or("").contains("missing"), "{:?}", s.error);
     assert_eq!(s.release, None);
 }
@@ -267,7 +268,7 @@ async fn releases_on_disk_with_no_history_file_is_an_error_too() {
 async fn a_crashed_payload_is_not_docked_and_a_deliberate_stop_is() {
     let tmp = TempDir::new().unwrap();
     let d1 = agent(tmp.path(), "d1", Kind::Drone, 1).await;
-    let fleet = Fleet::new(tmp.path().to_path_buf(), vec![d1.clone()], TOKEN.into());
+    let fleet = common::fleet(tmp.path().to_path_buf(), vec![d1.clone()], TOKEN.into());
     // A payload that says it is on the pad, then dies.
     let crash = "#!/bin/sh\necho 1 > \"$RII_WORK/docked\"\nsleep 0.3\nexit 1\n";
     let (b, id) = pack(&project_with(tmp.path(), "crash", crash, "0.25", "")).unwrap();

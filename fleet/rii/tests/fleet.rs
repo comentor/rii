@@ -2,6 +2,7 @@
 //! releases in a temporary folder. The payload is a shell script that reports health like a brain
 //! would: the landing charge comes from the release, the false alarms from the current model.
 
+mod common;
 use rii::{rollout, Device, Fleet, RolloutOpts};
 use rii_agent::{find_pixi, serve, AgentCfg};
 use rii_proto::{pack, Kind};
@@ -50,9 +51,9 @@ false_alarms = { max = 2 }
 async fn agent(dir: &Path, name: &str, kind: Kind, index: u32) -> Device {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    let cfg = AgentCfg { name: name.into(), kind, root: dir.join(name), token: TOKEN.into(), index, keep: 3, pixi: find_pixi(None), hubs: vec![], reconcile_ms: 0 };
+    let cfg = AgentCfg { name: name.into(), kind, root: dir.join(name), token: TOKEN.into(), index, keep: 3, pixi: find_pixi(None), hubs: vec![], reconcile_ms: 0, operator_keys: common::operator_keys(), fleet: common::FLEET.into(), enrolled: common::enrolment_of(&dir.join(name)) };
     tokio::spawn(async move { serve(listener, cfg).await.unwrap() });
-    Device { name: name.into(), url, kind, index }
+    Device { name: name.into(), url, kind, index, pubkey: common::enrol(name, &dir.join(name)) }
 }
 
 /// One hub and `drones` drones, every drone already flying the `good` project.
@@ -61,7 +62,7 @@ async fn fleet(tmp: &TempDir, drones: u32) -> (Fleet, PathBuf, String) {
     for i in 1..=drones {
         devices.push(agent(tmp.path(), &format!("d{i}"), Kind::Drone, i).await);
     }
-    let fleet = Fleet::new(tmp.path().to_path_buf(), devices, TOKEN.into());
+    let fleet = common::fleet(tmp.path().to_path_buf(), devices, TOKEN.into());
     let good = project(tmp.path(), "good", "0.25");
     let (bytes, id) = pack(&good).unwrap();
     for d in fleet.drones() {
@@ -432,7 +433,7 @@ async fn a_rollout_that_stops_before_its_first_wave_leaves_a_failed_record_with_
 async fn a_rollout_on_a_fleet_without_drones_leaves_a_failed_record() {
     let tmp = TempDir::new().unwrap();
     let hub = agent(tmp.path(), "hub", Kind::Hub, 0).await;
-    let fleet = Fleet::new(tmp.path().to_path_buf(), vec![hub], TOKEN.into());
+    let fleet = common::fleet(tmp.path().to_path_buf(), vec![hub], TOKEN.into());
     let good = project(tmp.path(), "good", "0.25");
     let e = rollout(&fleet, &opts(good, None)).await.unwrap_err();
     assert!(format!("{e:#}").contains("no drones"), "{e:#}");

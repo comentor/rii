@@ -11,6 +11,7 @@
 //! control (`fleet/rii-ui/src/term.rs`, `PRESETS`) and `scripts/demo-three.sh`. Every verdict is
 //! asserted, so a change to the brain, the policy, the site or the rollout that breaks the story fails here.
 
+mod common;
 use rii::{rollout, Device, Fleet, RolloutOpts};
 use rii_proto::Kind;
 use std::path::{Path, PathBuf};
@@ -182,11 +183,27 @@ async fn world() -> World {
     let url = |n: &str| format!("http://127.0.0.1:{}", ports[n]);
     let mut agents = Agents(vec![]);
     let mut devices = vec![];
+    // The agents are separate processes: they are given the operator's public key and a fleet file with the devices' keys.
+    let op_pub = tmp.path().join("operator.pub");
+    std::fs::write(&op_pub, format!("{}\n", common::operator_keys().join("\n"))).unwrap();
+    let mut fleet_file = String::new();
+    let mut keys = std::collections::BTreeMap::new();
+    for n in ["hub-beach", "hub-hill", "d1", "d2", "d3", "d4"] {
+        let k = common::enrol(n, &tmp.path().join(n)).unwrap();
+        fleet_file.push_str(&format!("[[device]]\nname = \"{n}\"\npubkey = \"{k}\"\n"));
+        keys.insert(n, k);
+    }
+    let fleet_path = tmp.path().join("fleet.toml");
+    std::fs::write(&fleet_path, fleet_file).unwrap();
     for (name, kind, index) in [("hub-beach", Kind::Hub, 0u32), ("hub-hill", Kind::Hub, 0), ("d1", Kind::Drone, 1), ("d2", Kind::Drone, 2), ("d3", Kind::Drone, 3), ("d4", Kind::Drone, 4)] {
         let mut c = Command::new(bin("rii-agent"));
         c.args(["--name", name, "--kind", if kind == Kind::Hub { "hub" } else { "drone" }, "--index", &index.to_string()])
             .args(["--listen", &format!("127.0.0.1:{}", ports[name]), "--root"])
             .arg(tmp.path().join(name))
+            .arg("--operator-keys")
+            .arg(&op_pub)
+            .arg("--fleet-file")
+            .arg(&fleet_path)
             .env("RII_TOKEN", TOKEN)
             .env("RII_TWIN", bin("twin"))
             .env("RII_SITE", &site)
@@ -199,10 +216,10 @@ async fn world() -> World {
             c.args(["--hub", &format!("{home}={}", url(home)), "--hub", &format!("{other}={}", url(other))]);
         }
         agents.0.push(c.spawn().expect("cannot start rii-agent"));
-        devices.push(Device { name: name.into(), url: url(name), kind, index });
+        devices.push(Device { name: name.into(), url: url(name), kind, index, pubkey: Some(keys[name].clone()) });
     }
     tokio::time::sleep(Duration::from_secs(1)).await;
-    World { _tmp: tmp, agents, fleet: Fleet::new(PathBuf::from("."), devices, TOKEN.into()), site, _one: one }
+    World { _tmp: tmp, agents, fleet: common::fleet(PathBuf::from("."), devices, TOKEN.into()), site, _one: one }
 }
 
 impl World {

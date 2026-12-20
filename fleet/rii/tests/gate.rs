@@ -78,7 +78,7 @@ async fn proxy(target: String, log: Log) -> String {
         let pq = parts.uri.path_and_query().map(|x| x.to_string()).unwrap_or_default();
         p.log.lock().unwrap().push((format!("{} {pq}", parts.method), body.len()));
         let mut r = p.http.request(parts.method, format!("{}{pq}", p.target)).body(body.to_vec());
-        for name in ["authorization", "content-type"] {
+        for name in ["authorization", "content-type", "x-rii-command"] {
             if let Some(v) = parts.headers.get(name) {
                 r = r.header(name, v);
             }
@@ -105,9 +105,9 @@ async fn hub(dir: &Path, name: &str) -> Hub {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", l.local_addr().unwrap());
     let root = dir.join(name);
-    let cfg = AgentCfg { name: name.into(), kind: Kind::Hub, root: root.clone(), token: TOKEN.into(), index: 0, keep: 3, pixi: find_pixi(None), hubs: vec![], reconcile_ms: 0 };
+    let cfg = AgentCfg { name: name.into(), kind: Kind::Hub, root: root.clone(), token: TOKEN.into(), index: 0, keep: 3, pixi: find_pixi(None), hubs: vec![], reconcile_ms: 0, operator_keys: common::operator_keys(), fleet: common::FLEET.into(), enrolled: common::enrolment_of(&root) };
     let task = tokio::spawn(async move { serve(l, cfg).await.unwrap() });
-    Hub { dev: Device { name: name.into(), url, kind: Kind::Hub, index: 0 }, root, task }
+    Hub { dev: Device { name: name.into(), url, kind: Kind::Hub, index: 0, pubkey: common::enrol(name, &root) }, root, task }
 }
 
 struct Drone {
@@ -121,11 +121,11 @@ async fn drone(dir: &Path, name: &str, index: u32, hubs: &[&Hub]) -> Drone {
     let real = format!("http://{}", l.local_addr().unwrap());
     let root = dir.join(name);
     let hubs = hubs.iter().map(|h| HubRef { name: h.dev.name.clone(), url: h.dev.url.clone() }).collect();
-    let cfg = AgentCfg { name: name.into(), kind: Kind::Drone, root: root.clone(), token: TOKEN.into(), index, keep: 3, pixi: find_pixi(None), hubs, reconcile_ms: 100 };
+    let cfg = AgentCfg { name: name.into(), kind: Kind::Drone, root: root.clone(), token: TOKEN.into(), index, keep: 3, pixi: find_pixi(None), hubs, reconcile_ms: 100, operator_keys: common::operator_keys(), fleet: common::FLEET.into(), enrolled: common::enrolment_of(&root) };
     tokio::spawn(async move { serve(l, cfg).await.unwrap() });
     let log: Log = Arc::default();
     let url = proxy(real, log.clone()).await;
-    Drone { dev: Device { name: name.into(), url, kind: Kind::Drone, index }, root, log }
+    Drone { dev: Device { name: name.into(), url, kind: Kind::Drone, index, pubkey: common::enrol(name, &root) }, root, log }
 }
 
 /// Two hubs and `n` drones (odd drones have hub-a as their home hub, even ones hub-b), all flying `good`
@@ -150,7 +150,7 @@ async fn world_n(n: u32) -> World {
     }
     let mut devices = vec![a.dev.clone(), b.dev.clone()];
     devices.extend(drones.iter().map(|d| d.dev.clone()));
-    let fleet = Fleet::new(tmp.path().to_path_buf(), devices, TOKEN.into());
+    let fleet = common::fleet(tmp.path().to_path_buf(), devices, TOKEN.into());
     let (bytes, good) = pack(&project(tmp.path(), "good", "0.25", "")).unwrap();
     for d in &drones {
         fleet.send_release(&d.dev, &bytes, &good, true).await.unwrap();
