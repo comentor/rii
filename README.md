@@ -14,7 +14,7 @@ implementation, tests and investigation ([Authorship](#authorship)).
 ![Mission control: the Nanaimo map with the four drones and their sectors, the six devices, and rollout #4 rolled back by its canary](docs/img/mission-control.jpg)
 
 Mission control (`pixi run ui`) after four rollouts of an earlier `demo-three` with a stand-in brain, so its numbers differ from
-today's. In rollout #4 the canary d1 found its health red under a new model (`false_alarms` 13.3, the bound is 2) and went back
+today's. In rollout #4 the canary d1 found its health red under a new model (`false_alarms` 13.3, over its bound in `payloads/fleet-policy.toml`) and went back
 to its previous release by itself. The map is a replay of a twin run and says so. Contains information licensed under the Open
 Government Licence - Canada. Contains information licenced under the Open Government Licence - Nanaimo. Contains modified
 Copernicus Sentinel data 2025.
@@ -46,7 +46,7 @@ What is real and what is not:
 |---|---|---|---|---|---|
 | Fleet manager: CLI, agents, hubs, pull rollouts, rollback | real processes, HTTP, `pixi install --locked` | | | `pixi run test`: 284 Rust tests passed in 962 s, one run on a Mac (log not in the repo) | any device that is not a laptop |
 | The brain: auctions, energy rule, Zenoh | one process per drone | kinematic body; battery and wind are the twin's | | three drones in PX4 SITL for 15 min, once (`docs/brain.md`, "What the box runs showed") | longer runs, more than three drones |
-| Pre-flight | the twin, own code | wind, boats, mail loss | its boat detector draws from measured rates | `the_stress_scenario_catches_v3_and_passes_v2_and_v1` | |
+| Pre-flight | the twin, own code | the canary layout (the release as one drone, the old logic on the rest) in the policy's wind and gusts, and the whole fleet on the release under a steady wind from each of 8 compass points | | `the_stress_scenario_catches_v3_and_passes_v2_and_v1` | boats (a code release flies none), lost or delayed mail, a killed drone |
 | Boat detector network (1.86 M parameters) | trained from scratch | Gazebo frames only | | [`docs/evidence/detector/`](docs/evidence/detector) | any real camera |
 | Aircraft, camera, flight controller | | PX4 SITL and Gazebo, optional, on a Linux GPU machine | | | any real one |
 | Compatibility gate | the check | | faked device facts | tests only | a real Jetson |
@@ -84,14 +84,17 @@ Side explorations (each works on its own):
 This section is the only place in the README that describes them. `demo-three` ships:
 
 - **Model layer.** `boat-good` (package 2.0.0, rolled out, green) and `boat-evening-blind` (package 1.0.0, rolled back by the
-  canary's health gate: `false_alarms` 24, 22, 22 and 18 in four runs, the bound is 2). Each is a conda package
+  canary's health gate: `false_alarms` 24, 22, 22 and 18 in four runs, over the same bound). Each is a conda package
   (`boat-detector-model`, built by `scripts/model-packages.sh`) holding the real ONNX network and a `model.toml` of measured
   rates. A drone installs it with pixi and checks the network's SHA-256, but does not run it in flight: the alarms a brain
   raises are still drawn from the rates in `model.toml`. This is the one stand-in left in the model layer. No pre-flight;
   rollback is a swap back to the previous model.
 - **Environment layer.** Three `perception-ort*` releases, each with its own `pixi.lock`, run the real detector network on four
   golden frames: onnxruntime 1.31 and 1.32 go green (`model_latency_ms` p95 15.5 to 39.6 ms in four runs, and one reading of about 70 ms in two of them, against
-  a bound of 2000, which leaves room for the CI machines: 103 to 559 ms there); `perception-ort111` (onnxruntime 1.11, from 2022, does not know the network's
+  an absolute bound that leaves room for the CI machines (103 to 559 ms there), and a second one relative to the old release: the canary may read at most
+  5 times what the drones still on the old release read at the same time, which catches a release several times slower, not a slightly slower one. It is not
+  applied when nothing on the old release reports a real timing (the first perception release replaces the emulated detector: "no baseline: the relative bound was not applied"). In the one
+  rollout with a baseline, onnxruntime 1.32 over 1.31, the old release read 37.9, 42.0, 47.0 and 48.9 ms and the canary 37.7 ms); `perception-ort111` (onnxruntime 1.11, from 2022, does not know the network's
   opset 17) does not start ("the new payload is not running (exit status: 1)") and is rolled back.
 
 All three layers of a rollout:
@@ -262,8 +265,8 @@ the detector's tooling is BSD or MIT, with TensorRT under NVIDIA's SDK licence. 
 Eugene is a software engineer with 18 years in the field; rii is a personal project. AI coding agents (Claude Code) did most of
 the implementation, testing, investigation and iteration; he set the direction and architecture, designed the experiments and
 decided what to accept. The history starts from a snapshot of the working repository taken on 2026-11-21, so the runs the docs
-cite (19 and 20 November) predate the first commit. Commits are under the project identity `robolab`, the sandbox's working
-name, which still shows in the schema names of data and model files (`robolab.detector.v1` and the like), kept so that
+cite (19 and 20 November) predate the first commit. Commits up to 2c75178 are under the project identity `robolab`, the sandbox's working
+name; later commits are under Eugene's own GitHub account. The name `robolab` still shows in the schema names of data and model files (`robolab.detector.v1` and the like), kept so that
 the files already written stay readable, in the metadata of the two ONNX networks and as a host name in one recorded run.
 
 ## Licence

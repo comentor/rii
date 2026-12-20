@@ -463,3 +463,65 @@ async fn a_preflight_that_cannot_start_the_twin_fails_the_record_once() {
     assert_eq!(recs[0].steps.iter().filter(|s| s.kind == "rollout.failed").count(), 1, "{:?}", recs[0].steps);
     assert!(recs[0].steps.iter().any(|s| s.kind == "preflight.start"));
 }
+
+/// A twin that leaves a marker file when it is run, and reports a landing charge that is fine.
+fn marker_twin(dir: &Path) -> (PathBuf, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let (twin, marker) = (dir.join("marker-twin.sh"), dir.join("twin-was-run"));
+    std::fs::write(
+        &twin,
+        format!(
+            "#!/bin/sh\nwhile [ \"$1\" != \"--out\" ]; do shift; done\nmkdir -p \"$2\"\ntouch {}\nprintf '{{\"drones\":[{{\"min_landing_battery\":0.5}}]}}' > \"$2/summary.json\"\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&twin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (twin, marker)
+}
+
+/// A brain release whose `[tool.rii.preflight] candidate` is `candidate` (when given) and whose `brain.toml` runs `logic`.
+fn brain_project(dir: &Path, logic: &str, candidate: Option<&str>) -> PathBuf {
+    let next = project(dir, &format!("brain-{logic}-{}", candidate.unwrap_or("none")), "0.30");
+    let mut toml = std::fs::read_to_string(next.join("pixi.toml")).unwrap();
+    toml = toml.replace("include = [\"run.sh\", \"charge.txt\"]", "include = [\"run.sh\", \"charge.txt\", \"brain.toml\"]");
+    toml.push_str("[tool.rii.preflight]\nseeds = 1\nminutes = 1\n");
+    if let Some(c) = candidate {
+        toml.push_str(&format!("candidate = \"{c}\"\n"));
+    }
+    std::fs::write(next.join("pixi.toml"), toml).unwrap();
+    std::fs::write(next.join("brain.toml"), format!("logic = \"{logic}\"\n")).unwrap();
+    next
+}
+
+/// The pre-flight judges the release the drones run: a `candidate` that differs from the `logic` of the release's
+/// own `brain.toml` is refused before the twin is flown and before any drone is touched, and the message names both.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_candidate_that_differs_from_the_logic_of_brain_toml_is_refused_before_anything_is_flown() {
+    let tmp = TempDir::new().unwrap();
+    let (fleet, _, _) = fleet(&tmp, 1).await;
+    let (twin, marker) = marker_twin(tmp.path());
+    let mut o = opts(brain_project(tmp.path(), "v3", Some("v2")), None);
+    o.skip_preflight = false;
+    o.twin = Some(twin);
+    let e = rollout(&fleet, &o).await.unwrap_err();
+    let msg = format!("{e:#}");
+    assert!(msg.contains("candidate = \"v2\"") && msg.contains("logic = \"v3\""), "{msg}");
+    assert!(!marker.exists(), "the twin was flown for a release that was refused");
+    let recs = records_of(&fleet);
+    assert_eq!(recs.len(), 1);
+    assert_eq!(recs[0].verdict, "failed");
+    assert!(recs[0].steps.iter().all(|s| !s.kind.starts_with("preflight") && !s.kind.starts_with("wave")), "{:?}", recs[0].steps);
+}
+
+/// The matched release, and one that leaves `candidate` out, are flown as before: the twin runs, on the logic of
+/// `brain.toml`.
+#[test]
+fn the_logic_of_brain_toml_is_the_candidate_when_the_key_is_equal_or_absent() {
+    let tmp = TempDir::new().unwrap();
+    for c in [Some("v3"), None] {
+        let m = rii::read_release(&brain_project(tmp.path(), "v3", c)).unwrap();
+        assert_eq!(m.preflight.unwrap().candidate.as_deref(), Some("v3"), "candidate {c:?}");
+    }
+    assert!(rii::read_release(&brain_project(tmp.path(), "v3", Some("v1"))).is_err());
+}

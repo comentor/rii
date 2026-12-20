@@ -43,6 +43,15 @@ golden_match = { min = 1 }            # every golden frame found again within th
 # release several times slower than the slowest machine it ran on. A device with a CPU of its own would want a tight bound.
 model_latency_ms = { max = 2000 }
 
+# Bounds relative to the fleet itself: a number of the release may be at most `max_ratio` times the same number as the
+# drones still on the old release report it, in the same rollout and on the same machine (the median of their
+# readings, taken before the canary is written). `rii` turns it into an absolute max for that rollout (the stricter of
+# it and the bound above) and writes that to the drones too. If nothing on the old release reports the number, or only below `min_baseline`
+# (the fleet ran the emulated detector before the first perception release, which times 0.001 ms), there is no baseline:
+# only the max above applies, and the record and the CLI say "no baseline: the relative bound was not applied".
+[relative]
+model_latency_ms = { max_ratio = 5.0, min_baseline = 1.0 }   # ms; the emulated detector reads 0.001 and is no baseline
+
 # The pre-flight in the twin, for a project that names its candidate logic in
 # [tool.rii.preflight] (candidate, baseline). A model rollout has none: its canary flies the model.
 [preflight]

@@ -1065,3 +1065,51 @@ async fn a_hub_that_does_not_answer_in_time_may_hold_the_record_and_one_that_ref
     assert!(e.downcast_ref::<rii::MayBeWritten>().is_none(), "{e:#}");
     assert!(e.to_string().contains("nothing was changed"), "{e}");
 }
+
+/// A release whose payload reports `model_latency_ms` from its own `latency.txt`, held to the bound relative to the
+/// old release (`ratio` times what the drones still on it report).
+fn project_timed(dir: &Path, name: &str, latency: &str, ratio: f64) -> PathBuf {
+    let p = project_with(dir, name, "0.30", &[], true);
+    let run = PAYLOAD.replace("\"model_latency_ms\":1}", "\"model_latency_ms\":%s}").replace("\"$RII_RELEASE\" \"$C\"", "\"$RII_RELEASE\" \"$C\" \"$(cat latency.txt)\"");
+    std::fs::write(p.join("run.sh"), run).unwrap();
+    std::fs::write(p.join("latency.txt"), latency).unwrap();
+    let mut toml = std::fs::read_to_string(p.join("pixi.toml")).unwrap();
+    toml = toml.replace("\"charge.txt\"]", "\"charge.txt\", \"latency.txt\"]").replace("model_latency_ms = { max = 50 }", "model_latency_ms = { max = 2000 }");
+    toml.push_str(&format!("[tool.rii.relative]\nmodel_latency_ms = {{ max_ratio = {ratio} }}\n"));
+    std::fs::write(p.join("pixi.toml"), toml).unwrap();
+    p
+}
+
+/// The absolute bound of a latency passes every reading a shared machine can give, so it gates nothing. The relative
+/// one holds the canary to what the drones still on the old release read at the same time: a release made slow on
+/// purpose (10x) is rolled back on the canary, and a release as fast (2x, ratio 3) goes through.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_release_made_slow_on_purpose_is_rolled_back_by_the_bound_relative_to_the_old_release() {
+    let w = world_n(2).await; // the old release reports model_latency_ms 1
+    let slow = project_timed(w.tmp.path(), "slow", "10", 3.0);
+    let rec = rollout(&w.fleet, &opts(slow, false)).await.unwrap();
+    assert_eq!(rec.verdict, "rolled-back", "{:?} {:?}", rec.reason, rec.canary_checks);
+    assert!(rec.reason.as_deref().is_some_and(|r| r.contains("model_latency_ms")), "{:?}", rec.reason);
+    let said = rec.steps.iter().find(|s| s.kind == "health.relative").map(|s| s.what.clone()).unwrap_or_default();
+    assert!(said.contains("d1 1, d2 1") && said.contains("3x"), "{said}");
+    for d in &w.drones {
+        assert_eq!(on_disk(d).as_deref(), Some(w.good.as_str()), "{} is back on the old release", d.dev.name);
+    }
+    let fine = project_timed(w.tmp.path(), "fine", "2", 3.0);
+    let rec = rollout(&w.fleet, &opts(fine, false)).await.unwrap();
+    assert_eq!(rec.verdict, "green", "{:?}", rec.reason);
+}
+
+/// A reading below `min_baseline` (an emulated detector's own run time) is no baseline: the relative bound is not
+/// applied, the record says so plainly, and only the absolute bound judges.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reading_below_min_baseline_is_no_baseline_and_the_relative_bound_is_not_applied() {
+    let w = world_n(2).await; // the old release reports model_latency_ms 1
+    let p = project_timed(w.tmp.path(), "slow", "10", 3.0);
+    let toml = std::fs::read_to_string(p.join("pixi.toml")).unwrap().replace("max_ratio = 3 }", "max_ratio = 3, min_baseline = 5.0 }").replace("max_ratio = 3.0 }", "max_ratio = 3.0, min_baseline = 5.0 }");
+    std::fs::write(p.join("pixi.toml"), toml).unwrap();
+    let rec = rollout(&w.fleet, &opts(p, false)).await.unwrap();
+    assert_eq!(rec.verdict, "green", "{:?}", rec.reason);
+    let said = rec.steps.iter().find(|s| s.kind == "health.relative").map(|s| s.what.clone()).unwrap_or_default();
+    assert!(said.contains("no baseline: the relative bound was not applied"), "{said}");
+}

@@ -1,0 +1,49 @@
+# cargo-deny policy for the Rust workspace in fleet/ (run by `pixi run -e supply deny`, and in CI).
+# Four checks: advisories (known vulnerabilities and unmaintained crates), licenses, bans (duplicate or forbidden
+# crates) and sources (only crates.io). A new exception needs a one-line reason beside it.
+
+[graph]
+# The platforms of pixi.toml; a crate only some other target pulls in is not judged.
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+]
+
+[advisories]
+version = 2
+yanked = "deny"
+ignore = [
+    # lz4_flex 0.10.0 is pinned by zenoh-transport 1.10.2 (the latest zenoh when this was written); nothing newer to move
+    # to. It decompresses mesh traffic, and the meshes of this repository run on localhost between the brains.
+    "RUSTSEC-2026-0041",
+]
+
+[licenses]
+version = 2
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",  # ar_archive_writer: the LLVM exception only widens Apache-2.0
+    "BSD-2-Clause",                    # git-version
+    "BSD-3-Clause",                    # subtle, matchit (with MIT)
+    "ISC",                             # ring, rustls-webpki, libloading, json5: permissive, MIT-like
+    "Unicode-3.0",                     # the icu_* crates and their data: permissive
+    "Zlib",                            # foldhash, const_format, konst, nanorand: permissive
+    "CDLA-Permissive-2.0",             # webpki-roots: permissive data licence
+    "MPL-2.0",                         # option-ext: file-level copyleft, used unmodified as a dependency
+]
+confidence-threshold = 0.9
+
+[bans]
+# Two versions of one crate are common in a tree this size; they are listed, not refused.
+multiple-versions = "warn"
+# The workspace's crates depend on each other by path without a version; they are not published, so cargo-deny's
+# rule against wildcards (written for crates.io) has nothing to protect here.
+wildcards = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
