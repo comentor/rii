@@ -10,10 +10,11 @@ python = "3.13.*"
 numpy = "*"
 onnxruntime = "1.32.*"
 
-# The release manifest: what the device runs, and how the operator rolls it out.
+# The release manifest: what the device runs, and how the operator rolls it out. --threads 2: four of these run on one laptop at
+# once, and onnxruntime's own default (all cores each) made their p95 latency 100 ms against a bound of 50 (measured: 2 threads, 37 ms).
 # What counts as healthy and the pre-flight weather are the same for every project: ../fleet-policy.toml.
 [tool.rii]
-entrypoint = ["python", "-u", "app/infer.py", "--health", "app/boat-good.golden.npz"]
+entrypoint = ["python", "-u", "app/infer.py", "--health", "app/boat-good.golden.npz", "--threads", "2"]
 stop-timeout-seconds = 5
 waves = [1, 3]
 # The drones fly the real brain until this first rolls out (docs/brain.md, "Under the rii agent"). A drone in the air lands within one

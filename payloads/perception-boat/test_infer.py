@@ -123,6 +123,15 @@ class Golden(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("not numbers", h["note"])
 
+    def test_a_number_that_is_not_finite_is_written_as_null(self):
+        """Read the file as the agent does: NaN and Infinity are not JSON (this was the check of the removed stand-in payload)."""
+        def refuse(token):
+            raise ValueError(f"{token} is not JSON")
+        self.infer.report(self.work, 1, {"golden_match": 0.0, "golden_max_err": float("nan"), "model_latency_ms": float("inf")}, {}, None)
+        with open(os.path.join(self.work, "health.json")) as f:
+            h = json.loads(f.read(), parse_constant=refuse)
+        self.assertEqual(h["numbers"], {"golden_match": 0.0, "golden_max_err": None, "model_latency_ms": None})
+
 
 if __name__ == "__main__":
     unittest.main()

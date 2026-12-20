@@ -23,8 +23,8 @@ pub struct Files {
     /// (Left out, it is empty: a `[tool.rii.files]` table with only `shared` is valid.)
     #[serde(default)]
     pub include: Vec<String>,
-    /// Folders OUTSIDE the project that a symlink inside it may point into (e.g. `../perception`
-    /// for `app -> ../perception`). Each must be a relative path that stays inside the project's
+    /// Folders OUTSIDE the project that a symlink inside it may point into (e.g. `../perception-boat`
+    /// for `app -> ../perception-boat/app`). Each must be a relative path that stays inside the project's
     /// parent folder (the payloads root). Everything else a symlink points to is refused.
     #[serde(default)]
     pub shared: Vec<String>,

@@ -43,6 +43,6 @@ Also in the table: `environment`, `files.shared`, `ports.<name>` (`rii forward` 
 
 ## Platforms
 
-The root workspace, `payloads/perception-ort120`, `-ort131` and `-ort132` are locked for `osx-arm64`, `linux-64` and `linux-aarch64`. `payloads/brain-v1`, `-v2`, `-v3` and `hello-port` declare all three and ship no lock on purpose: they run a binary or a Python the device already has, so the agent skips the environment step. `payloads/perception-boat` lists only `osx-arm64` and `linux-64`, and its lock has no `linux-aarch64` entries. The aarch64 packages are in the lock, and nothing has been run on an aarch64 machine as far as the record shows.
+The root workspace, `payloads/perception-ort111`, `-ort131` and `-ort132` are locked for `osx-arm64`, `linux-64` and `linux-aarch64`. `payloads/brain-v1`, `-v2`, `-v3` and `hello-port` declare all three and ship no lock on purpose: they run a binary or a Python the device already has, so the agent skips the environment step. `payloads/perception-boat` lists only `osx-arm64` and `linux-64`, and its lock has no `linux-aarch64` entries. The aarch64 packages are in the lock, and nothing has been run on an aarch64 machine as far as the record shows.
 
 Windows: clone and run inside WSL2. The repository uses symlinks (`detector/infer.py`, the `app` links under `payloads/`), which a plain Windows checkout turns into small text files.
