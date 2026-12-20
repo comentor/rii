@@ -6,7 +6,7 @@ what is planned but not built yet. The code is the authority; this page points a
 ```
  operator side                                   device side (one agent per device)
  ─────────────                                   ──────────────────────────────────
- rii (CLI) ── HTTP + bearer token + signed ──▶ rii-agent ── starts ──▶ payload (pixi env)
+ rii (CLI) ── HTTPS, mutual TLS + signed ──▶ rii-agent ── starts ──▶ payload (pixi env)
  rii-ui (page server) ── same client (rii lib) ─▶     │  ◀── files in $RII_WORK ──┘
      │  ▲                                             └─ GET /events (SSE): the fleet event contract
      │  └── Zenoh rii/telemetry/*, rii/event/*  (feature `zenoh`, docs/telemetry.md)
@@ -20,9 +20,8 @@ Status words used below: **built** (exists and is tested), **planned** (named he
 - Transport: HTTP/1.1 on the address given by `--listen` (default `127.0.0.1:7701`; a real device
   listens on its private-network address only). JSON bodies, UTF-8.
 - Agent flags for the pull path: `--hub name=url` (first = home) and `--reconcile-ms` (env `RII_RECONCILE_MS`, default 2000, `0` = no reconcile loop). Facts about the device for the compatibility gate: `--fact name=value` (repeatable, env `RII_FACTS=a=b,c=d`, plus the file `<root>/facts.json`, a JSON object of strings, re-read at every report): `--fact l4t=36.4`, `--fact __cuda=11`, `--fact platform=linux-aarch64`; they override what `pixi info --json` detected.
-- Auth: every route needs `Authorization: Bearer <token>`; anything else is `401` with a text body.
-  The token comes from `--token` or `RII_TOKEN` (at least 8 characters) and is never passed to a payload; it is compared without an early exit.
-- Signatures (`docs/limits.md` "Trust"): the token alone changes nothing. Every request except `GET`, `PUT /desired/*` and `PUT /reports/*` must carry the header `x-rii-command`, the hex of a JSON envelope `{payload, key, sig}` that the operator's key signed (the message is `rii.v1.command\n` plus the payload text). The payload names the fleet, the device, the method, the path, the sorted query, the SHA-256 of the body, the time it was made and the time it expires (120 s), and a nonce; the agent checks all of it against the request it got, and each command is good once (`403` otherwise, event `command.refused`). Records are envelopes too: `Desired` (purpose `desired`) is signed by the operator, `Report` (purpose `report`) by the device.
+- Auth: the agent listens on HTTPS and demands a client certificate of the fleet's CA (`--tls-dir`, `RII_TLS_DIR`); without a good one the connection is closed in the handshake. The certificate's name decides the route (`docs/security.md`): `operator` everything, `ui` `GET`/`HEAD` only, a device `X` only `GET /cache/*`, `GET`/`PUT /desired/X` and `PUT /reports/X`; anything else is `403`. There is no token.
+- Signatures (`docs/limits.md` "Trust"): the certificate alone changes nothing. Every request except `GET`, `PUT /desired/*` and `PUT /reports/*` must carry the header `x-rii-command`, the hex of a JSON envelope `{payload, key, sig}` that the operator's key signed (the message is `rii.v1.command\n` plus the payload text). The payload names the fleet, the device, the method, the path, the sorted query, the SHA-256 of the body, the time it was made and the time it expires (120 s), and a nonce; the agent checks all of it against the request it got, and each command is good once (`403` otherwise, event `command.refused`). Records are envelopes too: `Desired` (purpose `desired`) is signed by the operator, `Report` (purpose `report`) by the device.
 - Agent flags: `--operator-keys <file>` (env `RII_OPERATOR_KEYS`; required; a file with one public key per line, hex, optional `ed25519:` prefix, `#` comments) and `--fleet-file <fleet.toml>` (env `RII_FLEET`; required; gives the fleet's name and the public key of each device). `rii-agent identity <root>` prints the device's public key (made under `<root>/device.key`, mode 0600, on the first start or first call). `rii keygen <out>` makes the operator's key pair; `rii enroll <device> [--pubkey HEX]` writes a device's key into the fleet file.
 - Errors: a non-2xx status with a plain-text reason (`400` bad request or archive, `404` nothing
   there yet, `409` the agent's own state is broken (see `error` in `DeviceState`) and it refuses to change anything, or, on the pull path (`/install`), the drone is not on the pad (`not on the pad any more`: it took off while the environment was being made; it is checked again right before the old payload is stopped, the made environment is kept and the next try is cheap), `422` the release's environment was refused, `500` the agent failed; a failed start answers `500` and says whether the previous release was started again).
@@ -78,8 +77,8 @@ compares packages by name, as "version build", and lists only the names that cha
 
 ## 2. `rii` CLI (`fleet/rii`)
 
-`pixi run rii <command>`; the registry is `fleet.toml` (or `--fleet` / `RII_FLEET`), the token is in the
-variable the registry names (`token_env = "RII_TOKEN"`). A trailing `/` of a device's `url` is dropped, and two devices with one name are refused when the registry is read.
+`pixi run rii <command>`; the registry is `fleet.toml` (or `--fleet` / `RII_FLEET`), the folder with the caller's certificate is in the
+variable the registry names (`tls_dir_env = "RII_TLS"`). A trailing `/` of a device's `url` is dropped, and two devices with one name are refused when the registry is read.
 
 | Command | What it does |
 |---|---|
@@ -150,7 +149,7 @@ The agent starts the entrypoint in the release folder with these variables:
 | The release has | The payload's environment |
 |---|---|
 | a `pixi.lock` | only the release's own pixi environment (its activation: `PATH`, `CONDA_PREFIX`, `PIXI_*`) + `HOME USER LOGNAME LANG TMPDIR TZ TERM RII_TWIN RII_SITE` and `LC_*` from the agent + the `RII_*` above. Nothing else of the agent's environment passes. |
-| no `pixi.lock` | there is no environment of its own, so the payload runs in the **agent's** environment: every variable the agent has (including `RII_FACTS`, `RII_PIXI`, `RII_RECONCILE_MS` and anything the operator exported), with the agent's own folder put first on `PATH`, + the `RII_*` above. **`RII_TOKEN` is removed in both cases**: no payload ever gets the token. |
+| no `pixi.lock` | there is no environment of its own, so the payload runs in the **agent's** environment: every variable the agent has (including `RII_FACTS`, `RII_PIXI`, `RII_RECONCILE_MS` and anything the operator exported), with the agent's own folder put first on `PATH`, + the `RII_*` above. The payload also gets `RII_TLS_DIR`, the folder of the agent's own certificate and key (`docs/security.md`, "What is not protected"). |
 
 A payload that must not depend on the agent's shell ships a `pixi.lock` (an empty one is enough, as
 `payloads/brain-px4` shows). The `RII_*` names are reserved for the agent.
@@ -200,7 +199,7 @@ any loopback address or port), and takes a POST only as `application/json` from 
 inside the binary (`--web-dir DIR` serves it from a folder instead); its CSP allows only `'self'`, and no other page may frame it
 (`frame-ancestors 'none'`, `X-Frame-Options: DENY`).
 Options (the head of scripts/ui.sh): `--fresh` (a clean local fleet: no releases, no rollouts, a new
-token), `--replay DIR` (another twin run; default `out/ui/twin`, made once), `--no-replay`, `--zenoh`
+CA), `--replay DIR` (another twin run; default `out/ui/twin`, made once), `--no-replay`, `--zenoh`
 (the live flight plane; builds the `zenoh` feature), `--no-open`, `down` (stop the local fleet).
 
 **Profiles.** `--profile local` (default) is the local fleet (the real `brain`, one process per drone, on kinematic bodies); `--profile box` is mission control OF THE BOX
@@ -223,7 +222,7 @@ human, no data) are cut with an ellipsis before they push `sys` out of the card.
 | `GET /api/state` | the snapshot as one JSON |
 | `GET /api/pull` | what the hubs hold about the drones, as the stream's `pull` message (below) |
 | `GET /api/site` | the site for the map: grid size, heights, sectors, hubs, parameters. The orthophoto (`/api/site/ortho.jpg`) is the file `site.json` → `ortho.file` names, which must lie inside the site folder (a bare file name or a path under it; an absolute path, `..` or a link that leads out is ignored) |
-| `GET /api/system/{device}` | the device's full `GET /system` report (with packages); `404` not in `fleet.toml`, `502` the agent failed, `503` the fleet plane is off (no token). The token stays in the server. |
+| `GET /api/system/{device}` | the device's full `GET /system` report (with packages); `404` not in `fleet.toml`, `502` the agent failed, `503` the fleet plane is off (no certificate). The token stays in the server. |
 | `POST /api/term` `{"line": "rollout payloads/brain-v2 --waves 1,3"}` | runs **rii only**, never a shell: the line is checked against an allow-list of subcommands, flags and value shapes (`fleet/rii-ui/src/term.rs`); `400` with the reason otherwise. Allowed: `status`, `rollouts`, `rollout`, `preflight`, `health`, `system`, `logs`, `rollback`, `dock`, `stop`, `run`, `help`. One changing command at a time; up to 4 read-only ones beside it. On the box profile every project word and model path (not only a word with a slash: `.` and `payloads` too) must be inside `payloads/brain-px4*`. Without the rii binary the answer is `400` "the rii command-line tool is not built — run: pixi run cargo build --release --manifest-path fleet/Cargo.toml -p rii" (the terminal's intro says it too, from `info.rii_missing`, checked when the server starts). The server keeps the newest 200 jobs. |
 | `POST /api/term/stop` `{"job": id?}` | SIGTERM to the process group of a running command (what it started ends with it); no `job` = every running one. A job that has no process at that moment (it is asking the box over ssh, or is between two steps of a set-up) is marked and ends, as `stopped`, before its next step starts. What a command already started **on another machine** over ssh is not reached from here: the ssh session ends, the remote side goes on unless it handles the hang-up. On SIGINT or SIGTERM the server stops its jobs before it exits. |
 | `POST /api/live` `{"id": "...", "confirm"?: true}` | one action from a fixed list (`LIVE` in `fleet/rii-ui/src/term.rs`); the program and its arguments are built on the server from constants, nothing from the request reaches a shell. The actions: open QGroundControl (macOS only: it runs `open -a QGroundControl`, and the button says "this Mac"; on another system the action fails with the system's message) or a Rerun viewer on this machine; run the detector node's script over `ssh` on the machine named by `RII_BOX` (`user@host`, no default: `400` "no box is set" until it is set); run `scripts/fleet-box.sh home\|resume\|status\|release 1\|take 1` (box profile only; the last two need `confirm`). `400` for an unknown id. |

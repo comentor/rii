@@ -189,7 +189,7 @@ What the agent does when a release has a `pixi.lock` (`fleet/rii-agent/src/lib.r
 4. Only now does it stop the old load and start the `entrypoint` from `[tool.rii]` **directly**
    (`.../releases/<id>/.pixi/envs/default/bin/python -u app/infer.py`) with the activation, a few device
    variables (`HOME`, `USER`, `LANG`, `TMPDIR`, `TZ`, `LC_*`, `RII_TWIN`, `RII_SITE`) and `RII_*`.
-   No load receives `RII_TOKEN`.
+   A load gets `RII_TLS_DIR`, the folder of the agent's own certificate (`docs/security.md`), so a brain speaks Zenoh as that device.
 5. If the install fails, the answer is 422 with the tail of pixi's stderr; **the old load keeps running, the
    history has not moved**, and the half-installed `.pixi` is removed. `rii` counts this as red and stops the
    rollout. The same holds when a later step fails (`pixi shell-hook` does not give the activation, the new load
@@ -278,7 +278,7 @@ What the code does not do, so that nobody finds it out in the field. Each is a c
   or a model on a drone this is fine; a multi-gigabyte model needs a streaming body.
 - **A release that reaches a drone by `POST /runs` is not held to the pad**; it is the operator's command, like
   `POST /rollback`. Only the pull path (`/install`, the reconcile loop) waits for the pad.
-- **A payload with no `pixi.lock` inherits the agent's environment** (all but `RII_TOKEN`); see
+- **A payload with no `pixi.lock` inherits the agent's environment** (including `RII_TLS_DIR`); see
   `docs/interfaces.md` §4. With a lock it gets only its own environment and the allow-listed variables.
 
 ## What is real and what is stubbed
@@ -314,7 +314,7 @@ Stubbed or weak:
   is caught by the stress scenario (`docs/patrol-design.md`).
 - Code is judged without boats: with boats the trajectories differ, and on the canary layout v3 on seed 1 would
   have landed with 0.19–0.21 and passed.
-- One token for the whole fleet (a hub accepts a drone's token). A drone now catches up to the desired state by
+- A drone now catches up to the desired state by
   itself (section "Pull"), but the orchestrator of the waves still lives in the operator's CLI: details in the
   English section below.
 - If the agent is killed with `kill -9`, the load is left unsupervised until the agent restarts; it then finds
@@ -424,7 +424,7 @@ turn the latency red for a reason that is not the release's.
 
 **What this still is not.**
 
-- No per-device auth: one fleet token, accepted by hubs from any drone, and the hub store is writable with it.
+- (Older note, kept for the history: before the trust work there was one fleet token and no per-device auth; now see `docs/security.md`.)
 - No signing of releases or desired records; no TLS (the private network is the transport security).
 - The wave orchestrator lives in the operator's CLI. If the laptop dies mid-rollout, the fleet stays where
   the hubs' desired state says (drones already written converge, drones not yet written stay where they
@@ -540,8 +540,8 @@ started here (`sim/box/scripts/up.sh` owns them).
 
 ```
 fleet-box.sh stage                  # rsync to the box, build brain + rii-agent THERE (linux-64), fetch the brain binary (needed once per checkout)
-RII_TOKEN=... fleet-box.sh up       # token goes over ssh stdin, never into a file; the drones stand down until `resume` (--fly: no hold)
-export RII_FLEET=out/box-fleet/fleet.toml RII_TOKEN=...      # then, on the laptop:
+fleet-box.sh up                     # makes the CA and the certificates on the laptop, ships each device its own, starts everything; the drones stand down until `resume` (--fly: no hold)
+export RII_FLEET=out/box-fleet/fleet.toml RII_TLS=out/box-fleet/tls/operator      # then, on the laptop:
 pixi run rii status
 pixi run rii run payloads/brain-px4 --node d2 --node d3 --node d4   # the first release (the pull path needs one to start from)
 pixi run rii rollout payloads/brain-px4-high --skip-preflight --wind=0,0 --gust 0
@@ -683,7 +683,6 @@ scripts/fleet-box.sh stage          # ONCE per checkout, and again after any cha
                                     # rsync to the box, build brain + rii-agent there (linux-64), fetch the brain into
                                     # payloads/brain-px4-common/bin, check all brain-px4* payloads are complete, and build
                                     # the laptop's rii + twin if they are missing
-export RII_TOKEN=...                # the fleet token, in this shell only, never in a file
 scripts/fleet-box.sh up             # hubs + agents + brains; the drones STAND DOWN on their pads (up --fly: they fly at once)
 export RII_FLEET=<the "fleet file:" path that up printed> RII_SITE=$PWD/patrol/site-bc RII_TWIN=$PWD/fleet/target/release/twin
 R=fleet/target/release/rii
@@ -714,7 +713,7 @@ can bind the onboard link of instance 0.
 ## What is left for the box
 
 - Start the agents with the address on the private network: `--listen 100.x.y.z:77xx` (the agent listens only on it).
-- A copy of `fleet.toml` with `url = "http://box:77xx"`; the token goes in the variable `RII_TOKEN` on both machines.
+- A copy of `fleet.toml` with `url = "https://box:77xx"`; the certificates come from `rii pki` (`docs/security.md`) and the operator's folder goes in `RII_TLS` on the laptop.
 - `brain` and `twin` must lie next to the agent (a payload without a lock finds `brain` through the agent's own folder), and `RII_SITE` must point at `patrol/site-bc` (the default; the name is kept by one file, `patrol/DEFAULT_SITE`).
 - The box needs pixi (`--pixi`), and its cache must be on the same filesystem as `--root`.
   The first perception release on linux-64 will pull packages from the network (the lock already has linux-64).
