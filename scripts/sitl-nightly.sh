@@ -59,7 +59,13 @@ evidence() {
     echo "--- $n (last 25 lines)"
     tail -n 25 "$f" | cut -c1-240
     # each distinct line once (a PX4 that refuses to arm repeats one line every second and would hide the cause behind it)
-    grep -iE 'panic|error|refus|failsafe|denied|not running|timed out|rolled back|red under|fail|timeout|lost|health' "$f" 2> /dev/null | grep -viE 'rolled out|0 errors' | awk '!seen[$0]++' | tail -n 4 | cut -c1-230 | while IFS= read -r l; do annotate "$n" "$l"; done
+    grep -iE 'panic|error|refus|failsafe|denied|not running|timed out|rolled back|red under|fail|timeout|lost|health' "$f" 2> /dev/null | grep -viE 'rolled out|0 errors' | awk '!seen[$0]++' | tail -n 2 | cut -c1-230 | while IFS= read -r l; do annotate "$n" "$l"; done
+  done
+  # what each PX4 itself says about its health at this moment (`commander check` lists the failing pre-arm checks)
+  for d in $DRONES; do
+    i=$((d - 1))
+    c=$( (cd "$OUT/px4/$i" 2> /dev/null && "$PX4_BUILD/bin/px4-commander" --instance "$i" check 2>&1 | tr -d '\r' | grep -v '^$' | tail -n 12) 2> /dev/null)
+    [ -n "$c" ] && { echo "--- px4 instance $i: commander check"; echo "$c"; annotate "px4-$i commander check" "$(echo "$c" | tr '\n' '|' | cut -c1-600)"; }
   done
   for d in $DRONES; do
     f=$ST/d$d/work/state.jsonl
