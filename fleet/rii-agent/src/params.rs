@@ -136,7 +136,7 @@ impl App {
         let seen = self.params_state().seen;
         let mut best: Option<(u64, Signed)> = None;
         for hub in &self.cfg.hubs {
-            let r = self.http.get(format!("{}/params/{}", hub.url, self.cfg.name)).bearer_auth(&self.cfg.token).timeout(Duration::from_secs(3)).send().await;
+            let r = self.http.get(format!("{}/params/{}", hub.url, self.cfg.name)).timeout(Duration::from_secs(3)).send().await;
             let Ok(r) = r else { continue };
             if !r.status().is_success() {
                 continue;

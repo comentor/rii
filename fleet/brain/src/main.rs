@@ -13,7 +13,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use brain::detector::{Emulated, ModelSource};
 use brain::drone::{DroneCfg, DroneCore};
 use brain::hub::HubCore;
-use brain::net::{local_mesh, site_json, Net, NetCfg};
+use brain::net::{local_mesh_over, site_json, Net, NetCfg, NetTls};
 use brain::px4::{geo::Bay, monotonic, udp_link, Px4, Px4Cfg};
 use brain::vehicle::{Kinematic, Vehicle};
 use brain::wire::{control_key, drone_id, drone_name, hub_name, Envelope, Inbound};
@@ -82,10 +82,15 @@ struct Cli {
     /// A Zenoh config file (json5); --listen/--connect are added to it.
     #[arg(long)]
     zenoh_config: Option<PathBuf>,
-    /// Zenoh's own defaults (every interface, multicast scouting of the LAN). The Zenoh plane has no
-    /// authentication, so without this flag a brain listens on 127.0.0.1 only and never scouts.
+    /// Zenoh's own defaults (every interface, multicast scouting of the LAN), but only with --tls-dir: an open link is mutual TLS.
+    /// Without this flag a brain listens on 127.0.0.1 only and never scouts.
     #[arg(long, env = "RII_ZENOH_OPEN")]
     zenoh_open: bool,
+    /// The folder with the fleet's certificates (`ca.crt`, and this device's `<name>.crt` / `<name>.key`; the operator's `control`
+    /// and the `watch` role use `operator` and `ui`). Every Zenoh link is then mutual TLS (endpoints `tls/HOST:PORT`) and a device
+    /// may put only under its own keys. Without it Zenoh stays on this machine, plain.
+    #[arg(long, env = "RII_TLS_DIR")]
+    tls_dir: Option<PathBuf>,
     /// The local mesh on one machine: hub h on BASE+1+h, drone i on BASE+10+i, everyone connects to everyone.
     /// Under the rii agent (no command line of its own) the scripts and the story test give it as RII_MESH_BASE.
     #[arg(long, env = "RII_MESH_BASE")]
@@ -375,24 +380,24 @@ fn run() -> Result<()> {
                 .context("which drone? --id N (or RII_INDEX)")?;
             let id = drone_number(id)?;
             let port = cli.mesh_base.map(|b| mesh_port(b, 10 + id as usize)).transpose()?;
-            let net = net_cfg(&cli, &site, port, (d0, d1), id as u64)?;
+            let net = net_cfg(&cli, &site, port, (d0, d1), id as u64, &drone_name(id))?;
             run_drone(&cli, toml, clock, site, id, net)
         }
         Role::Hub => {
             let name = cli.hub.clone().or_else(|| rii_name.as_deref().and_then(|n| n.strip_prefix("hub-")).map(str::to_string)).context("which hub? --hub NAME (or RII_NAME=hub-NAME)")?;
             let h = site.hubs.iter().find(|h| h.name == name).with_context(|| format!("no hub '{name}' in the site (there are: {})", site.hubs.iter().map(|h| h.name.as_str()).collect::<Vec<_>>().join(", ")))?;
             let port = cli.mesh_base.map(|b| mesh_port(b, 1 + h.id as usize)).transpose()?;
-            let net = net_cfg(&cli, &site, port, (d0, d1), 100 + h.id as u64)?;
+            let net = net_cfg(&cli, &site, port, (d0, d1), 100 + h.id as u64, &hub_name(&h.name))?;
             run_hub(&cli, clock, site.clone(), h.id, net)
         }
         Role::Watch => {
-            let net = net_cfg(&cli, &site, None, (0.0, 0.0), 0)?;
+            let net = net_cfg(&cli, &site, None, (0.0, 0.0), 0, rii_tls::UI)?;
             run_watch(&cli, site, net)
         }
         Role::Control => {
             let id = drone_number(cli.id.context("which drone? --id N")?)?;
             let human = cli.human.context("--human true (a person takes the drone) or --human false (gives it back)")?;
-            let net = net_cfg(&cli, &site, None, (0.0, 0.0), 0)?;
+            let net = net_cfg(&cli, &site, None, (0.0, 0.0), 0, rii_tls::OPERATOR)?;
             let session = brain::net::session(&net)?;
             // Peers are connected in the background: give them a moment before the one put.
             std::thread::sleep(Duration::from_millis(800));
@@ -428,19 +433,30 @@ fn mesh_port(base: u16, slot: usize) -> Result<u16> {
     u16::try_from(base as usize + slot).map_err(|_| anyhow!("--mesh-base {base} is too high: its slot +{slot} is past port 65535"))
 }
 
-fn net_cfg(cli: &Cli, site: &patrol_core::Site, port: Option<u16>, delay: (f64, f64), salt: u64) -> Result<NetCfg> {
+/// `me`: the name in this process's certificate (the device's name; `operator` for `control`, `ui` for `watch`).
+fn net_cfg(cli: &Cli, site: &patrol_core::Site, port: Option<u16>, delay: (f64, f64), salt: u64, me: &str) -> Result<NetCfg> {
     if let Some(b) = cli.mesh_base {
         // The mesh takes hubs at BASE+1.., drones at BASE+11..: the last of them must still be a port number.
         mesh_port(b, site.hubs.len())?;
         mesh_port(b, 10 + cli.drones)?;
     }
     let (mut listen, mut connect) = match cli.mesh_base {
-        Some(b) => local_mesh(b, site.hubs.len(), cli.drones, port),
+        Some(b) => local_mesh_over(brain::net::scheme(cli.tls_dir.is_some()), b, site.hubs.len(), cli.drones, port),
         None => (vec![], vec![]),
     };
     listen.extend(cli.listen.iter().cloned());
     connect.extend(cli.connect.iter().cloned());
-    Ok(NetCfg { listen, connect, config: cli.zenoh_config.clone(), open: cli.zenoh_open, loss: cli.net_loss, delay, seed: cli.seed.unwrap_or(1) ^ (salt << 32) })
+    let tls = match &cli.tls_dir {
+        None => None,
+        Some(dir) => {
+            let t = rii_tls::Tls::load(dir, me).with_context(|| format!("the certificate of {me}"))?;
+            let hubs: Vec<String> = site.hubs.iter().map(|h| hub_name(&h.name)).collect();
+            // Who the other devices are: only the brains of the fleet publish (the `watch` and `control` roles hold no access control of their own).
+            let devices = if rii_tls::is_role(me) { vec![] } else { hubs.iter().cloned().chain((1..=cli.drones).map(|i| drone_name(i as u8))).collect() };
+            Some(NetTls { files: t.files(), devices, hubs, prefix: cli.prefix.clone() })
+        }
+    };
+    Ok(NetCfg { listen, connect, config: cli.zenoh_config.clone(), open: cli.zenoh_open, loss: cli.net_loss, delay, seed: cli.seed.unwrap_or(1) ^ (salt << 32), tls })
 }
 
 fn run_drone(cli: &Cli, toml: BrainToml, clock: Clock, site: Arc<patrol_core::Site>, id: u8, netcfg: NetCfg) -> Result<()> {

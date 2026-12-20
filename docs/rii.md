@@ -50,7 +50,7 @@ The agents keep running afterwards (`pixi run rii status`); the environments are
 ![Mission control with rollout #2 picked from the history: brain-v3 is red in the pre-flight and no device was touched](img/mission-control-preflight.jpg)
 
 Rollout #2 of `demo-three`, picked from the history in mission control (`pixi run ui`). `brain-v3` went red on 23 of 27 runs
-of the pre-flight in the twin; the first reason is on the panel: seed 1, wind from the north at 5 m/s, drone 4's
+of the pre-flight in the twin (that run was on seeds 1-3, before the pre-flight moved to held-out seeds and three more scenes); the first reason is on the panel: seed 1, wind from the north at 5 m/s, drone 4's
 `return_cost_error` 0.0751 against a bound of 0.025. Neither wave started, so no device was touched. The map is a replay of a
 twin run. Contains information licensed under the Open Government Licence - Canada. Contains information licenced under the
 Open Government Licence - Nanaimo. Contains modified Copernicus Sentinel data 2025.
@@ -91,7 +91,7 @@ baseline = "v2"                # what the rest of the fleet flies
 ```
 
 **The bounds live in one place:** `payloads/fleet-policy.toml`, `[health]` (a report number → a bound) and
-`[preflight]` (wind, gust, seeds, minutes, light, `[preflight.stress]`). Any key is either in the policy or
+`[preflight]` (wind, gust, first seed and number of seeds, minutes, light, `[preflight.stress]`, `[preflight.weather]` and the scenes `[preflight.mail]`, `[preflight.kill]`, `[preflight.boats]`). Any key is either in the policy or
 in the project, never in both: `rii` refuses a project that sets it twice (a test in `rii-proto`).
 Only the operator's side reads the policy (`rii`, the `twin --health` report); the agent on the device
 never sees it.
@@ -115,13 +115,17 @@ refused (wrong name, hash that differs, pixi failure) leaves nothing on the devi
 
 ## How a rollout runs
 
-1. **A run in the twin** (only for a brain release: the candidate is the `logic` of its `brain.toml`; a `[tool.rii.preflight] candidate` that differs from it refuses the rollout, naming both): on every seed 1..`seeds`
+1. **A run in the twin** (only for a brain release: the candidate is the `logic` of its `brain.toml`; a `[tool.rii.preflight] candidate` that differs from it refuses the rollout, naming both): on every seed from `first_seed`, `seeds` of them (the policy names 1001 and five: seeds no bound or scene was chosen on; `rii preflight --seeds 1-20` flies the tuning seeds; the record keeps `preflight_seeds`, and the `preflight.start` step names them)
    - **the canary layout**: the candidate in the canary's place, `baseline` on the rest, the run's wind; the
      canary is judged;
    - **the stress run** (`[preflight.stress]`): **the whole fleet** on the candidate, a steady 5 m/s wind from
-     each of the 8 headings, gust 0.5, **every** drone is judged (why: `docs/patrol-design.md`, "Stress scenario").
+     each of the 8 headings, gust 0.5, **every** drone is judged (why: `docs/patrol-design.md`, "Stress scenario");
+   - **three scenes of the world** (`[preflight.mail]`, `[preflight.kill]`, `[preflight.boats]`), the whole fleet on the candidate
+     in the policy's `[preflight.weather]`: lost and late mail; one drone silenced mid-sortie (the others are judged); boats found by
+     a detector model. A scene may bound a number on its own, in place of the `[health]` bound of that name, or a number
+     of its own (`retake_s`, `boats_found`) (why and how the bounds were set: `docs/patrol-design.md`, "Held-out seeds and three scenes of the world").
 
-   3 seeds x 9 runs = 27, in parallel, about 0.5 s. One red run and the rollout does not start; no device is
+   5 seeds x 12 runs = 60, in parallel, 1.3 to 1.6 s on the Mac (`rii preflight`'s own timing). One red run and the rollout does not start; no device is
    touched. The record holds the first red one (seed, scenario, drone, number, bound) and the list of red runs
    per seed. A model has no such run: the canary flies it right away. A project without a brain (perception)
    has none either.
@@ -189,7 +193,7 @@ What the agent does when a release has a `pixi.lock` (`fleet/rii-agent/src/lib.r
 4. Only now does it stop the old load and start the `entrypoint` from `[tool.rii]` **directly**
    (`.../releases/<id>/.pixi/envs/default/bin/python -u app/infer.py`) with the activation, a few device
    variables (`HOME`, `USER`, `LANG`, `TMPDIR`, `TZ`, `LC_*`, `RII_TWIN`, `RII_SITE`) and `RII_*`.
-   No load receives `RII_TOKEN`.
+   A load gets `RII_TLS_DIR`, the folder of the agent's own certificate (`docs/security.md`), so a brain speaks Zenoh as that device.
 5. If the install fails, the answer is 422 with the tail of pixi's stderr; **the old load keeps running, the
    history has not moved**, and the half-installed `.pixi` is removed. `rii` counts this as red and stops the
    rollout. The same holds when a later step fails (`pixi shell-hook` does not give the activation, the new load
@@ -278,7 +282,7 @@ What the code does not do, so that nobody finds it out in the field. Each is a c
   or a model on a drone this is fine; a multi-gigabyte model needs a streaming body.
 - **A release that reaches a drone by `POST /runs` is not held to the pad**; it is the operator's command, like
   `POST /rollback`. Only the pull path (`/install`, the reconcile loop) waits for the pad.
-- **A payload with no `pixi.lock` inherits the agent's environment** (all but `RII_TOKEN`); see
+- **A payload with no `pixi.lock` inherits the agent's environment** (including `RII_TLS_DIR`); see
   `docs/interfaces.md` §4. With a lock it gets only its own environment and the allow-listed variables.
 
 ## What is real and what is stubbed
@@ -306,7 +310,7 @@ Stubbed or weak:
 - The absolute `model_latency_ms` bound is a loose bound for the real network (16 to 20 ms alone on the Mac's CPU, 27 to 39 ms with four
   devices measuring at once, about 70 ms twice when the Mac was busy; 103 to 180 ms on the linux-64 CI machines and 103 to
   559 ms on the osx-arm64 ones). Every device here is a process on one shared machine, so the number measures that machine's
-  load as much as the release: the absolute bound catches only an environment several times slower than the slowest machine it ran on. So the policy also holds the canary to a multiple (`[relative]`) of what the drones still on the old release read in the same rollout, on the same machine. In the demo's one rollout with such a baseline (onnxruntime 1.32 over 1.31, `out/` of 2026-12-20, not in the repository) the old drones read 37.9 to 48.9 ms and the canary 37.7 ms. The multiple is not applied when no drone of the old release reports a timing above `min_baseline` (the emulated detector reports 0.001 ms), and the record says "no baseline: the relative bound was not applied".
+  load as much as the release: the absolute bound catches only an environment several times slower than the slowest machine it ran on. So the policy also holds the canary to a multiple (`[relative]`) of what the drones still on the old release read in the same rollout, on the same machine. In the demo's one rollout with such a baseline (onnxruntime 1.32 over 1.31, `out/` of 2026-12-20, not in the repository) the old drones read 37.9 to 48.9 ms and the canary 37.7 ms. The multiple is not applied when the drones of the old release report a timing only below `min_baseline` (the emulated detector reports 0.001 ms), and the record says "no baseline: the relative bound was not applied". If no drone of the old release reports any health within 15 s, the rollout is refused before the first wave ("no baseline for the relative bound"): a bound that cannot be made is not skipped. A drone that is late is waited for, and one that is still silent is named as left out of the baseline.
   It was 50 for the stand-in network; the first demo run with the real one went red on it (55 and 63 ms; then, with 2 threads,
   72 ms). It was 100 and then 500 until CI runs, where both good releases went red on it.
 - There is no run of a model in the twin before the canary: the model goes straight to the canary.
@@ -314,7 +318,7 @@ Stubbed or weak:
   is caught by the stress scenario (`docs/patrol-design.md`).
 - Code is judged without boats: with boats the trajectories differ, and on the canary layout v3 on seed 1 would
   have landed with 0.19–0.21 and passed.
-- One token for the whole fleet (a hub accepts a drone's token). A drone now catches up to the desired state by
+- A drone now catches up to the desired state by
   itself (section "Pull"), but the orchestrator of the waves still lives in the operator's CLI: details in the
   English section below.
 - If the agent is killed with `kill -9`, the load is left unsupervised until the agent restarts; it then finds
@@ -424,7 +428,7 @@ turn the latency red for a reason that is not the release's.
 
 **What this still is not.**
 
-- No per-device auth: one fleet token, accepted by hubs from any drone, and the hub store is writable with it.
+- (Older note, kept for the history: before the trust work there was one fleet token and no per-device auth; now see `docs/security.md`.)
 - No signing of releases or desired records; no TLS (the private network is the transport security).
 - The wave orchestrator lives in the operator's CLI. If the laptop dies mid-rollout, the fleet stays where
   the hubs' desired state says (drones already written converge, drones not yet written stay where they
@@ -540,8 +544,8 @@ started here (`sim/box/scripts/up.sh` owns them).
 
 ```
 fleet-box.sh stage                  # rsync to the box, build brain + rii-agent THERE (linux-64), fetch the brain binary (needed once per checkout)
-RII_TOKEN=... fleet-box.sh up       # token goes over ssh stdin, never into a file; the drones stand down until `resume` (--fly: no hold)
-export RII_FLEET=out/box-fleet/fleet.toml RII_TOKEN=...      # then, on the laptop:
+fleet-box.sh up                     # makes the CA and the certificates on the laptop, ships each device its own, starts everything; the drones stand down until `resume` (--fly: no hold)
+export RII_FLEET=out/box-fleet/fleet.toml RII_TLS=out/box-fleet/tls/operator      # then, on the laptop:
 pixi run rii status
 pixi run rii run payloads/brain-px4 --node d2 --node d3 --node d4   # the first release (the pull path needs one to start from)
 pixi run rii rollout payloads/brain-px4-high --skip-preflight --wind=0,0 --gust 0
@@ -683,7 +687,6 @@ scripts/fleet-box.sh stage          # ONCE per checkout, and again after any cha
                                     # rsync to the box, build brain + rii-agent there (linux-64), fetch the brain into
                                     # payloads/brain-px4-common/bin, check all brain-px4* payloads are complete, and build
                                     # the laptop's rii + twin if they are missing
-export RII_TOKEN=...                # the fleet token, in this shell only, never in a file
 scripts/fleet-box.sh up             # hubs + agents + brains; the drones STAND DOWN on their pads (up --fly: they fly at once)
 export RII_FLEET=<the "fleet file:" path that up printed> RII_SITE=$PWD/patrol/site-bc RII_TWIN=$PWD/fleet/target/release/twin
 R=fleet/target/release/rii
@@ -714,7 +717,7 @@ can bind the onboard link of instance 0.
 ## What is left for the box
 
 - Start the agents with the address on the private network: `--listen 100.x.y.z:77xx` (the agent listens only on it).
-- A copy of `fleet.toml` with `url = "http://box:77xx"`; the token goes in the variable `RII_TOKEN` on both machines.
+- A copy of `fleet.toml` with `url = "https://box:77xx"`; the certificates come from `rii pki` (`docs/security.md`) and the operator's folder goes in `RII_TLS` on the laptop.
 - `brain` and `twin` must lie next to the agent (a payload without a lock finds `brain` through the agent's own folder), and `RII_SITE` must point at `patrol/site-bc` (the default; the name is kept by one file, `patrol/DEFAULT_SITE`).
 - The box needs pixi (`--pixi`), and its cache must be on the same filesystem as `--root`.
   The first perception release on linux-64 will pull packages from the network (the lock already has linux-64).

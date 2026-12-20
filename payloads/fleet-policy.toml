@@ -57,7 +57,11 @@ model_latency_ms = { max_ratio = 5.0, min_baseline = 1.0 }   # ms; the emulated 
 [preflight]
 wind = [-4.0, -3.0]                   # m/s east, north: where the air moves
 gust = 1.5
-seeds = 3                             # seeds 1..N; one red seed stops the rollout
+# A rollout flies `seeds` seeds from `first_seed`; one red run stops it. 1001 and up were never flown while a bound or a
+# scene was chosen: the tuning was done on seeds 1-20 (`rii preflight payloads/brain-vN --seeds 1-20`, docs/patrol-design.md,
+# "Stress scenario" and "Mail, a silenced drone, boats"), so the rollout judges on seeds the bounds know nothing about.
+first_seed = 1001
+seeds = 5
 minutes = 30
 light = "evening"                     # a model rollout's canary flies the model over boats in this light
 
@@ -72,3 +76,38 @@ light = "evening"                     # a model rollout's canary flies the model
 speed = 5.0                           # m/s
 headings = 8                          # N, NE, E, … every 45°
 gust = 0.5
+
+# The three scenes below are flown on every seed, the whole fleet on the candidate, every drone judged (the silenced one
+# excepted), in `weather` and not in the pre-flight's strong wind: in the strong wind a good fleet (v1) already reads
+# return_cost_error 0.032 against its bound 0.025 with no fault at all, which would make a scene red for the wind and not for
+# what it tests. 3 m/s from the north-west, gust 0.5. Their bounds were set from v1 and v2 on seeds 1-20 and never from
+# v3 (docs/patrol-design.md, "Mail, a silenced drone, boats"). A number named under `bounds` that is also in [health] holds in
+# that scene instead of the [health] one.
+[preflight.weather]
+wind = [2.1213, -2.1213]
+gust = 0.5
+
+# Lost and late messages: 30 % lost, the rest 0.5 to 3 s late (the peer window is 5 s). Good releases double-own a sector
+# for up to 7.2 s here (v1 and v2 alike, 20 seeds), where [health] allows none: that is what the radio does, not a fault.
+# 15 s is twice the worst of the good ones.
+[preflight.mail]
+loss = 0.3
+delay = [0.5, 3.0]
+bounds = { auction_conflicts = { max = 15 } }
+
+# One drone silenced 700 s into the run. The others are judged by [health]; airborne_min does not hold: v2 had no drone
+# in the air at some moment on 1 seed of 20, and three drones over four sectors cannot promise one. The silenced drone's
+# sector is NOT judged: v2 retook it on 1 seed of 20 and v1 on 13 of 20, so no bound on the time to a new owner can be set
+# from the good releases (docs/limits.md); the number is printed.
+[preflight.kill]
+drone = 2
+at_s = 700
+bounds = { airborne_min = { min = 0 } }
+
+# Eight boats and the model `boat-good` in the evening: the share of them the fleet finds. v1 found at least 0.75 and v2 at
+# least 0.875 of them on every seed 1-20; the bound is two boats of eight below the worse of the two.
+[preflight.boats]
+count = 8
+model = "models/boat-good.toml"
+light = "evening"
+bounds = { boats_found = { min = 0.5 } }

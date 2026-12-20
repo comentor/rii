@@ -117,16 +117,28 @@ fn zerr(what: &str) -> impl Fn(zenoh::Error) -> anyhow::Error + '_ {
 }
 
 /// `open`: Zenoh's own defaults (every interface, multicast scouting). Without it the session listens on
-/// loopback only and never scouts: the Zenoh plane has no authentication.
-pub async fn session(connect: &[String], listen: &[String], open: bool) -> Result<zenoh::Session> {
+/// loopback only and never scouts; with a certificate every link is mutual TLS.
+pub async fn session(connect: &[String], listen: &[String], open: bool, tls: Option<(&rii_tls::Tls, &serde_json::Value)>) -> Result<zenoh::Session> {
     let mut cfg = zenoh::Config::default();
+    let all: Vec<String> = connect.iter().chain(listen.iter()).cloned().collect();
+    rii_tls::check_zenoh_endpoints(&all, tls.is_some(), open)?;
     if !connect.is_empty() {
         cfg.insert_json5("connect/endpoints", &serde_json::to_string(connect)?).map_err(zerr("connect/endpoints"))?;
     }
+    if let Some((t, acl)) = tls {
+        // Mutual TLS with the certificate named `ui`. This session only subscribes and asks: the brains it connects to let a `ui`
+        // put nothing (their access control), so the page cannot speak on the fleet's keys even if it tried. It holds the same access
+        // control itself, so that a peer that speaks for a device it is not is not believed here either.
+        for (k, v) in t.files().zenoh_keys() {
+            cfg.insert_json5(&k, &v).map_err(zerr("tls"))?;
+        }
+        cfg.insert_json5("access_control", &acl.to_string()).map_err(zerr("access_control"))?;
+    }
+    let scheme = if tls.is_some() { "tls" } else { "tcp" };
     if !listen.is_empty() {
         cfg.insert_json5("listen/endpoints", &serde_json::to_string(listen)?).map_err(zerr("listen/endpoints"))?;
     } else if !open {
-        cfg.insert_json5("listen/endpoints", "[\"tcp/127.0.0.1:0\"]").map_err(zerr("listen/endpoints"))?;
+        cfg.insert_json5("listen/endpoints", &format!("[\"{scheme}/127.0.0.1:0\"]")).map_err(zerr("listen/endpoints"))?;
     }
     if !listen.is_empty() || !open {
         cfg.insert_json5("scouting/multicast/enabled", "false").map_err(zerr("scouting"))?;
@@ -134,8 +146,8 @@ pub async fn session(connect: &[String], listen: &[String], open: bool) -> Resul
     zenoh::open(cfg).await.map_err(zerr("cannot open a Zenoh session"))
 }
 
-pub async fn run(bus: Arc<Bus>, site: Arc<Site>, connect: Vec<String>, open: bool, target: Option<f64>, op: Option<(f64, f64)>) -> Result<()> {
-    let s = session(&connect, &[], open).await?;
+pub async fn run(bus: Arc<Bus>, site: Arc<Site>, connect: Vec<String>, open: bool, tls: Option<(rii_tls::Tls, serde_json::Value)>, target: Option<f64>, op: Option<(f64, f64)>) -> Result<()> {
+    let s = session(&connect, &[], open, tls.as_ref().map(|(t, a)| (t, a))).await?;
     listen(bus, site, s, target, op).await
 }
 
@@ -266,9 +278,9 @@ mod tests {
         let site = twin::load_site(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(twin::DEFAULT_SITE)).unwrap();
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let ep = format!("tcp/127.0.0.1:{port}");
-        let publisher = session(&[], &[ep.clone()], false).await.unwrap();
+        let publisher = session(&[], &[ep.clone()], false, None).await.unwrap();
         let bus = Arc::new(Bus::new(json!({})));
-        let sub = session(&[ep], &[], false).await.unwrap();
+        let sub = session(&[ep], &[], false, None).await.unwrap();
         tokio::spawn(listen(bus.clone(), site, sub, None, None));
         let tel = json!({"proto": 1, "device": "d1", "kind": "drone", "t": now(), "state": "PATROL", "airborne": true, "pos_m": [600.0, 700.0, 120.0], "battery": 0.6});
         let ev = FleetEvent::new("d1", now(), "info", "auction.won", "won sector 2 (bid 0.41 vs d3 0.47)", json!({}));

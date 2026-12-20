@@ -55,7 +55,19 @@ pub fn enrol(name: &str, root: &std::path::Path) -> Option<String> {
     enrolment_of(root).enrol(name, &k);
     Some(k)
 }
-/// A fleet as the operator's rii sees it.
-pub fn fleet(dir: std::path::PathBuf, devices: Vec<rii::Device>, token: String) -> rii::Fleet {
-    rii::Fleet::new(dir, devices, token).with_fleet_name(FLEET).with_operator(operator())
+/// A fleet as the operator's rii sees it: it calls with the certificate named `operator`.
+pub fn fleet(dir: std::path::PathBuf, devices: Vec<rii::Device>) -> rii::Fleet {
+    rii::Fleet::new(dir, devices, rii_tls::testing::tls(rii_tls::OPERATOR)).with_fleet_name(FLEET).with_operator(operator())
+}
+
+/// A client with the operator's certificate, for tests that talk to an agent by hand.
+pub fn http() -> reqwest::Client {
+    rii_tls::testing::tls(rii_tls::OPERATOR).http(std::time::Duration::from_secs(5))
+}
+
+/// Serves `app` over mutual TLS (a certificate of the test fleet is demanded) as a stand-in for an agent: a recording proxy, a
+/// hub that lies, a hub that is slow.
+pub async fn serve_https(l: tokio::net::TcpListener, app: axum::Router) {
+    let l = rii_agent::TlsListener::new(l, &rii_tls::testing::tls("fixture")).unwrap();
+    axum::serve(l, app).await.unwrap()
 }

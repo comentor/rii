@@ -12,8 +12,6 @@ use tempfile::TempDir;
 
 mod common;
 
-const TOKEN: &str = "test-token-123";
-
 /// A payload that flies (`docked` 0), keeps a health file, applies the record it is given and acks the command it is given.
 const PAYLOAD: &str = r#"#!/bin/sh
 echo 0 > "$RII_WORK/docked"
@@ -60,7 +58,7 @@ struct World {
 
 async fn serve_agent(cfg: AgentCfg) -> String {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", l.local_addr().unwrap());
+    let url = format!("https://{}", l.local_addr().unwrap());
     tokio::spawn(async move { serve(l, cfg).await.unwrap() });
     url
 }
@@ -71,12 +69,12 @@ async fn world(brain_toml: &str) -> World {
     let tmp = TempDir::new().unwrap();
     let hub_root = tmp.path().join("hub");
     let drone_root = tmp.path().join("d1");
-    let cfg = |name: &str, kind: Kind, root: &Path, hubs: Vec<HubRef>, index| AgentCfg { name: name.into(), kind, root: root.to_path_buf(), token: TOKEN.into(), index, keep: 3, pixi: find_pixi(None), hubs, reconcile_ms: if kind == Kind::Hub { 0 } else { 100 }, operator_keys: common::operator_keys(), fleet: common::FLEET.into(), enrolled: common::enrolment_of(root) };
+    let cfg = |name: &str, kind: Kind, root: &Path, hubs: Vec<HubRef>, index| AgentCfg { name: name.into(), kind, root: root.to_path_buf(), tls: rii_tls::testing::tls(name), index, keep: 3, pixi: find_pixi(None), hubs, reconcile_ms: if kind == Kind::Hub { 0 } else { 100 }, operator_keys: common::operator_keys(), fleet: common::FLEET.into(), enrolled: common::enrolment_of(root) };
     let hub_url = serve_agent(cfg("hub", Kind::Hub, &hub_root, vec![], 0)).await;
     let drone_url = serve_agent(cfg("d1", Kind::Drone, &drone_root, vec![HubRef { name: "hub".into(), url: hub_url.clone() }], 1)).await;
     let hub = Device { name: "hub".into(), url: hub_url, kind: Kind::Hub, index: 0, pubkey: common::enrol("hub", &hub_root) };
     let drone = Device { name: "d1".into(), url: drone_url, kind: Kind::Drone, index: 1, pubkey: common::enrol("d1", &drone_root) };
-    let fleet = common::fleet(tmp.path().to_path_buf(), vec![hub.clone(), drone.clone()], TOKEN.into());
+    let fleet = common::fleet(tmp.path().to_path_buf(), vec![hub.clone(), drone.clone()]);
     let rel = pack(&project(tmp.path(), "rel", brain_toml)).unwrap();
     fleet.pin(&rel.1, &sha256_hex(&rel.0)).unwrap();
     fleet.send_release(&drone, &rel.0, &rel.1, true).await.unwrap();
@@ -87,7 +85,7 @@ async fn world(brain_toml: &str) -> World {
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
-    World { _tmp: tmp, fleet, hub, hub_root, drone, drone_root, http: reqwest::Client::new(), _slot: slot }
+    World { _tmp: tmp, fleet, hub, hub_root, drone, drone_root, http: common::http(), _slot: slot }
 }
 
 fn record(generation: u64, values: &[(&str, f64)]) -> ParamRecord {
@@ -98,7 +96,7 @@ fn record(generation: u64, values: &[(&str, f64)]) -> ParamRecord {
 async fn post_direct(w: &World, env: &Signed) -> (u16, String) {
     let body = serde_json::to_vec(env).unwrap();
     let c = trust::Command::new(common::FLEET, "d1", "POST", "/params", &[], &body, now());
-    let r = w.http.post(format!("{}/params", w.drone.url)).bearer_auth(TOKEN).header(trust::COMMAND_HEADER, c.sign_header(&common::operator())).header("content-type", "application/json").body(body).send().await.unwrap();
+    let r = w.http.post(format!("{}/params", w.drone.url)).header(trust::COMMAND_HEADER, c.sign_header(&common::operator())).header("content-type", "application/json").body(body).send().await.unwrap();
     (r.status().as_u16(), r.text().await.unwrap_or_default())
 }
 
@@ -107,7 +105,7 @@ async fn view(w: &World) -> ParamsView {
 }
 
 async fn events(w: &World) -> String {
-    w.http.get(format!("{}/events?follow=false&tail=200", w.drone.url)).bearer_auth(TOKEN).send().await.unwrap().text().await.unwrap()
+    w.http.get(format!("{}/events?follow=false&tail=200", w.drone.url)).send().await.unwrap().text().await.unwrap()
 }
 
 fn words(w: &[&str]) -> Vec<String> {
@@ -182,7 +180,7 @@ async fn an_unsigned_a_strangers_and_an_older_record_are_refused() {
     let (code, _) = {
         let body = serde_json::to_vec(&record(5, &[("agl", 70.0)])).unwrap();
         let c = trust::Command::new(common::FLEET, "d1", "POST", "/params", &[], &body, now());
-        let r = w.http.post(format!("{}/params", w.drone.url)).bearer_auth(TOKEN).header(trust::COMMAND_HEADER, c.sign_header(&common::operator())).header("content-type", "application/json").body(body).send().await.unwrap();
+        let r = w.http.post(format!("{}/params", w.drone.url)).header(trust::COMMAND_HEADER, c.sign_header(&common::operator())).header("content-type", "application/json").body(body).send().await.unwrap();
         (r.status().as_u16(), ())
     };
     assert!(code == 422 || code == 400, "{code}");
@@ -208,12 +206,12 @@ async fn a_hub_stores_only_what_the_operator_signed_for_the_device() {
     let w = world(ENVELOPE).await;
     let put = |env: Signed| {
         let (http, url) = (w.http.clone(), format!("{}/params/d1", w.hub.url));
-        async move { http.put(url).bearer_auth(TOKEN).json(&env).send().await.unwrap().status().as_u16() }
+        async move { http.put(url).json(&env).send().await.unwrap().status().as_u16() }
     };
     assert_eq!(put(sign_params(&record(1, &[("agl", 70.0)]), &KeyPair::generate())).await, 403);
     assert_eq!(put(sign_params(&record(2, &[("agl", 70.0)]), &common::operator())).await, 200);
     // An older record does not replace a newer one: the hub answers with the newer.
-    let r = w.http.put(format!("{}/params/d1", w.hub.url)).bearer_auth(TOKEN).json(&sign_params(&record(1, &[("agl", 55.0)]), &common::operator())).send().await.unwrap();
+    let r = w.http.put(format!("{}/params/d1", w.hub.url)).json(&sign_params(&record(1, &[("agl", 55.0)]), &common::operator())).send().await.unwrap();
     let kept: Signed = r.json().await.unwrap();
     assert_eq!(rii_proto::params::peek_params(&kept).unwrap().generation, 2);
 }
@@ -222,7 +220,7 @@ async fn a_hub_stores_only_what_the_operator_signed_for_the_device() {
 async fn a_drone_takes_a_record_from_its_hub_while_it_flies() {
     let w = world(ENVELOPE).await;
     // Written by hand to the hub only (the operator could not reach the drone).
-    let hub_put = w.http.put(format!("{}/params/d1", w.hub.url)).bearer_auth(TOKEN).json(&sign_params(&record(3, &[("speed", 9.0)]), &common::operator())).send().await.unwrap();
+    let hub_put = w.http.put(format!("{}/params/d1", w.hub.url)).json(&sign_params(&record(3, &[("speed", 9.0)]), &common::operator())).send().await.unwrap();
     assert!(hub_put.status().is_success());
     for _ in 0..100 {
         if view(&w).await.applied.is_some_and(|a| a.generation == 3) {
@@ -256,16 +254,41 @@ async fn commands_are_signed_acked_and_a_replayed_one_is_refused() {
     // The same signed request again (a replay of what was on the wire): refused, and the order is not carried out twice.
     let c = trust::Command::new(common::FLEET, "d1", "POST", "/cmd", &[("name", "hold"), ("id", "replay-1"), ("by", "t")], b"", now());
     let header = c.sign_header(&common::operator());
-    let send = || w.http.post(format!("{}/cmd?name=hold&id=replay-1&by=t", w.drone.url)).bearer_auth(TOKEN).header(trust::COMMAND_HEADER, &header).send();
+    let send = || w.http.post(format!("{}/cmd?name=hold&id=replay-1&by=t", w.drone.url)).header(trust::COMMAND_HEADER, &header).send();
     assert_eq!(send().await.unwrap().status().as_u16(), 200);
     let again = send().await.unwrap();
     assert_eq!(again.status().as_u16(), 403);
     assert!(again.text().await.unwrap().contains("used"), "the refusal says it was used");
     // A command that the operator did not sign is not taken.
-    let r = w.http.post(format!("{}/cmd?name=hold&id=x1", w.drone.url)).bearer_auth(TOKEN).send().await.unwrap();
+    let r = w.http.post(format!("{}/cmd?name=hold&id=x1", w.drone.url)).send().await.unwrap();
     assert_eq!(r.status().as_u16(), 403);
     // A name that is no command.
     let c = trust::Command::new(common::FLEET, "d1", "POST", "/cmd", &[("name", "explode"), ("id", "x2")], b"", now());
-    let r = w.http.post(format!("{}/cmd?name=explode&id=x2", w.drone.url)).bearer_auth(TOKEN).header(trust::COMMAND_HEADER, c.sign_header(&common::operator())).send().await.unwrap();
+    let r = w.http.post(format!("{}/cmd?name=explode&id=x2", w.drone.url)).header(trust::COMMAND_HEADER, c.sign_header(&common::operator())).send().await.unwrap();
     assert_eq!(r.status().as_u16(), 400);
+}
+
+/// Only the operator's certificate may set or command: a UI or a device certificate gets 403 on the routes, even with a command
+/// the operator signed (the rule in `may()` of the agent says so before the signature is looked at).
+#[tokio::test]
+async fn only_the_operators_certificate_may_set_or_command_and_the_ui_may_read() {
+    let w = world(ENVELOPE).await;
+    let env = sign_params(&record(1, &[("agl", 70.0)]), &common::operator());
+    let body = serde_json::to_vec(&env).unwrap();
+    for who in ["ui", "d1", "hub"] {
+        let http = rii_tls::testing::tls(who).http(std::time::Duration::from_secs(5));
+        let c = trust::Command::new(common::FLEET, "d1", "POST", "/params", &[], &body, now());
+        let r = http.post(format!("{}/params", w.drone.url)).header(trust::COMMAND_HEADER, c.sign_header(&common::operator())).header("content-type", "application/json").body(body.clone()).send().await.unwrap();
+        assert_eq!(r.status().as_u16(), 403, "{who} sets");
+        let id = format!("by-{who}");
+        let c = trust::Command::new(common::FLEET, "d1", "POST", "/cmd", &[("id", id.as_str()), ("name", "hold")], &[], now());
+        let r = http.post(format!("{}/cmd?name=hold&id=by-{who}", w.drone.url)).header(trust::COMMAND_HEADER, c.sign_header(&common::operator())).send().await.unwrap();
+        assert_eq!(r.status().as_u16(), 403, "{who} commands");
+        let r = http.put(format!("{}/params/d1", w.hub.url)).json(&env).send().await.unwrap();
+        assert_eq!(r.status().as_u16(), 403, "{who} stores a record");
+    }
+    assert!(view(&w).await.applied.is_none(), "nothing was applied");
+    let ui = rii_tls::testing::tls("ui").http(std::time::Duration::from_secs(5));
+    let r = ui.get(format!("{}/params", w.drone.url)).send().await.unwrap();
+    assert_eq!(r.status().as_u16(), 200, "the UI reads the parameters");
 }

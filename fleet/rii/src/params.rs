@@ -156,7 +156,7 @@ impl Fleet {
         let mut taken = 0;
         let mut failed = vec![];
         for hub in &hubs {
-            let r = self.http.put(format!("{}/params/{}", hub.url, d.name)).bearer_auth(&self.token).json(&env).timeout(Duration::from_secs(5)).send().await;
+            let r = self.http.put(format!("{}/params/{}", hub.url, d.name)).json(&env).timeout(Duration::from_secs(5)).send().await;
             match r {
                 Ok(r) if r.status().is_success() => match r.json::<Signed>().await.ok().and_then(|w| peek_params(&w).ok()) {
                     Some(w) if w.generation > generation => bail!("{}: hub {} holds a newer parameter record (generation {}): somebody else is setting parameters", d.name, hub.name, w.generation),
@@ -173,7 +173,7 @@ impl Fleet {
         let body = serde_json::to_vec(&env)?;
         let req = self.http.post(format!("{}/params", d.url)).header("content-type", "application/json").body(body.clone()).timeout(Duration::from_secs(5));
         let mut lines = vec![];
-        match self.signed(d, req, &body)?.bearer_auth(&self.token).send().await {
+        match self.signed(d, req, &body)?.send().await {
             Ok(r) if r.status().is_success() => {}
             Ok(r) => {
                 let said = r.text().await.unwrap_or_default();

@@ -15,9 +15,11 @@ else
 fi
 export RII_SITE="${RII_SITE:-$ROOT/$(cat "$ROOT/patrol/DEFAULT_SITE")}"
 export RII_TWIN="${RII_TWIN:-$BIN/twin}"
-# The local fleet's token is made on its first start and kept out of git (out/ is ignored).
-if [ -z "${RII_TOKEN:-}" ] && [ -f "$STATE/token" ]; then
-  export RII_TOKEN="$(cat "$STATE/token")"
+# The local fleet's certificates (mutual TLS) are made on its first start and kept out of git (out/ is ignored): RII_TLS is the
+# folder with the CA's certificate and the operator's and the UI's certificates (what `rii` and `rii-ui` call the fleet with); each
+# agent has a folder of its own (`$STATE/tls/<name>`, RII_TLS_DIR) with its own certificate and no other. The CA key stays in $STATE/ca.
+if [ -z "${RII_TLS:-}" ] && [ -d "$STATE/tls/operator" ]; then
+  export RII_TLS="$STATE/tls/operator"
 fi
 # The local fleet's operator key (it signs every release and every record) is made on its first start and kept out of git too:
 # RII_OPERATOR_KEY is the path of the private key (rii), RII_OPERATOR_KEYS the file of public keys that the agents obey.

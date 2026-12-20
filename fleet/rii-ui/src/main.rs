@@ -79,8 +79,8 @@ struct Args {
     /// Zenoh endpoints to connect to (e.g. tcp/127.0.0.1:7447)
     #[arg(long = "zenoh-connect")]
     zenoh_connect: Vec<String>,
-    /// Zenoh's own defaults: listen on every interface and scout the LAN by multicast. The Zenoh plane has no
-    /// authentication: without this the page listens on 127.0.0.1 only and never scouts.
+    /// Zenoh's own defaults: listen on every interface and scout the LAN by multicast. Only with the fleet's certificate
+    /// (RII_TLS, the certificate named `ui`): then every link is mutual TLS. Without this the page listens on 127.0.0.1 only.
     #[arg(long, env = "RII_ZENOH_OPEN")]
     zenoh_open: bool,
     /// The freshness target T, seconds: the header shows the share of the area seen within T
@@ -169,12 +169,18 @@ async fn run(a: Args) -> Result<()> {
     let fresh_target = a.fresh_target.or_else(|| site::fresh_target(&site_dir));
 
     // The registry: the devices the page shows, and the nodes the terminal accepts.
-    let (devices, token_env) = agents::read_registry(&fleet_path)?;
-    let token = std::env::var(&token_env).ok().filter(|t| !t.is_empty());
-    let fleet_on = !a.no_fleet && token.is_some();
-    if !a.no_fleet && token.is_none() {
-        eprintln!("rii-ui: {token_env} is not set — the fleet plane is off (export {token_env}=… or run through `pixi run ui`)");
-    }
+    let (devices, tls_env) = agents::read_registry(&fleet_path)?;
+    // The page is a client of the fleet with the certificate named `ui`, which the agents let only read.
+    let tls = match rii_tls::Tls::from_env(&tls_env, rii_tls::UI) {
+        Ok(t) => Some(t),
+        Err(e) => {
+            if !a.no_fleet {
+                eprintln!("rii-ui: {e:#} — the fleet plane is off (or run through `pixi run ui`)");
+            }
+            None
+        }
+    };
+    let fleet_on = !a.no_fleet && tls.is_some();
 
     let rii_bin = a.rii.clone().unwrap_or_else(|| {
         let me = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("rii")));
@@ -236,9 +242,9 @@ async fn run(a: Args) -> Result<()> {
         // The page only reads: it needs the operator's PUBLIC keys (RII_OPERATOR_KEYS) to tell the records the operator signed from
         // what a hub made up, and the device keys of the fleet file to tell a device's own report from another's.
         let fleet_name = rii_proto::trust::fleet_name_in(&std::fs::read_to_string(&fleet_path).unwrap_or_default());
-        let fleet = Arc::new(rii::Fleet::new(fleet_path.parent().unwrap_or(&root).to_path_buf(), devices.clone(), token.clone().unwrap_or_default()).with_fleet_name(&fleet_name).with_trust_from_env("RII_OPERATOR_KEY")?);
-        agents::spawn(bus.clone(), fleet.clone(), token.clone().unwrap_or_default(), bounds.clone());
-        pull::spawn(bus.clone(), fleet.clone(), token.unwrap_or_default());
+        let fleet = Arc::new(rii::Fleet::new(fleet_path.parent().unwrap_or(&root).to_path_buf(), devices.clone(), tls.clone().expect("the fleet plane is on")).with_fleet_name(&fleet_name).with_trust_from_env("RII_OPERATOR_KEY")?);
+        agents::spawn(bus.clone(), fleet.clone(), tls.clone().expect("the fleet plane is on"), bounds.clone());
+        pull::spawn(bus.clone(), fleet.clone(), tls.clone().expect("the fleet plane is on"));
         rollouts::spawn(bus.clone(), fleet_path.parent().unwrap_or(&root).join("rollouts"));
         fleet_ref = Some(fleet);
     }
@@ -255,8 +261,11 @@ async fn run(a: Args) -> Result<()> {
         #[cfg(feature = "zenoh")]
         {
             let (bus, site, ep, open, target, op) = (bus.clone(), site.clone(), a.zenoh_connect.clone(), a.zenoh_open, fresh_target, twin::site_operating_point(&site_dir));
+            let names: Vec<String> = devices.iter().map(|d| d.name.clone()).collect();
+            let hubs: Vec<String> = devices.iter().filter(|d| d.kind == rii_proto::Kind::Hub).map(|d| d.name.clone()).collect();
+            let zt = tls.clone().map(|t| (t, rii_tls::zenoh::access_control("rii", &names, &hubs)));
             tokio::spawn(async move {
-                if let Err(e) = zsrc::run(bus.clone(), site, ep, open, target, op).await {
+                if let Err(e) = zsrc::run(bus.clone(), site, ep, open, zt, target, op).await {
                     eprintln!("rii-ui: zenoh: {e:#}");
                     bus.log(bus::entry(bus::now(), "fleet", "error", "ui.zenoh", format!("the Zenoh source stopped: {e:#}"), "ui"));
                 }
@@ -432,10 +441,10 @@ async fn ortho_route(State(s): State<AppState>) -> Response {
 }
 
 /// The whole `GET /system` report of one device of the registry, package lists included (the
-/// inspector). Only a device of fleet.toml is asked; the token stays in this process.
+/// inspector). Only a device of fleet.toml is asked; the certificate stays in this process.
 async fn system_route(State(s): State<AppState>, UrlPath(device): UrlPath<String>) -> Response {
     let Some(fleet) = &s.fleet else {
-        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": "the fleet plane is off (no token)"}))).into_response();
+        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": "the fleet plane is off (no certificate)"}))).into_response();
     };
     let Ok(d) = fleet.device(&device) else {
         return (StatusCode::NOT_FOUND, Json(json!({"error": format!("no device '{device}' in the registry")}))).into_response();

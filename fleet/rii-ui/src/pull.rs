@@ -21,8 +21,8 @@ pub fn presence(age: Option<f64>, window: u64) -> &'static str {
     }
 }
 
-async fn get<T: serde::de::DeserializeOwned>(http: &reqwest::Client, token: &str, hub: &Device, path: &str) -> Result<Vec<T>, String> {
-    let r = http.get(format!("{}{path}", hub.url)).bearer_auth(token).send().await.map_err(|e| e.without_url().to_string())?;
+async fn get<T: serde::de::DeserializeOwned>(http: &reqwest::Client, hub: &Device, path: &str) -> Result<Vec<T>, String> {
+    let r = http.get(format!("{}{path}", hub.url)).send().await.map_err(|e| e.without_url().to_string())?;
     if !r.status().is_success() {
         return Err(format!("{}", r.status()));
     }
@@ -30,13 +30,13 @@ async fn get<T: serde::de::DeserializeOwned>(http: &reqwest::Client, token: &str
 }
 
 /// One look at every hub, joined. `drones`: the names of the drones of the registry.
-pub async fn view(http: &reqwest::Client, token: &str, hubs: &[Device], drones: &[String], window: u64) -> Value {
+pub async fn view(http: &reqwest::Client, hubs: &[Device], drones: &[String], window: u64) -> Value {
     let t = now();
     let mut desired: BTreeMap<String, Desired> = BTreeMap::new();
     let mut reports: BTreeMap<String, (Report, String)> = BTreeMap::new();
     let mut per_hub = serde_json::Map::new();
     for hub in hubs {
-        let (d, r) = (get::<Desired>(http, token, hub, "/desired").await, get::<Report>(http, token, hub, "/reports").await);
+        let (d, r) = (get::<Desired>(http, hub, "/desired").await, get::<Report>(http, hub, "/reports").await);
         let err = d.as_ref().err().or(r.as_ref().err()).cloned();
         let (d, r) = (d.unwrap_or_default(), r.unwrap_or_default());
         let gens: BTreeMap<&str, u64> = d.iter().map(|x| (x.device.as_str(), x.generation)).collect();
@@ -64,13 +64,13 @@ pub async fn view(http: &reqwest::Client, token: &str, hubs: &[Device], drones: 
     json!({"at": t, "window": window, "drones": out, "hubs": per_hub})
 }
 
-pub fn spawn(bus: Arc<Bus>, fleet: Arc<Fleet>, token: String) {
+pub fn spawn(bus: Arc<Bus>, fleet: Arc<Fleet>, tls: rii_tls::Tls) {
     tokio::spawn(async move {
-        let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(2)).timeout(Duration::from_secs(4)).build().expect("http client");
+        let http = tls.client_builder().connect_timeout(Duration::from_secs(2)).timeout(Duration::from_secs(4)).build().expect("http client");
         let hubs: Vec<Device> = fleet.hubs().into_iter().cloned().collect();
         let drones: Vec<String> = fleet.drones().into_iter().map(|d| d.name.clone()).collect();
         loop {
-            bus.pull(view(&http, &token, &hubs, &drones, fleet.presence_window).await);
+            bus.pull(view(&http, &hubs, &drones, fleet.presence_window).await);
             tokio::time::sleep(Duration::from_millis(1500)).await;
         }
     });

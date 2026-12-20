@@ -51,7 +51,12 @@ jobs:
           key: cargo-${{ runner.os }}-${{ hashFiles('fleet/Cargo.lock', 'pixi.lock') }}
           restore-keys: cargo-${{ runner.os }}-
       - name: Rust tests of the whole workspace
-        run: pixi run test
+        run: set -o pipefail; pixi run test 2>&1 | tee test.log
+      # the job log needs a login, the check-run annotations do not: name the tests that failed and say why
+      - name: Failed tests
+        if: failure()
+        run: |
+          grep -E '^test .* FAILED$|^thread .* panicked at' -A3 test.log | cut -c1-300 | head -60 | while read -r l; do echo "::error title=failed test::$l"; done || true
       - name: Payload tests
         run: pixi run test-payloads
 
@@ -103,6 +108,8 @@ jobs:
         run: |
           tail -n 60 out/rii/*.log || true
           cat out/rii/last-rollout.txt || true
+          # the same, as notices, readable from the check-run annotations without a login
+          { cat out/rii/last-rollout.txt; tail -n 12 out/rii/*.log; } 2>/dev/null | cut -c1-300 | while read -r l; do echo "::notice title=demo log::$l"; done || true
 
   secrets:
     name: Secret scan (gitleaks)

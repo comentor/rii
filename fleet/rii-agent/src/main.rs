@@ -20,9 +20,10 @@ struct Args {
     /// Folder for releases, models and the payload's work files
     #[arg(long)]
     root: PathBuf,
-    /// Bearer token every request must carry (or set RII_TOKEN)
-    #[arg(long, env = "RII_TOKEN", hide_env_values = true)]
-    token: String,
+    /// The folder with this device's certificate: `ca.crt`, `<name>.crt`, `<name>.key` (`rii pki issue` makes them). Every
+    /// connection to and from this agent is mutual TLS with certificates of that CA; there is no password and no plain HTTP.
+    #[arg(long, env = "RII_TLS_DIR")]
+    tls_dir: PathBuf,
     /// The drone's number in the fleet, 1…; the payload gets it as RII_INDEX
     #[arg(long, default_value_t = 0)]
     index: u32,
@@ -76,8 +77,15 @@ async fn main() {
         return;
     }
     let a = Args::parse();
-    if a.token.len() < 8 {
-        eprintln!("rii-agent: the token must be at least 8 characters");
+    let tls = match rii_tls::Tls::load(&a.tls_dir, &a.name) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("rii-agent: {e:#}");
+            std::process::exit(2);
+        }
+    };
+    if rii_tls::is_role(&a.name) {
+        eprintln!("rii-agent: '{}' is the name of a role, not of a device", a.name);
         std::process::exit(2);
     }
     if let Err(e) = rii_agent::set_from_flags(&a.facts) {
@@ -112,13 +120,13 @@ async fn main() {
             std::process::exit(1);
         }
     };
-    eprintln!("rii-agent {}: {} '{}' on http://{} (root {})", rii_proto::AGENT_VERSION, a.kind, a.name, a.listen, a.root.display());
+    eprintln!("rii-agent {}: {} '{}' on https://{} (mutual TLS) (root {})", rii_proto::AGENT_VERSION, a.kind, a.name, a.listen, a.root.display());
     eprintln!("rii-agent: fleet '{fleet}'; obeys {} operator key(s) ({}); this device's key {} (enrol it: rii enroll {} --pubkey {pubkey})", operator_keys.len(), operator_keys.iter().map(|k| rii_proto::trust::fingerprint(k)).collect::<Vec<_>>().join(", "), rii_proto::trust::fingerprint(&pubkey), a.name);
     let cfg = AgentCfg {
         name: a.name,
         kind: a.kind,
         root: a.root,
-        token: a.token,
+        tls,
         index: a.index,
         keep: a.keep.max(2),
         pixi: find_pixi(a.pixi),

@@ -302,7 +302,7 @@ impl App {
         let mut answers: Vec<(&HubRef, Option<(Signed, Desired)>)> = Vec::new();
         let mut unreadable: Option<String> = None;
         for hub in &self.cfg.hubs {
-            let r = self.http.get(format!("{}/desired/{}", hub.url, self.cfg.name)).bearer_auth(&self.cfg.token).timeout(Duration::from_secs(3)).send().await;
+            let r = self.http.get(format!("{}/desired/{}", hub.url, self.cfg.name)).timeout(Duration::from_secs(3)).send().await;
             match r {
                 Ok(r) if r.status().is_success() => {
                     // A record that is not read is never dropped without a word: the operator wrote it, and the drone
@@ -361,7 +361,7 @@ impl App {
         let winner_env = answers.iter().filter_map(|(_, d)| d.as_ref()).find(|(_, d)| *d == winner).map(|(e, _)| e.clone())?;
         for (hub, d) in &answers {
             if d.as_ref().is_none_or(|(_, d)| winner.wins_over(d)) {
-                let put = self.http.put(format!("{}/desired/{}", hub.url, self.cfg.name)).bearer_auth(&self.cfg.token).json(&winner_env).timeout(Duration::from_secs(3)).send().await;
+                let put = self.http.put(format!("{}/desired/{}", hub.url, self.cfg.name)).json(&winner_env).timeout(Duration::from_secs(3)).send().await;
                 if put.is_ok_and(|r| r.status().is_success()) {
                     self.say(format!("[agent] desired generation {} carried to {} (it had {})", winner.generation, hub.name, d.as_ref().map(|(_, d)| d.generation.to_string()).unwrap_or_else(|| "none".into()))).await;
                     self.event("info", "release.desired_carried", format!("desired generation {} carried to hub {}", winner.generation, hub.name), serde_json::json!({"hub": hub.name, "generation": winner.generation}));
@@ -463,7 +463,7 @@ async fn make_report(app: &App) -> Report {
 async fn push_report(app: &App) {
     let r = trust::sign_report(&make_report(app).await, &app.identity);
     for hub in &app.cfg.hubs {
-        let _ = app.http.put(format!("{}/reports/{}", hub.url, app.cfg.name)).bearer_auth(&app.cfg.token).json(&r).timeout(Duration::from_secs(3)).send().await;
+        let _ = app.http.put(format!("{}/reports/{}", hub.url, app.cfg.name)).json(&r).timeout(Duration::from_secs(3)).send().await;
     }
 }
 

@@ -28,8 +28,9 @@ pub struct Device {
 struct FleetFile {
     /// The name of the fleet: what the operator's signatures say they are for.
     fleet: Option<String>,
-    /// Name of the environment variable that holds the bearer token.
-    token_env: Option<String>,
+    /// Name of the environment variable that holds the PATH of the folder with the fleet's certificates (default `RII_TLS`):
+    /// `ca.crt`, and the certificate and key of the caller (`operator.crt`, `operator.key`).
+    tls_dir_env: Option<String>,
     /// Name of the environment variable that holds the PATH of the operator's key file (default `RII_OPERATOR_KEY`).
     operator_key_env: Option<String>,
     /// How long a desired record is good for, in seconds (default one hour): a drone does not act on a late one.
@@ -114,7 +115,6 @@ pub struct Fleet {
     pub dir: PathBuf,
     pub devices: Vec<Device>,
     pub presence_window: u64,
-    token: String,
     http: reqwest::Client,
     /// The name of the fleet that every record and command is signed for.
     pub fleet_name: String,
@@ -134,9 +134,10 @@ fn now() -> f64 {
 }
 
 impl Fleet {
-    pub fn new(dir: PathBuf, devices: Vec<Device>, token: String) -> Fleet {
-        let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(3)).build().expect("http client");
-        Fleet { dir, devices, presence_window: 30, token, http, fleet_name: trust::DEFAULT_FLEET.into(), operator: None, operator_keys: vec![], record_ttl: 3600.0, pins: Default::default() }
+    /// `tls`: this caller's certificate (`operator` for the CLI). Every request this fleet makes goes through the one client it builds.
+    pub fn new(dir: PathBuf, devices: Vec<Device>, tls: rii_tls::Tls) -> Fleet {
+        let http = tls.http(Duration::from_secs(3));
+        Fleet { dir, devices, presence_window: 30, http, fleet_name: trust::DEFAULT_FLEET.into(), operator: None, operator_keys: vec![], record_ttl: 3600.0, pins: Default::default() }
     }
 
     /// With the operator's key: this rii may sign. Its public key is trusted for reading records too.
@@ -199,7 +200,7 @@ impl Fleet {
     fn operator(&self) -> Result<&KeyPair> {
         self.operator.as_deref().ok_or_else(|| anyhow!("this needs the operator's key: make one with `rii keygen` and set RII_OPERATOR_KEY to its path"))
     }
-    /// The request, signed by the operator for this device: a hub or the network that has the token still cannot send it.
+    /// The request, signed by the operator for this device: a hub or the network cannot send it, whatever certificate it holds.
     fn signed(&self, d: &Device, r: reqwest::RequestBuilder, body: &[u8]) -> Result<reqwest::RequestBuilder> {
         let req = r.try_clone().ok_or_else(|| anyhow!("a request with a body that cannot be repeated"))?.build()?;
         let query: Vec<(String, String)> = req.url().query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
@@ -212,10 +213,9 @@ impl Fleet {
         let text = std::fs::read_to_string(path).with_context(|| format!("cannot read the fleet registry {}", path.display()))?;
         let f: FleetFile = toml::from_str(&text).with_context(|| format!("{} is not a valid fleet registry", path.display()))?;
         let devices = clean_devices(f.device).with_context(|| format!("{}", path.display()))?;
-        let var = f.token_env.unwrap_or_else(|| "RII_TOKEN".into());
-        let token = std::env::var(&var).map_err(|_| anyhow!("the token is not set: export {var}=…"))?;
+        let tls = rii_tls::Tls::from_env(f.tls_dir_env.as_deref().unwrap_or("RII_TLS"), rii_tls::OPERATOR)?;
         let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")).to_path_buf();
-        let mut fleet = Fleet::new(dir, devices, token).with_fleet_name(f.fleet.as_deref().unwrap_or(trust::DEFAULT_FLEET)).with_trust_from_env(f.operator_key_env.as_deref().unwrap_or("RII_OPERATOR_KEY"))?;
+        let mut fleet = Fleet::new(dir, devices, tls).with_fleet_name(f.fleet.as_deref().unwrap_or(trust::DEFAULT_FLEET)).with_trust_from_env(f.operator_key_env.as_deref().unwrap_or("RII_OPERATOR_KEY"))?;
         fleet.presence_window = f.presence_window_seconds.unwrap_or(30);
         fleet.record_ttl = f.record_ttl_seconds.map(|t| t as f64).unwrap_or(3600.0);
         Ok(fleet)
@@ -232,7 +232,7 @@ impl Fleet {
     }
 
     async fn done(&self, d: &Device, r: reqwest::RequestBuilder) -> Result<reqwest::Response> {
-        let resp = r.bearer_auth(&self.token).send().await.with_context(|| format!("{}: no answer from {}", d.name, d.url))?;
+        let resp = r.send().await.with_context(|| format!("{}: no answer from {}", d.name, d.url))?;
         if !resp.status().is_success() {
             let code = resp.status();
             bail!("{}: {} — {}", d.name, code, resp.text().await.unwrap_or_default());
@@ -254,7 +254,7 @@ impl Fleet {
 
     /// The last health report, or None when the payload has not written one.
     pub async fn health(&self, d: &Device) -> Result<Option<Health>> {
-        let r = self.http.get(format!("{}/health", d.url)).bearer_auth(&self.token).timeout(Duration::from_secs(5)).send().await?;
+        let r = self.http.get(format!("{}/health", d.url)).timeout(Duration::from_secs(5)).send().await?;
         if r.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
         }
@@ -341,7 +341,7 @@ impl Fleet {
 
     /// `GET path` on a hub: None for a 404 (the hub has no such record).
     async fn hub_get<T: serde::de::DeserializeOwned>(&self, hub: &Device, path: &str) -> Result<Option<T>> {
-        let r = self.http.get(format!("{}{path}", hub.url)).bearer_auth(&self.token).timeout(Duration::from_secs(5)).send().await.with_context(|| format!("{}: no answer from {}", hub.name, hub.url))?;
+        let r = self.http.get(format!("{}{path}", hub.url)).timeout(Duration::from_secs(5)).send().await.with_context(|| format!("{}: no answer from {}", hub.name, hub.url))?;
         if r.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
         }
@@ -383,7 +383,7 @@ impl Fleet {
         if let Some((env, w)) = &winner {
             for (hub, d) in &answers {
                 if d.as_ref().is_none_or(|(_, d)| w.wins_over(d)) {
-                    let _ = self.http.put(format!("{}/desired/{device}", hub.url)).bearer_auth(&self.token).json(env).timeout(Duration::from_secs(5)).send().await;
+                    let _ = self.http.put(format!("{}/desired/{device}", hub.url)).json(env).timeout(Duration::from_secs(5)).send().await;
                 }
             }
         }
@@ -430,7 +430,7 @@ impl Fleet {
         // Hubs that did not answer in time: they may have stored the record and lost the answer.
         let mut unsure: Vec<String> = Vec::new();
         for hub in self.hubs() {
-            let r = self.http.put(format!("{}/desired/{}", hub.url, d.device)).bearer_auth(&self.token).json(&env).timeout(Duration::from_secs(5)).send().await;
+            let r = self.http.put(format!("{}/desired/{}", hub.url, d.device)).json(&env).timeout(Duration::from_secs(5)).send().await;
             match r {
                 Ok(r) if r.status().is_success() => {
                     let won: Desired = match r.json::<Signed>().await.map_err(|e| e.without_url().to_string()).and_then(|e| self.read_desired(&e)) {
@@ -634,6 +634,12 @@ pub struct Record {
     /// "green", "red", or why it did not run.
     pub preflight: String,
     pub preflight_checks: Vec<Check>,
+    /// The seeds the pre-flight flew, e.g. "1001-1003".
+    #[serde(default)]
+    pub preflight_seeds: String,
+    /// The worst value of each number that belongs to one scene alone (`retake_s`, `boats_found`).
+    #[serde(default)]
+    pub preflight_scene_numbers: BTreeMap<String, f64>,
     pub steps: Vec<Step>,
     /// green · partial (every drone that could be reached is green; some are deferred or held) · held (the
     /// canary cannot run the release: nothing was written) · red-preflight · rolled-back · failed;
@@ -801,6 +807,22 @@ pub struct Scene {
     pub gust: f64,
     /// The drones (1-based) whose numbers are held against the bounds.
     pub judged: Vec<usize>,
+    /// What the world does besides the wind: lost and late mail, a drone silenced, boats. None of this says how the
+    /// candidate is flown (a logic name today, a built binary later): `fleet` is the only place that does.
+    pub world: World,
+    /// Bounds on numbers that belong to this scene alone (`retake_s`, `boats_found`), not to the `[health]` table.
+    pub own: BTreeMap<String, Bound>,
+}
+
+/// The world of one scene, besides wind and gusts.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct World {
+    /// Share of the messages lost and the delay range, seconds.
+    pub mail: Option<(f64, [f64; 2])>,
+    /// A drone (1-based) silenced at a second.
+    pub kill: Option<(u8, f64)>,
+    /// Boats, a detector model file and the light.
+    pub boats: Option<(u32, PathBuf, String)>,
 }
 
 #[derive(Clone, Debug)]
@@ -819,6 +841,12 @@ pub struct SceneResult {
 /// is not shipped as a brain is the pre-flight's own business).
 pub fn read_release(dir: &std::path::Path) -> Result<rii_proto::Manifest> {
     let mut m = read_project(dir)?;
+    if let (Some(pf), Some(rel)) = (m.preflight.as_mut(), m.policy.as_deref()) {
+        // A detector model named in the policy is a path from the policy file's folder.
+        if let Some(b) = pf.boats.as_mut().filter(|b| Path::new(&b.model).is_relative()) {
+            b.model = dir.join(rel).parent().unwrap_or(dir).join(&b.model).display().to_string();
+        }
+    }
     let path = dir.join("brain.toml");
     let Ok(text) = std::fs::read_to_string(&path) else { return Ok(m) };
     let brain: toml::Value = toml::from_str(&text).with_context(|| format!("{} is not valid TOML", path.display()))?;
@@ -832,22 +860,50 @@ pub fn read_release(dir: &std::path::Path) -> Result<rii_proto::Manifest> {
     Ok(m)
 }
 
+/// The seeds a rollout flies: `seeds` of them from `first_seed` (the policy's held-out range).
+pub fn preflight_seeds(pf: &Preflight) -> Vec<u32> {
+    let first = pf.first_seed.unwrap_or(1);
+    (first..first + pf.seeds.unwrap_or(3).max(1)).collect()
+}
+
+/// "1001-1003" or "7".
+pub fn seed_range(seeds: &[u32]) -> String {
+    match (seeds.first(), seeds.last()) {
+        (Some(a), Some(b)) if a != b => format!("{a}-{b}"),
+        (Some(a), _) => a.to_string(),
+        _ => String::new(),
+    }
+}
+
 /// The pre-flight's runs for these seeds: on each, the canary layout (the candidate as drone
 /// `canary`, the baseline on the rest, in the pre-flight's wind), and — with `[preflight.stress]` —
 /// the whole fleet on the candidate under a steady wind from every stress compass point, every drone
 /// judged. None when the project names no candidate logic (a model's or a perception project).
 pub fn preflight_scenes(pf: &Preflight, wind: [f64; 2], gust: f64, seeds: &[u32], canary: usize, fleet_size: usize) -> Option<Vec<Scene>> {
+    let (swind, sgust) = pf.weather.as_ref().map(|w| (w.wind, w.gust)).unwrap_or((wind, gust));
     let candidate = pf.candidate.clone()?;
     let baseline = pf.baseline.clone().unwrap_or_else(|| candidate.clone());
     let layout: Vec<&str> = (1..=fleet_size).map(|i| if i == canary { candidate.as_str() } else { baseline.as_str() }).collect();
     let all = vec![candidate.as_str(); fleet_size].join(",");
     let mut v = Vec::new();
     for &seed in seeds {
-        v.push(Scene { seed, label: "canary layout".into(), stress: false, fleet: layout.join(","), wind, gust, judged: vec![canary] });
+        v.push(Scene { seed, label: "canary layout".into(), stress: false, fleet: layout.join(","), wind, gust, judged: vec![canary], world: World::default(), own: BTreeMap::new() });
         if let Some(st) = &pf.stress {
             for (label, w) in st.winds() {
-                v.push(Scene { seed, label, stress: true, fleet: all.clone(), wind: w, gust: st.gust(), judged: (1..=fleet_size).collect() });
+                v.push(Scene { seed, label, stress: true, fleet: all.clone(), wind: w, gust: st.gust(), judged: (1..=fleet_size).collect(), world: World::default(), own: BTreeMap::new() });
             }
+        }
+        let every = |label: &str, world: World, judged: Vec<usize>, own: &BTreeMap<String, Bound>| Scene { seed, label: label.into(), stress: false, fleet: all.clone(), wind: swind, gust: sgust, judged, world, own: own.clone() };
+        if let Some(m) = &pf.mail {
+            v.push(every(&format!("lost mail {} %, delay {}-{} s", m.loss * 100.0, m.delay[0], m.delay[1]), World { mail: Some((m.loss, m.delay)), ..World::default() }, (1..=fleet_size).collect(), &m.bounds));
+        }
+        if let Some(k) = &pf.kill {
+            let judged = (1..=fleet_size).filter(|&d| d != k.drone as usize).collect();
+            v.push(every(&format!("drone {} silenced at {} s", k.drone, k.at_s), World { kill: Some((k.drone, k.at_s)), ..World::default() }, judged, &k.bounds));
+        }
+        if let Some(b) = &pf.boats {
+            let light = b.light.clone().unwrap_or_else(|| "evening".into());
+            v.push(every(&format!("{} boats, {light} light", b.count), World { boats: Some((b.count, PathBuf::from(&b.model), light)), ..World::default() }, (1..=fleet_size).collect(), &b.bounds));
         }
     }
     Some(v)
@@ -879,6 +935,9 @@ fn worst_of<'a>(maps: impl Iterator<Item = &'a BTreeMap<String, Option<f64>>> + 
 pub fn fly_scenes(twin: &Path, site: &Path, minutes: f64, scenes: &[Scene], bounds: &BTreeMap<String, Bound>, required: &[String]) -> Result<Vec<SceneResult>> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
+    // One folder per call and worker: two calls in one process (tests, or a UI that starts two) must not remove each other's.
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    let call = CALLS.fetch_add(1, Ordering::SeqCst);
     let next = AtomicUsize::new(0);
     let results: Mutex<Vec<Option<Result<SceneResult>>>> = Mutex::new((0..scenes.len()).map(|_| None).collect());
     let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 8);
@@ -886,7 +945,7 @@ pub fn fly_scenes(twin: &Path, site: &Path, minutes: f64, scenes: &[Scene], boun
         for w in 0..workers {
             let (next, results) = (&next, &results);
             s.spawn(move || {
-                let out = std::env::temp_dir().join(format!("rii-preflight-{}-{w}", std::process::id()));
+                let out = std::env::temp_dir().join(format!("rii-preflight-{}-{call}-{w}", std::process::id()));
                 loop {
                     let i = next.fetch_add(1, Ordering::SeqCst);
                     let Some(sc) = scenes.get(i) else { break };
@@ -901,22 +960,58 @@ pub fn fly_scenes(twin: &Path, site: &Path, minutes: f64, scenes: &[Scene], boun
 }
 
 fn fly_one(twin: &Path, site: &Path, minutes: f64, sc: &Scene, bounds: &BTreeMap<String, Bound>, required: &[String], out: &Path) -> Result<SceneResult> {
-    let o = std::process::Command::new(twin)
-        .arg("--site")
+    let mut o = std::process::Command::new(twin);
+    o.arg("--site")
         .arg(site)
         .args(["--fleet", &sc.fleet, "--no-trace", "--out"])
         .arg(out)
         .args(["--wind", &format!("{},{}", sc.wind[0], sc.wind[1]), "--gust", &sc.gust.to_string()])
-        .args(["--seed", &sc.seed.to_string(), "--minutes", &minutes.to_string()])
+        .args(["--seed", &sc.seed.to_string(), "--minutes", &minutes.to_string()]);
+    let mut cmd = o;
+    if let Some((loss, d)) = sc.world.mail {
+        cmd.args(["--loss", &loss.to_string(), "--delay", &format!("{},{}", d[0], d[1])]);
+    }
+    if let Some((id, at)) = sc.world.kill {
+        cmd.args(["--kill", &format!("{id}@{at}")]);
+    }
+    if let Some((n, model, light)) = &sc.world.boats {
+        cmd.arg("--detector").arg(model).args(["--light", light, "--boats", &n.to_string()]);
+    }
+    let o = cmd
         .output()
         .with_context(|| format!("cannot run the twin '{}' (set RII_TWIN)", twin.display()))?;
     if !o.status.success() {
         bail!("the twin failed ({}, seed {}): {}", sc.label, sc.seed, String::from_utf8_lossy(&o.stderr).trim());
     }
     let summary: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(out.join("summary.json"))?)?;
+    // The scene's own bounds replace the `[health]` ones of the same name.
+    let merged: BTreeMap<String, Bound>;
+    let bounds = if sc.own.keys().any(|k| bounds.contains_key(k)) {
+        merged = bounds.iter().map(|(k, b)| (k.clone(), sc.own.get(k).unwrap_or(b).clone())).collect();
+        &merged
+    } else {
+        bounds
+    };
     let per_drone: Vec<(usize, BTreeMap<String, Option<f64>>)> = sc.judged.iter().map(|&d| (d, twin_numbers(&summary, d))).collect();
-    let red = per_drone.iter().find_map(|(d, n)| evaluate(n, bounds, required).red.map(|r| format!("drone {d}: {r}")));
-    let numbers = worst_of(per_drone.iter().map(|(_, n)| n), bounds);
+    let mut red = per_drone.iter().find_map(|(d, n)| evaluate(n, bounds, required).red.map(|r| format!("drone {d}: {r}")));
+    let mut numbers = worst_of(per_drone.iter().map(|(_, n)| n), bounds);
+    // The numbers of the scene as a whole.
+    if let Some((_, at)) = sc.world.kill {
+        let left = minutes * 60.0 - at;
+        numbers.insert("retake_s".into(), Some(summary["killed_sector_retaken_after_s"].as_f64().unwrap_or(left)));
+    }
+    if sc.world.boats.is_some() {
+        let d = &summary["detector"];
+        numbers.insert("boats_found".into(), d["detected"].as_f64().zip(d["boats"].as_f64()).map(|(f, n)| if n > 0.0 { f / n } else { 1.0 }));
+    }
+    if red.is_none() {
+        for (k, b) in sc.own.iter().filter(|(k, _)| !bounds.contains_key(*k)) {
+            let v = numbers.get(k).copied().flatten();
+            if v.is_none() || v.is_some_and(|v| b.max.is_some_and(|m| v > m) || b.min.is_some_and(|m| v < m)) {
+                red = Some(format!("{k} = {}, bound {}", v.map(|v| format!("{v:.3}")).unwrap_or_else(|| "missing".into()), match (b.min, b.max) { (Some(m), _) => format!("min {m}"), (_, Some(m)) => format!("max {m}"), _ => "none".into() }));
+            }
+        }
+    }
     Ok(SceneResult { scene: sc.clone(), numbers, red })
 }
 
@@ -944,25 +1039,40 @@ async fn preflight(run: &mut Run<'_>, opts: &RolloutOpts, m: &rii_proto::Manifes
         run.step("", "preflight.skipped", "pre-flight: skipped, the project has no [tool.rii.preflight]");
         return Ok(true);
     };
-    let seeds: Vec<u32> = (1..=pf.seeds.unwrap_or(3).max(1)).collect();
+    let seeds = preflight_seeds(pf);
     let Some(scenes) = preflight_scenes(pf, scenario.wind, scenario.gust, &seeds, canary, fleet_size) else {
         run.rec.preflight = "not run: [tool.rii.preflight] names no candidate logic".into();
         run.step("", "preflight.skipped", "pre-flight: not run, the project names no candidate logic for the twin (not a brain)");
         return Ok(true);
     };
     let stress = scenes.iter().filter(|s| s.stress && s.seed == seeds[0]).count();
-    run.step("", "preflight.start", format!("pre-flight in the twin, {} seeds, {} runs:", seeds.len(), scenes.len()));
+    run.rec.preflight_seeds = seed_range(&seeds);
+    let held = if pf.first_seed.is_some() { "held out: no bound was chosen on them" } else { "the default range: not held out" };
+    run.step("", "preflight.start", format!("pre-flight in the twin, seeds {} ({held}), {} runs:", run.rec.preflight_seeds, scenes.len()));
     run.say("", format!("  canary layout  fleet {} (the candidate flies as drone {canary}), wind {:?} gust {}", scenes[0].fleet, scenario.wind, scenario.gust));
     if let Some(st) = &pf.stress {
         run.say("", format!("  stress         the whole fleet on {} under a steady {} m/s from {stress} compass points, gust {}, every drone judged", pf.candidate.as_deref().unwrap_or("?"), st.speed.unwrap_or(5.0), st.gust()));
     }
+    let scenes_own: BTreeMap<String, Bound> = scenes.iter().flat_map(|s| s.own.clone()).filter(|(k, _)| !m.health.contains_key(k)).collect();
     let (twin, site, minutes) = (find_twin(opts.twin.as_deref()), opts.site.clone(), scenario.minutes);
+    for sc in scenes.iter().filter(|s| s.seed == seeds[0] && !s.stress && s.label != "canary layout") {
+        run.say("", format!("  scene          {}", sc.label));
+    }
     let (bounds, required) = (m.health.clone(), m.require.clone());
     let results = tokio::task::spawn_blocking(move || fly_scenes(&twin, &site, minutes, &scenes, &bounds, &required))
         .await
         .context("the pre-flight task did not finish")??;
-    let worst = worst_of(results.iter().map(|r| &r.numbers), &m.health);
+    // A number a scene bounds on its own is judged there; the health table's worst is over the other scenes.
+    let judged_by_health: Vec<BTreeMap<String, Option<f64>>> = results.iter().map(|r| r.numbers.iter().filter(|(k, _)| !r.scene.own.contains_key(*k)).map(|(k, v)| (k.clone(), *v)).collect()).collect();
+    let worst = worst_of(judged_by_health.iter(), &m.health);
     run.rec.preflight_checks = rii_proto::check_required(&worst, &m.health, &m.require);
+    for (k, b) in scenes_own.iter() {
+        let vals = results.iter().filter_map(|r| r.numbers.get(k).copied().flatten());
+        let w = if b.max.is_some() { vals.reduce(f64::max) } else { vals.reduce(f64::min) };
+        if let Some(w) = w {
+            run.rec.preflight_scene_numbers.insert(k.clone(), w);
+        }
+    }
     let red: Vec<&SceneResult> = results.iter().filter(|r| r.red.is_some()).collect();
     if let Some(first) = red.first() {
         let line = format!("seed {}, {}, {}", first.scene.seed, first.scene.label, first.red.as_deref().unwrap_or(""));
@@ -978,7 +1088,8 @@ async fn preflight(run: &mut Run<'_>, opts: &RolloutOpts, m: &rii_proto::Manifes
         return Ok(false);
     }
     run.rec.preflight = "green".into();
-    let shown: Vec<String> = run.rec.preflight_checks.iter().filter(|c| c.value.is_some()).map(|c| format!("{} {}", c.name, c.value.unwrap())).collect();
+    let mut shown: Vec<String> = run.rec.preflight_checks.iter().filter(|c| c.value.is_some()).map(|c| format!("{} {}", c.name, c.value.unwrap())).collect();
+    shown.extend(run.rec.preflight_scene_numbers.iter().map(|(k, v)| format!("{k} {v:.3}")));
     run.step("", "preflight.green", format!("pre-flight green on all {} runs; worst: {}", results.len(), shown.join(" · ")));
     Ok(true)
 }
@@ -1098,6 +1209,8 @@ pub async fn rollout(fleet: &Fleet, opts: &RolloutOpts) -> Result<Record> {
         waves: vec![],
         preflight: String::new(),
         preflight_checks: vec![],
+        preflight_seeds: String::new(),
+        preflight_scene_numbers: BTreeMap::new(),
         steps: vec![],
         verdict: "failed".into(),
         reason: None,
@@ -1310,7 +1423,13 @@ async fn waves_inner<'a>(run: &mut Run<'_>, drones: &[&'a Device], cfg: &rii_pro
         gate::Outcome::Go(e) => e,
     };
     let drones: &[&'a Device] = &eligible;
-    let resolved = resolve_relative(run, cfg, drones, is_model, id).await;
+    let mut has_old = false;
+    for d in drones {
+        if let Ok(st) = run.fleet.state(d).await {
+            has_old |= if is_model { st.model.is_some() } else { st.release.is_some() };
+        }
+    }
+    let resolved = resolve_relative(run, cfg, drones, is_model, id, has_old).await?;
     let cfg = &resolved;
 
     store_artifact(run, is_model, bytes, id, model_name).await?;
@@ -1564,25 +1683,54 @@ fn measures_latency(cfg: &rii_proto::Manifest) -> bool {
 /// stricter of it and the bound's own `max` is what the canary and the drones' own gate are held to. With no reading
 /// (the old release does not report the number, as when the fleet ran a brain before the first perception release)
 /// there is nothing to be relative to: only the bound's own `max` applies, and the record says so.
-async fn resolve_relative(run: &mut Run<'_>, cfg: &rii_proto::Manifest, old: &[&Device], is_model: bool, id: &str) -> rii_proto::Manifest {
+async fn resolve_relative(run: &mut Run<'_>, cfg: &rii_proto::Manifest, old: &[&Device], is_model: bool, id: &str, has_old: bool) -> Result<rii_proto::Manifest> {
     let mut out = cfg.clone();
-    if cfg.relative.is_empty() {
-        return out;
+    if cfg.relative.iter().all(|(n, _)| !cfg.require.contains(n)) {
+        return Ok(out);
     }
-    let mut seen: Vec<(String, Health)> = vec![];
-    if run.direct {
-        for d in old {
-            if let Ok(Some(h)) = run.fleet.health(d).await {
-                seen.push((d.name.clone(), h));
+    // A first install has no old release to be relative to: the bound does not apply, and the record says so.
+    if !has_old {
+        for (name, _) in cfg.relative.iter().filter(|(n, _)| cfg.require.contains(n)) {
+            run.step("", "health.relative", format!("{name}: no old release on the drones (a first install): the relative bound does not apply; only the bound's own max applies"));
+        }
+        return Ok(out);
+    }
+    // A drone's health reaches the hubs (or answers a direct GET) a moment after it is up, and on a loaded machine that moment
+    // is long: a reading taken once would miss a drone that is simply late, and the median would silently rest on fewer
+    // drones (or on none, "no baseline"). So the readings are collected until every drone that is about to be updated has
+    // reported its health, for at most WAIT; a drone that has not by then is left out, as before.
+    const WAIT: Duration = Duration::from_secs(15);
+    let until = Instant::now() + WAIT;
+    let mut seen: Vec<(String, Health)>;
+    loop {
+        seen = vec![];
+        if run.direct {
+            for d in old {
+                if let Ok(Some(h)) = run.fleet.health(d).await {
+                    seen.push((d.name.clone(), h));
+                }
+            }
+        } else {
+            let (_, reports) = run.fleet.pull_view().await;
+            for d in old {
+                if let Some(h) = reports.get(&d.name).and_then(|r| r.health.clone()) {
+                    seen.push((d.name.clone(), h));
+                }
             }
         }
-    } else {
-        let (_, reports) = run.fleet.pull_view().await;
-        for d in old {
-            if let Some(h) = reports.get(&d.name).and_then(|r| r.health.clone()) {
-                seen.push((d.name.clone(), h));
-            }
+        if seen.len() >= old.len() || Instant::now() >= until {
+            break;
         }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    // Fail closed: the old release is there, and not one drone gave a reading of it within the wait. The relative bound
+    // cannot be made, and a gate that is silently not applied is not a gate: the rollout stops before the first wave.
+    if seen.is_empty() && !old.is_empty() {
+        bail!("no baseline for the relative bound: the drones run an old release, but none of {} reported its health within {} s, so the relative limit could not be made; nothing was changed", old.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(", "), WAIT.as_secs());
+    }
+    let left_out: Vec<&str> = old.iter().filter(|d| !seen.iter().any(|(n, _)| *n == d.name)).map(|d| d.name.as_str()).collect();
+    if !left_out.is_empty() {
+        run.step("", "health.relative", format!("left out of the baseline (no health within {} s): {}", WAIT.as_secs(), left_out.join(", ")));
     }
     for (name, rel) in cfg.relative.iter().filter(|(n, _)| cfg.require.contains(n)) {
         let mut v: Vec<(String, f64)> = seen
@@ -1602,7 +1750,7 @@ async fn resolve_relative(run: &mut Run<'_>, cfg: &rii_proto::Manifest, old: &[&
         let who: Vec<String> = v.iter().map(|(d, x)| format!("{d} {x}")).collect();
         run.step("", "health.relative", format!("{name}: the old release reads {} (median {median}); at most {}x that = {limit:.4} is allowed{}", who.join(", "), rel.max_ratio, if b.max != Some(limit) { format!(", the bound's own max {} is stricter", b.max.unwrap_or(limit)) } else { String::new() }));
     }
-    out
+    Ok(out)
 }
 
 /// The record of what the hubs say about each drone, at the end of a rollout.
@@ -1699,7 +1847,8 @@ async fn waves_pull<'a>(run: &mut Run<'_>, all_drones: &[&'a Device], cfg: &rii_
     }
     let nothing_to_do = todo.is_empty() && !drones.is_empty();
     let drones: &[&'a Device] = &todo;
-    let resolved = resolve_relative(run, cfg, drones, is_model, id).await;
+    let has_old = drones.iter().any(|d| if is_model { before[&d.name].1.is_some() } else { before[&d.name].0.is_some() });
+    let resolved = resolve_relative(run, cfg, drones, is_model, id, has_old).await?;
     let cfg = &resolved;
     let gate = Gate { bounds: cfg.health.clone(), require: cfg.require.clone(), settle_seconds: Some(sortie_timeout.saturating_mul(2)) };
     let mut deferred: Vec<String> = Vec::new();
@@ -1987,6 +2136,8 @@ mod tests {
             waves: vec![1],
             preflight: String::new(),
             preflight_checks: vec![],
+            preflight_seeds: String::new(),
+            preflight_scene_numbers: BTreeMap::new(),
             steps: vec![],
             verdict: "green".into(),
             reason: None,
@@ -2002,7 +2153,7 @@ mod tests {
     #[test]
     fn a_rollout_record_that_cannot_be_read_is_listed_as_such_and_keeps_its_number() {
         let tmp = tempfile::TempDir::new().unwrap();
-        let fleet = Fleet::new(tmp.path().to_path_buf(), vec![], "test-token-123".into());
+        let fleet = Fleet::new(tmp.path().to_path_buf(), vec![], rii_tls::testing::tls("operator"));
         assert_eq!(list_rollouts(&fleet).unwrap().next_n(), 1, "no folder, no rollouts yet");
         let dir = tmp.path().join("rollouts");
         std::fs::create_dir_all(&dir).unwrap();
@@ -2022,7 +2173,7 @@ mod tests {
     #[test]
     fn a_rollouts_folder_that_cannot_be_listed_is_an_error_not_an_empty_history() {
         let tmp = tempfile::TempDir::new().unwrap();
-        let fleet = Fleet::new(tmp.path().to_path_buf(), vec![], "test-token-123".into());
+        let fleet = Fleet::new(tmp.path().to_path_buf(), vec![], rii_tls::testing::tls("operator"));
         std::fs::write(tmp.path().join("rollouts"), "a file where the folder should be").unwrap();
         let e = list_rollouts(&fleet).unwrap_err().to_string();
         assert!(e.contains("cannot read the rollouts folder"), "{e}");

@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tempfile::TempDir;
 
-const TOKEN: &str = "test-token-123";
 
 const PAYLOAD: &str = r#"#!/bin/sh
 while true; do
@@ -50,8 +49,8 @@ false_alarms = { max = 2 }
 
 async fn agent(dir: &Path, name: &str, kind: Kind, index: u32) -> Device {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let cfg = AgentCfg { name: name.into(), kind, root: dir.join(name), token: TOKEN.into(), index, keep: 3, pixi: find_pixi(None), hubs: vec![], reconcile_ms: 0, operator_keys: common::operator_keys(), fleet: common::FLEET.into(), enrolled: common::enrolment_of(&dir.join(name)) };
+    let url = format!("https://{}", listener.local_addr().unwrap());
+    let cfg = AgentCfg { name: name.into(), kind, root: dir.join(name), tls: rii_tls::testing::tls(&name), index, keep: 3, pixi: find_pixi(None), hubs: vec![], reconcile_ms: 0, operator_keys: common::operator_keys(), fleet: common::FLEET.into(), enrolled: common::enrolment_of(&dir.join(name)) };
     tokio::spawn(async move { serve(listener, cfg).await.unwrap() });
     Device { name: name.into(), url, kind, index, pubkey: common::enrol(name, &dir.join(name)) }
 }
@@ -62,7 +61,7 @@ async fn fleet(tmp: &TempDir, drones: u32) -> (Fleet, PathBuf, String) {
     for i in 1..=drones {
         devices.push(agent(tmp.path(), &format!("d{i}"), Kind::Drone, i).await);
     }
-    let fleet = common::fleet(tmp.path().to_path_buf(), devices, TOKEN.into());
+    let fleet = common::fleet(tmp.path().to_path_buf(), devices);
     let good = project(tmp.path(), "good", "0.25");
     let (bytes, id) = pack(&good).unwrap();
     for d in fleet.drones() {
@@ -75,17 +74,39 @@ fn opts(payload: PathBuf, model: Option<PathBuf>) -> RolloutOpts {
     RolloutOpts { payload, waves: None, model, wind: None, gust: None, light: None, skip_preflight: true, twin: None, site: "unused".into(), quiet: true, direct: true }
 }
 
+/// Every way to the agent that is not a certificate of the fleet, for the named caller, on the named route.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_request_without_the_token_gets_401() {
+async fn a_caller_without_the_certificate_of_the_fleet_does_not_get_in_and_one_with_it_may_do_only_what_its_name_allows() {
     let tmp = TempDir::new().unwrap();
     let d = agent(tmp.path(), "d1", Kind::Drone, 1).await;
-    let http = reqwest::Client::new();
-    for path in ["/state", "/health", "/logs", "/events", "/system"] {
-        assert_eq!(http.get(format!("{}{path}", d.url)).send().await.unwrap().status(), 401, "{path} without a token");
+    let state = format!("{}/state", d.url);
+    let hub = |name: &str| rii_tls::testing::tls(name).http(std::time::Duration::from_secs(5));
+    // no certificate at all: the handshake fails, no route is reached
+    assert!(rii_tls::testing::anonymous().get(&state).send().await.is_err(), "a client with no certificate");
+    // a certificate of another CA
+    assert!(rii_tls::testing::stranger("operator").http(std::time::Duration::from_secs(5)).get(&state).send().await.is_err(), "a certificate of a stranger's CA");
+    // an expired certificate of this CA
+    assert!(rii_tls::testing::expired("operator").http(std::time::Duration::from_secs(5)).get(&state).send().await.is_err(), "an expired certificate");
+    // plain HTTP to the TLS port gets no answer either
+    let plain = rii_tls::testing::tls("operator").client_builder().https_only(false).build().unwrap();
+    assert!(plain.get(state.replace("https://", "http://")).send().await.is_err(), "plain HTTP");
+    // the operator reads and may be heard
+    assert_eq!(common::http().get(&state).send().await.unwrap().status(), 200);
+    // the UI reads, and only reads
+    let ui = hub("ui");
+    assert_eq!(ui.get(&state).send().await.unwrap().status(), 200);
+    assert_eq!(ui.post(format!("{}/runs", d.url)).body("x").send().await.unwrap().status(), 403);
+    assert_eq!(ui.put(format!("{}/desired/d1", d.url)).body("x").send().await.unwrap().status(), 403);
+    // another device is a caller of the fleet, but of its own reports and records only
+    let d2 = hub("d2");
+    for path in ["/state", "/logs", "/events", "/system", "/desired/d1"] {
+        assert_eq!(d2.get(format!("{}{path}", d.url)).send().await.unwrap().status(), 403, "GET {path} by another device");
     }
-    assert_eq!(http.post(format!("{}/runs", d.url)).body("x").send().await.unwrap().status(), 401);
-    assert_eq!(http.get(format!("{}/state", d.url)).bearer_auth("wrong-token").send().await.unwrap().status(), 401);
-    assert_eq!(http.get(format!("{}/state", d.url)).bearer_auth(TOKEN).send().await.unwrap().status(), 200);
+    for path in ["/runs", "/install", "/stop", "/rollback"] {
+        assert_eq!(d2.post(format!("{}{path}", d.url)).body("x").send().await.unwrap().status(), 403, "POST {path} by another device");
+    }
+    assert_eq!(d2.put(format!("{}/reports/d1", d.url)).body("x").send().await.unwrap().status(), 403, "a report for another device");
+    assert_eq!(d2.put(format!("{}/desired/d1", d.url)).body("x").send().await.unwrap().status(), 403, "a record for another device");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -202,7 +223,7 @@ async fn a_red_canary_is_rolled_back_and_the_second_wave_never_starts() {
     let (events, kinds) = {
         let mut got = (Vec::new(), Vec::new());
         for _ in 0..50 {
-            let body = reqwest::Client::new().get(format!("{}/events?follow=false&tail=256", d1.url)).bearer_auth(TOKEN).send().await.unwrap().text().await.unwrap();
+            let body = common::http().get(format!("{}/events?follow=false&tail=256", d1.url)).send().await.unwrap().text().await.unwrap();
             let events: Vec<rii_proto::FleetEvent> = body.lines().filter_map(|l| l.strip_prefix("data:")).map(|l| serde_json::from_str(l.trim()).unwrap()).collect();
             let kinds: Vec<String> = events.iter().map(|e| e.kind.clone()).collect();
             let done = ["release.started", "rollback.release", "health.report"].iter().all(|w| kinds.iter().any(|k| k == w));
@@ -433,7 +454,7 @@ async fn a_rollout_that_stops_before_its_first_wave_leaves_a_failed_record_with_
 async fn a_rollout_on_a_fleet_without_drones_leaves_a_failed_record() {
     let tmp = TempDir::new().unwrap();
     let hub = agent(tmp.path(), "hub", Kind::Hub, 0).await;
-    let fleet = common::fleet(tmp.path().to_path_buf(), vec![hub], TOKEN.into());
+    let fleet = common::fleet(tmp.path().to_path_buf(), vec![hub]);
     let good = project(tmp.path(), "good", "0.25");
     let e = rollout(&fleet, &opts(good, None)).await.unwrap_err();
     assert!(format!("{e:#}").contains("no drones"), "{e:#}");

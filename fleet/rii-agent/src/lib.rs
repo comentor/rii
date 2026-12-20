@@ -26,7 +26,7 @@
 use anyhow::Context;
 use axum::body::Bytes;
 use axum::extract::{Query, Request, State};
-use axum::http::{header, StatusCode};
+use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
@@ -48,6 +48,8 @@ use tokio_stream::StreamExt;
 mod facts;
 mod params;
 mod reconcile;
+mod tls_listener;
+pub use tls_listener::{Peer, TlsListener};
 pub use facts::set_from_flags;
 mod system;
 
@@ -56,7 +58,8 @@ pub struct AgentCfg {
     pub name: String,
     pub kind: Kind,
     pub root: PathBuf,
-    pub token: String,
+    /// This device's certificate and the fleet CA (mutual TLS): who may call it, and who it is when it calls a hub.
+    pub tls: rii_tls::Tls,
     /// The drone's number in the fleet (1…); the payload gets it as RII_INDEX.
     pub index: u32,
     /// How many releases to keep on the disk.
@@ -173,7 +176,7 @@ struct Env {
 }
 
 /// The agent's variables a payload in a pixi environment still gets (besides the activation and
-/// RII_*): who and where, not what software. RII_TOKEN never reaches any payload.
+/// RII_*): who and where, not what software. The agent adds RII_TLS_DIR (the folder of its own certificate), so that a brain speaks Zenoh as this device.
 const PASS_TO_PAYLOAD: [&str; 9] = ["HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "TZ", "TERM", "RII_TWIN", "RII_SITE"];
 
 /// The agent's variables `pixi` itself gets: where its cache and config are, how to reach the
@@ -349,17 +352,6 @@ fn cache_url(base: &str, kind: &str, id: &str) -> Option<reqwest::Url> {
     let mut url = reqwest::Url::parse(base).ok()?;
     url.path_segments_mut().ok()?.pop_if_empty().extend(["cache", kind, id]);
     Some(url)
-}
-
-/// Compares two secrets without stopping at the first difference, so the time a rejection takes
-/// does not say how many leading characters were right. (The length is not secret enough to hide.)
-fn same_secret(a: &str, b: &str) -> bool {
-    let (a, b) = (a.as_bytes(), b.as_bytes());
-    let mut diff = (a.len() != b.len()) as u8;
-    for i in 0..a.len().max(b.len()) {
-        diff |= a.get(i).copied().unwrap_or(0) ^ b.get(i).copied().unwrap_or(0);
-    }
-    diff == 0
 }
 
 /// `work/run.log` is rotated to `run.log.1` when it grows past this, so a chatty payload cannot fill
@@ -544,7 +536,7 @@ impl App {
             let t0 = Instant::now();
             let got = async {
                 let url = cache_url(&hub.url, kind, id).ok_or_else(|| format!("its address '{}' is not a URL", hub.url))?;
-                let r = self.http.get(url).bearer_auth(&self.cfg.token).timeout(Duration::from_secs(900)).send().await.map_err(|e| format!("not reachable ({e})"))?;
+                let r = self.http.get(url).timeout(Duration::from_secs(900)).send().await.map_err(|e| format!("not reachable ({e})"))?;
                 if !r.status().is_success() {
                     return Err(format!("answered {}", r.status()));
                 }
@@ -986,10 +978,10 @@ impl App {
                 cmd.env("PATH", path);
             }
             None => {
-                // No pixi.lock, no environment of its own: the payload runs in the AGENT's environment, all
-                // of it but RII_TOKEN (what a lock-less payload sees is documented in docs/interfaces.md §4).
+                // No pixi.lock, no environment of its own: the payload runs in the AGENT's environment
+                // (what a lock-less payload sees is documented in docs/interfaces.md §4).
                 cmd = tokio::process::Command::new(&argv[0]);
-                cmd.env("PATH", format!("{}:{}", here.display(), std::env::var("PATH").unwrap_or_default())).env_remove("RII_TOKEN");
+                cmd.env("PATH", format!("{}:{}", here.display(), std::env::var("PATH").unwrap_or_default()));
             }
         }
         inner.env_note = Some(env.note.clone());
@@ -999,6 +991,8 @@ impl App {
         cmd.args(&argv[1..])
             .current_dir(&dir)
             .env("RII_NAME", &self.cfg.name)
+            // The folder of this device's certificate: the payload's brain speaks Zenoh over mutual TLS with it (as this device).
+            .env("RII_TLS_DIR", &self.cfg.tls.dir)
             .env("RII_KIND", self.cfg.kind.to_string())
             .env("RII_INDEX", self.cfg.index.to_string())
             .env("RII_RELEASE", id)
@@ -1733,15 +1727,45 @@ fn refused(app: &App, why: &str, method: &str, path: &str) -> Response {
     (StatusCode::FORBIDDEN, format!("refused: {why}")).into_response()
 }
 
+/// What a caller, known by the common name of its certificate, may do. The CA signs a certificate only for a name the
+/// operator gave it, so the name IS the claim: `operator` may do everything, `ui` may only read, and a device may only
+/// fetch releases and models, and read, write and report for ITSELF (never for another device).
+fn may(peer: &str, method: &axum::http::Method, path: &str) -> Result<(), String> {
+    use axum::http::Method;
+    if peer == rii_tls::OPERATOR {
+        return Ok(());
+    }
+    let read = method == Method::GET || method == Method::HEAD;
+    if peer == rii_tls::UI {
+        return if read { Ok(()) } else { Err("the UI only reads".into()) };
+    }
+    let segs: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    let ok = match (segs.as_slice(), read, method == Method::PUT) {
+        (["cache", _, _], true, _) => true,
+        (["desired", d], true, _) | (["desired", d], _, true) => *d == peer,
+        (["reports", d], _, true) => *d == peer,
+        // A drone reads the parameter record kept for itself on a hub (`docs/params.md`); setting one or a command is the operator's.
+        (["params", d], true, _) => *d == peer,
+        _ => false,
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("the certificate of {peer} does not allow {method} {path}"))
+    }
+}
+
 async fn auth(State(app): State<App>, req: Request, next: Next) -> Response {
-    let given = req.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
-    if !given.is_some_and(|g| same_secret(g, &app.cfg.token)) {
-        return (StatusCode::UNAUTHORIZED, "a bearer token is required").into_response();
+    let Some(peer) = req.extensions().get::<axum::extract::ConnectInfo<Peer>>().map(|c| c.0 .0.clone()) else {
+        return (StatusCode::UNAUTHORIZED, "a certificate of the fleet is required").into_response();
+    };
+    if let Err(why) = may(&peer, req.method(), req.uri().path()) {
+        return refused(&app, &why, req.method().as_str(), req.uri().path());
     }
     if !is_command(req.method(), req.uri().path()) {
         return next.run(req).await;
     }
-    // A command: the token is not enough. It has to be signed by the operator, for this device, this request and this body.
+    // A command: the certificate is not enough. It has to be signed by the operator, for this device, this request and this body.
     let (parts, body) = req.into_parts();
     let (method, path) = (parts.method.to_string(), parts.uri.path().to_string());
     let Some(header) = parts.headers.get(rii_proto::trust::COMMAND_HEADER).and_then(|v| v.to_str().ok()).map(str::to_string) else {
@@ -1794,6 +1818,7 @@ fn build(cfg: AgentCfg) -> std::io::Result<(Router, App)> {
     std::fs::create_dir_all(cfg.root.join("work"))?;
     sweep_tmp(&cfg.root);
     let identity = Arc::new(rii_proto::trust::KeyPair::load_or_create(&cfg.root.join(DEVICE_KEY)).map_err(|e| std::io::Error::other(format!("{e:#}")))?);
+    let http = cfg.tls.http(Duration::from_secs(5));
     let app = App {
         cfg: Arc::new(cfg),
         started: Instant::now(),
@@ -1807,7 +1832,7 @@ fn build(cfg: AgentCfg) -> std::io::Result<(Router, App)> {
         sys: Arc::new(system::Cache::default()),
         // A hub that swallows connection attempts must not hold a fetch for the OS timeout (minutes):
         // the next hub is tried after 5 s, well inside a rollout's sortie timeout.
-        http: reqwest::Client::builder().connect_timeout(Duration::from_secs(5)).build().expect("http client"),
+        http,
         last_fetch: Arc::new(std::sync::Mutex::new(None)),
         fetch_said: Arc::new(std::sync::Mutex::new(Default::default())),
         unreadable: Arc::new(std::sync::Mutex::new(None)),
@@ -1882,10 +1907,11 @@ fn build(cfg: AgentCfg) -> std::io::Result<(Router, App)> {
 
 /// Serves until SIGTERM or Ctrl-C, then stops the payload: an agent never leaves it orphaned.
 pub async fn serve(listener: tokio::net::TcpListener, cfg: AgentCfg) -> std::io::Result<()> {
+    let listener = tls_listener::TlsListener::new(listener, &cfg.tls)?;
     let (router, app) = build(cfg)?;
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     tokio::select! {
-        r = axum::serve(listener, router) => r?,
+        r = axum::serve(listener, router.into_make_service_with_connect_info::<Peer>()) => r?,
         _ = term.recv() => {}
         _ = tokio::signal::ctrl_c() => {}
     }
@@ -1921,12 +1947,28 @@ mod tests {
     }
 
     #[test]
-    fn secrets_compare_by_content_and_length() {
-        assert!(same_secret("abcdefgh", "abcdefgh"));
-        assert!(!same_secret("abcdefgh", "abcdefgX"));
-        assert!(!same_secret("abcdefgh", "abcdefg"), "a prefix is not the token");
-        assert!(!same_secret("abcdefg", "abcdefgh"));
-        assert!(!same_secret("", "abcdefgh"));
+    fn a_certificate_name_decides_what_a_caller_may_do() {
+        use axum::http::Method as M;
+        // the operator: everything
+        assert!(may("operator", &M::POST, "/runs").is_ok());
+        // the UI: reads only
+        assert!(may("ui", &M::GET, "/state").is_ok());
+        assert!(may("ui", &M::PUT, "/desired/d1").is_err());
+        assert!(may("ui", &M::POST, "/runs").is_err());
+        // a device: releases and models, its own record, its own report
+        assert!(may("d1", &M::GET, "/cache/release/abc").is_ok());
+        assert!(may("d1", &M::GET, "/desired/d1").is_ok());
+        assert!(may("d1", &M::PUT, "/desired/d1").is_ok());
+        assert!(may("d1", &M::PUT, "/reports/d1").is_ok());
+        assert!(may("d1", &M::GET, "/params/d1").is_ok());
+        assert!(may("ui", &M::GET, "/params").is_ok());
+        for (m, path) in [(M::GET, "/params/d2"), (M::GET, "/params"), (M::PUT, "/params/d1"), (M::POST, "/params"), (M::POST, "/cmd")] {
+            assert!(may("d1", &m, path).is_err(), "{m} {path} is not for a device");
+            assert!(m == M::GET && may("ui", &m, path).is_ok() || may("ui", &m, path).is_err(), "{m} {path}: the UI only reads");
+        }
+        for (m, path) in [(M::PUT, "/reports/d2"), (M::PUT, "/desired/d2"), (M::GET, "/desired/d2"), (M::POST, "/runs"), (M::POST, "/install"), (M::POST, "/stop"), (M::POST, "/rollback"), (M::PUT, "/scenario"), (M::GET, "/logs"), (M::GET, "/events"), (M::GET, "/state"), (M::GET, "/desired"), (M::GET, "/reports/d2"), (M::DELETE, "/desired/d1")] {
+            assert!(may("d1", &m, path).is_err(), "{m} {path} is not for a device");
+        }
     }
 
     /// A pixi that "installs" the model package: it writes what a package of ours holds, the model's config and
@@ -2073,7 +2115,7 @@ mod tests {
     async fn run_log_is_rotated_instead_of_growing_forever() {
         let d = std::env::temp_dir().join(format!("rii-agent-log-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
-        let cfg = AgentCfg { name: "d".into(), kind: Kind::Drone, root: d.clone(), token: "tok-12345".into(), index: 1, keep: 3, hubs: vec![], pixi: "pixi".into(), reconcile_ms: 0, operator_keys: vec![], fleet: "fleet".into(), enrolled: Default::default() };
+        let cfg = AgentCfg { name: "d".into(), kind: Kind::Drone, root: d.clone(), tls: rii_tls::testing::tls("d"), index: 1, keep: 3, hubs: vec![], pixi: "pixi".into(), reconcile_ms: 0, operator_keys: vec![], fleet: "fleet".into(), enrolled: Default::default() };
         let (_, app) = build(cfg).unwrap();
         let line = "x".repeat(1023);
         for _ in 0..(RUN_LOG_MAX / 1024 + 10) {
@@ -2107,14 +2149,6 @@ mod tests {
     }
 
     #[test]
-    fn a_secret_that_differs_only_in_a_length_multiple_of_256_is_not_the_token() {
-        let long = format!("abc{}", "\0".repeat(256));
-        assert!(!same_secret("abc", &long), "the length difference must not be truncated to a byte");
-        assert!(!same_secret(&long, "abc"));
-        assert!(same_secret(&long, &long));
-    }
-
-    #[test]
     fn a_hub_address_takes_the_name_as_one_path_segment() {
         let u = |base: &str, id: &str| cache_url(base, "models", id).map(|u| u.to_string());
         assert_eq!(u("http://h:1", "ab-yolo+v2.onnx").as_deref(), Some("http://h:1/cache/models/ab-yolo+v2.onnx"));
@@ -2144,7 +2178,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("rii-agent-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let cfg = AgentCfg { name: "d".into(), kind, root: d.clone(), token: "tok-12345".into(), index: 1, keep: 3, hubs, pixi: d.join("fake-pixi"), reconcile_ms: 0, operator_keys: vec![test_operator().public_hex()], fleet: "fleet".into(), enrolled: Default::default() };
+        let cfg = AgentCfg { name: "d".into(), kind, root: d.clone(), tls: rii_tls::testing::tls("d"), index: 1, keep: 3, hubs, pixi: d.join("fake-pixi"), reconcile_ms: 0, operator_keys: vec![test_operator().public_hex()], fleet: "fleet".into(), enrolled: Default::default() };
         let (_, app) = build(cfg).unwrap();
         (d, app)
     }
@@ -2460,7 +2494,7 @@ esac
         for f in left.iter().chain(&keep) {
             std::fs::write(d.join(f), "x").unwrap();
         }
-        let cfg = AgentCfg { name: "d".into(), kind: Kind::Drone, root: d.clone(), token: "tok-12345".into(), index: 1, keep: 3, hubs: vec![], pixi: "pixi".into(), reconcile_ms: 0, operator_keys: vec![], fleet: "fleet".into(), enrolled: Default::default() };
+        let cfg = AgentCfg { name: "d".into(), kind: Kind::Drone, root: d.clone(), tls: rii_tls::testing::tls("d"), index: 1, keep: 3, hubs: vec![], pixi: "pixi".into(), reconcile_ms: 0, operator_keys: vec![], fleet: "fleet".into(), enrolled: Default::default() };
         let (_, _app) = build(cfg).unwrap();
         for f in left {
             assert!(!d.join(f).exists(), "{f} is a leftover of a crash and is removed");
@@ -2492,8 +2526,8 @@ esac
         let hub_root = std::env::temp_dir().join(format!("rii-agent-wayback-hub-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&hub_root);
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", l.local_addr().unwrap());
-        let hub_cfg = AgentCfg { name: "hub".into(), kind: Kind::Hub, root: hub_root.clone(), token: "tok-12345".into(), index: 0, keep: 3, hubs: vec![], pixi: "pixi".into(), reconcile_ms: 0, operator_keys: vec![], fleet: "fleet".into(), enrolled: Default::default() };
+        let url = format!("https://{}", l.local_addr().unwrap());
+        let hub_cfg = AgentCfg { name: "hub".into(), kind: Kind::Hub, root: hub_root.clone(), tls: rii_tls::testing::tls("hub"), index: 0, keep: 3, hubs: vec![], pixi: "pixi".into(), reconcile_ms: 0, operator_keys: vec![], fleet: "fleet".into(), enrolled: Default::default() };
         tokio::spawn(async move { serve(l, hub_cfg).await.unwrap() });
         let (d, app) = test_app("wayback", Kind::Drone, vec![HubRef { name: "hub".into(), url }]);
         // The agent's start-up task looks at the disk when it first gets to run: let it, before releases are put there.
@@ -2714,7 +2748,7 @@ esac
         let (b_bytes, b) = sleeper(&d, "b", false);
         unpack(&a_bytes, &d.join("releases").join(&a)).unwrap();
         std::fs::write(d.join("history.json"), serde_json::to_string(&[&a]).unwrap()).unwrap();
-        let cfg = AgentCfg { name: "d".into(), kind: Kind::Drone, root: d.clone(), token: "tok-12345".into(), index: 1, keep: 3, hubs: vec![], pixi: d.join("fake-pixi"), reconcile_ms: 0, operator_keys: vec![], fleet: "fleet".into(), enrolled: Default::default() };
+        let cfg = AgentCfg { name: "d".into(), kind: Kind::Drone, root: d.clone(), tls: rii_tls::testing::tls("d"), index: 1, keep: 3, hubs: vec![], pixi: d.join("fake-pixi"), reconcile_ms: 0, operator_keys: vec![], fleet: "fleet".into(), enrolled: Default::default() };
         let (_, app) = build(cfg).unwrap();
         wait_for(&d.join("install-started")).await;
         // Meanwhile the update comes in: `b` (no lock, no environment to wait for) is made current and started.
