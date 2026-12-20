@@ -8,13 +8,15 @@ PB="${RII_PORT_BASE:-7700}"
 # them nor the swarm of `pixi run swarm-local` (base +40).
 export RII_MESH_BASE="${RII_MESH_BASE:-$((PB + 60))}"
 
-# The registry of this fleet on the chosen ports (the repo's fleet.toml is the one for base 7700).
+# The registry of this fleet on the chosen ports (the repo's fleet.toml is the one for base 7700 and has no keys). Every device
+# is listed with its public key: `rii-agent identity` makes the key under the device's root when there is none yet.
 write_fleet() {
-  printf 'token_env = "RII_TOKEN"\npresence_window_seconds = 30\n'
-  printf '\n[[device]]\nname = "hub-beach"\nkind = "hub"\nurl = "http://127.0.0.1:%d"\n' "$((PB + 1))"
-  printf '\n[[device]]\nname = "hub-hill"\nkind = "hub"\nurl = "http://127.0.0.1:%d"\n' "$((PB + 2))"
-  for i in 1 2 3 4; do
-    printf '\n[[device]]\nname = "d%d"\nkind = "drone"\nindex = %d\nurl = "http://127.0.0.1:%d"\n' "$i" "$i" "$((PB + 10 + i))"
+  printf 'fleet = "local"\ntoken_env = "RII_TOKEN"\npresence_window_seconds = 30\n'
+  for entry in "hub-beach hub $((PB + 1)) 0" "hub-hill hub $((PB + 2)) 0" "d1 drone $((PB + 11)) 1" "d2 drone $((PB + 12)) 2" "d3 drone $((PB + 13)) 3" "d4 drone $((PB + 14)) 4"; do
+    set -- $entry
+    printf '\n[[device]]\nname = "%s"\nkind = "%s"\n' "$1" "$2"
+    if [ "$2" = drone ]; then printf 'index = %d\n' "$4"; fi
+    printf 'url = "http://127.0.0.1:%d"\npubkey = "%s"\n' "$3" "$("$BIN/rii-agent" identity "$STATE/$1")"
   done
 }
 
@@ -47,9 +49,12 @@ up() {
   local fdir; fdir="$(dirname "$RII_FLEET")"
   rm -rf "$STATE" "$fdir/rollouts" "$fdir/.rii-seen.json"
   mkdir -p "$STATE"
-  if [ -n "${RII_PORT_BASE:-}" ]; then write_fleet > "$RII_FLEET"; fi
   (umask 077; head -c 24 /dev/urandom | base64 | tr -d '/+=' > "$STATE/token")
   export RII_TOKEN="$(cat "$STATE/token")"
+  # The operator's key and the registry with the devices' keys: all of it under $STATE, none of it in git.
+  "$BIN/rii" keygen "$STATE/operator" > /dev/null || exit 1
+  export RII_OPERATOR_KEY="$STATE/operator" RII_OPERATOR_KEYS="$STATE/operator.pub" RII_FLEET="$STATE/fleet.toml"
+  write_fleet > "$RII_FLEET"
   local beach="hub-beach=http://127.0.0.1:$((PB + 1))" hill="hub-hill=http://127.0.0.1:$((PB + 2))"
   start() { # name kind index port [--hub name=url ...]: a drone's first --hub is its home hub
     local name="$1" kind="$2" index="$3" port="$4"

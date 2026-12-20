@@ -1,6 +1,11 @@
 # The fleet on this machine: 2 hubs + 4 drones, every agent on localhost.
 # For the box the same file with tailnet addresses (http://box:77xx) — nothing else changes.
 token_env = "RII_TOKEN"          # the token itself never lives in a file of the repo
+fleet = "fleet"                   # the fleet's name: a signed order names it, and an agent obeys only its own fleet
+operator_key_env = "RII_OPERATOR_KEY"  # the variable that holds the PATH of the operator's private key (`rii keygen`); never a file of the repo
+record_ttl_seconds = 3600         # how long a desired record that `rii` writes stays good
+# Every device may carry `pubkey = "<hex>"`: its own public key (`rii-agent identity <root>`, or `rii enroll <device>`). Reports are
+# believed only from that key. The local scripts write their own registry with the keys under out/rii and do not use this file.
 presence_window_seconds = 30      # silent for less than this = Stale, longer = Offline
 
 [[device]]
