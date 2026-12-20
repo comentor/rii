@@ -30,6 +30,7 @@ sbom = { cmd = "bash scripts/sbom.sh", description = "A CycloneDX bill of materi
 [environments]
 supply = { features = ["supply"], no-default-feature = true }
 px4 = { features = ["px4"], no-default-feature = true }
+
 [tasks]
 # Everything on this machine in one command: hubs, drones, the swarm of real brains over Zenoh (localhost only) and the page.
 start = { cmd = "bash scripts/start.sh", description = "Start everything locally: 2 hubs, 4 drones, the real brains over Zenoh and mission control on http://127.0.0.1:7800 (`pixi run start down` stops it)" }
@@ -112,5 +113,3 @@ pyros-genmsg = "*"
 
 [feature.px4.tasks]
 sitl-build = { cmd = "bash scripts/sitl-px4-build.sh", description = "Build PX4 (pinned tag) for SITL into out/px4; the SIH flights of the nightly job use it (docs/brain.md, 'The nightly flight on PX4 SIH')" }
-
-px4 = { features = ["px4"], no-default-feature = true }
