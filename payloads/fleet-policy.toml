@@ -36,10 +36,12 @@ false_alarms = { max = 2 }            # per sortie, counted by the boat detector
 golden_match = { min = 1 }            # every golden frame found again within the check's tolerances (payloads/perception-boat/app/infer.py)
 # p95 of one single-input inference. The real boat network alone on a laptop CPU: 16 to 20 ms; four devices measuring on one
 # laptop (2 threads each): 27 to 39 ms, and one 72 ms while the laptop was busy with other work (demo-three on the Mac, load
-# average 8). 50 ms, the bound of the stand-in network, was red for that outlier. The CI runners (3 to 4 cores, four devices
-# and the other story tests at once) read 103 to 180 ms, so 100 was red there for both good releases; the bound is 500. It
-# catches an environment that is several times slower than the slowest machine it ran on, not a small regression.
-model_latency_ms = { max = 500 }
+# average 8). 50 ms, the bound of the stand-in network, was red for that outlier. On the CI runners (3 to 4 cores shared by
+# the four devices, the agents and the hubs) the same releases read 103 to 180 ms on linux-64 and 103 to 559 ms on osx-arm64,
+# so 100 and then 500 were red there for both good releases. In this repository every device is a process on one shared
+# machine, and the number measures that machine's load as much as the release; the bound is 2000, which catches only a
+# release several times slower than the slowest machine it ran on. A device with a CPU of its own would want a tight bound.
+model_latency_ms = { max = 2000 }
 
 # The pre-flight in the twin, for a project that names its candidate logic in
 # [tool.rii.preflight] (candidate, baseline). A model rollout has none: its canary flies the model.
