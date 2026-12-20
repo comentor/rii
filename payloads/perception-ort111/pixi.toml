@@ -1,0 +1,42 @@
+# Perception release "old runtime" — a BAD environment update, on purpose: the same code, network and golden frames as
+# perception-ort131/132 (app -> ../perception-boat/app), but an onnxruntime from 2022 (1.11, with the python and numpy that it
+# needs). The network is written in ONNX opset 17; onnxruntime 1.11 supports up to opset 16 and refuses to load it. Nothing is
+# faked: the process reports what onnxruntime itself says and the health check goes red on golden_match = 0.
+# (onnxruntime 1.20 was tried first: it loads the network and matches all 4 golden frames, so it is a GOOD update here.)
+[workspace]
+name = "perception"
+channels = ["conda-forge"]
+platforms = ["osx-arm64", "linux-64", "linux-aarch64"]
+
+[dependencies]
+python = "3.10.*"
+numpy = "<2"
+onnxruntime = "1.11.*"
+
+# onnxruntime 1.11 for macOS needs a symbol that libc++ 16 and later no longer export, so with a current libc++ the import fails
+# before the network is even read. This pin gives it a libc++ it can load with, so that the failure is the one above on every machine.
+[target.osx-arm64.dependencies]
+libcxx = "<16"
+
+# The release manifest: what the device runs, and how the operator rolls it out. --threads 2: four of these run on one laptop at
+# once, and onnxruntime's own default (all cores each) made their p95 latency 100 ms against a bound of 50 (measured: 2 threads, 37 ms).
+# What counts as healthy and the pre-flight weather are the same for every project: ../fleet-policy.toml.
+[tool.rii]
+entrypoint = ["python", "-u", "app/infer.py", "--health", "app/boat-good.golden.npz", "--threads", "2"]
+stop-timeout-seconds = 5
+waves = [1, 3]
+# The drones fly the real brain until this first rolls out (docs/brain.md, "Under the rii agent"). A drone in the air lands within one
+# sortie (about 30 s at time_scale 30) before it can switch, and the new payload reports a few seconds after it starts (a slow first
+# import of the libraries can take longer). Per device, over the demo-three runs the first report came 32 to 63 s after the desired state
+# for the release that replaces the brain (ort131), and 5 to 6 s for the one after it (ort132); with the old 60 s the ort131 canary of the story test timed out once.
+sortie-timeout-seconds = 150
+dock-timeout-seconds = 90
+policy = "../fleet-policy.toml"
+require = ["golden_match", "model_latency_ms"]
+
+[tool.rii.files]
+include = ["app/infer.py", "app/boat-good.onnx", "app/boat-good.golden.npz"]
+# app -> ../perception-boat/app is a symlink on purpose (shared code), and the network and the golden file in it are links on to
+# ../models; nothing else may leave the project.
+shared = ["../perception-boat", "../models"]
+

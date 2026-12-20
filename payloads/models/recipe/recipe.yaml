@@ -13,6 +13,7 @@ source:
 
 build:
   number: 0
+  string: "0"   # a fixed build string: the file is always boat-detector-model-<version>-0.conda, the name the demo and the page use
   noarch: generic
   script:
     - mkdir -p "$PREFIX/share/boat-detector"

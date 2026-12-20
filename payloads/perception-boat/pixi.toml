@@ -1,7 +1,6 @@
 # Perception release with the REAL boat detector : the CenterNet-style network trained in the
-# simulator on the bc harbour (detector/, docs/detector.md) instead of the stand-in model of
-# payloads/perception. The same environment as perception-ort132 (python 3.13, numpy,
-# onnxruntime 1.32; pixi.lock copied from it unchanged). The app files are links:
+# simulator on the bc harbour (detector/, docs/detector.md); the releases perception-ort111/131/132 run it. The same
+# environment as perception-ort132 (python 3.13, numpy, onnxruntime 1.32; pixi.lock copied from it unchanged). The app files are links:
 #     app/infer.py                  the runtime (frame in -> boxes out, --health); detector/infer.py links here
 #     app/boat-good.onnx            -> payloads/models/boat-good.onnx
 #     app/boat-good.golden.npz      -> payloads/models/boat-good.golden.npz (4 frames + expected outputs)

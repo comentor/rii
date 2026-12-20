@@ -32,7 +32,7 @@ use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use rii_proto::{INSTALL_TIMEOUT_SECONDS, evaluate, hash_id, read_manifest, sha256_hex, unpack, CacheInfo, Desired, DeviceState, FetchInfo, FleetEvent, Health, Kind, Report, Scenario, AGENT_VERSION};
+use rii_proto::{INSTALL_TIMEOUT_SECONDS, evaluate, hash_id, read_manifest, sha256_hex, unpack, CacheInfo, Desired, DeviceState, FetchInfo, FleetEvent, Health, Kind, Report, Scenario, AGENT_VERSION, MODEL_DIR_SUFFIX, MODEL_PACKAGE_EXT};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -179,9 +179,7 @@ const PASS_TO_PIXI: [&str; 19] = [
 /// that installs it (a `url` dependency, so no channel is needed; pixi checks the sha256), and `models/<id>.d/` holds
 /// the two files the payload reads, `model.toml` and `model.onnx`, after the agent has checked the ONNX against the
 /// SHA-256 that the package's own `model.toml` names.
-const MODEL_PACKAGE_EXT: &str = ".conda";
 const MODEL_ENV_SUFFIX: &str = ".env";
-const MODEL_DIR_SUFFIX: &str = ".d";
 /// Where the package puts its two files, relative to the environment's prefix.
 const MODEL_PACKAGE_SHARE: &str = "share/boat-detector";
 
@@ -1822,6 +1820,8 @@ mod tests {
         let out = d.join("models").join(format!("{id}.d"));
         assert_eq!(std::fs::read(out.join("model.onnx")).unwrap(), b"weights");
         assert!(std::fs::read_to_string(out.join("model.toml")).unwrap().contains("threshold = 0.5"));
+        // The brain finds the config where the agent put it: both name the place by the same function.
+        assert_eq!(rii_proto::model_config_path(&d, &id), out.join("model.toml"));
         let pixi_toml = std::fs::read_to_string(d.join("models").join(format!("{id}.env/pixi.toml"))).unwrap();
         assert!(pixi_toml.contains("boat-detector-model = { url = \"file://") && pixi_toml.contains(&sha256_hex(b"the conda package")), "{pixi_toml}");
         stop_and_clean(&app, &d).await;

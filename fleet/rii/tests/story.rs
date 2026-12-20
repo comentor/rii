@@ -24,6 +24,18 @@ fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
 }
 
+/// The model packages of the story: `boat-detector-model` 2.0.0 (`good`, boat-good) and 1.0.0 (`blind`, boat-evening-blind), as built by
+/// `scripts/model-packages.sh` (rattler-build through pixi; the script builds them once and reuses them while the inputs are unchanged).
+/// The path is returned as a string; a package that cannot be built stops the test with the script's own words.
+fn model_package(which: &str) -> String {
+    let out = Command::new("bash").arg(repo().join("scripts/model-packages.sh")).stdin(Stdio::null()).output().expect("cannot run scripts/model-packages.sh");
+    assert!(out.status.success(), "scripts/model-packages.sh failed: {}", String::from_utf8_lossy(&out.stderr));
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let line = text.lines().find_map(|l| l.strip_prefix(&format!("{which}="))).unwrap_or_else(|| panic!("no {which}= line in {text:?}"));
+    assert!(line.ends_with(".conda"), "{line}");
+    line.to_string()
+}
+
 /// `cargo build` for the manifest, as the `pixi run test` task does it (`--locked`, the profile the tests were built in).
 /// `Err` has the end of cargo's own words.
 fn build(manifest: &Path, release: bool, target_dir: Option<&Path>) -> Result<(), String> {
@@ -207,7 +219,7 @@ impl World {
         }
     }
 
-    /// `rii rollout <project> [--model m] --waves 1,3`: the verdict and why.
+    /// `rii rollout <project> [--model m] --waves 1,3`: the verdict and why (`model`: a path, relative to the repository or absolute).
     async fn press(&self, project: &str, model: Option<&str>, skip_preflight: bool) -> (String, String) {
         let opts = RolloutOpts {
             payload: repo().join(project),
@@ -231,16 +243,17 @@ impl World {
 async fn the_buttons_in_order_on_the_default_site_give_their_verdicts() {
     let w = world().await;
     w.run_v1().await;
+    let (good, blind) = (model_package("good"), model_package("blind"));
     let mut got: Vec<(&str, String, String)> = vec![];
     let mut mismatches: Vec<String> = vec![];
     for (label, project, model, want) in [
         ("brain v2", "payloads/brain-v2", None, "green"),
         ("brain v3 (no wind on the way home)", "payloads/brain-v3", None, "red-preflight"),
-        ("boat-good", "payloads/brain-v2", Some("payloads/models/boat-good.toml"), "green"),
-        ("boat-evening-blind", "payloads/brain-v2", Some("payloads/models/boat-evening-blind.toml"), "rolled-back"),
+        ("boat-good", "payloads/brain-v2", Some(good.as_str()), "green"),
+        ("boat-evening-blind", "payloads/brain-v2", Some(blind.as_str()), "rolled-back"),
         ("onnxruntime 1.31", "payloads/perception-ort131", None, "green"),
         ("onnxruntime 1.32", "payloads/perception-ort132", None, "green"),
-        ("onnxruntime 1.20 (bad lock)", "payloads/perception-ort120", None, "rolled-back"),
+        ("onnxruntime 1.11 (bad lock)", "payloads/perception-ort111", None, "rolled-back"),
     ] {
         let (verdict, why) = w.press(project, model, false).await;
         eprintln!("{label}: {verdict} {why}");
@@ -267,7 +280,8 @@ async fn the_buttons_in_order_on_the_default_site_give_their_verdicts() {
 async fn a_first_model_that_is_rolled_back_goes_back_to_no_model() {
     let w = world().await;
     w.run_v1().await;
-    let (verdict, why) = w.press("payloads/brain-v2", Some("payloads/models/boat-evening-blind.toml"), false).await;
+    let blind = model_package("blind");
+    let (verdict, why) = w.press("payloads/brain-v2", Some(blind.as_str()), false).await;
     assert_eq!(verdict, "rolled-back", "{why}");
     assert!(!why.contains("nothing to go back to") && !why.contains("INCOMPLETE"), "{why}");
     for d in w.fleet.drones() {

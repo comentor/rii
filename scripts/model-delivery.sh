@@ -1,6 +1,6 @@
 #!/bin/bash
 # model-delivery.sh - ship a model the cheap way, end to end (docs/detector.md, "Delivering a model"):
-#   1. pack boat-evening-blind (1.0.0) and boat-good (2.0.0) as two versions of ONE conda package, with rattler-build;
+#   1. pack boat-evening-blind (1.0.0) and boat-good (2.0.0) as two versions of ONE conda package, with rattler-build (scripts/model-packages.sh);
 #   2. install 1.0.0 from that local channel with pixi, then update to 2.0.0;
 #   3. send blind -> good three ways (full zstd, zstd --patch-from, FastCDC), print the real bytes, keep the smallest;
 #   4. rebuild the new file from the OLD installed one and check its SHA-256;
@@ -25,12 +25,7 @@ step() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 rm -rf "$W"; mkdir -p "$W"
 
 step "1. one conda package, two versions (rattler-build)"
-src() { [ "$1" = 1.0.0 ] && echo boat-evening-blind || echo boat-good; }
-for v in 1.0.0 2.0.0; do
-  $PY stage "$M/$(src $v).toml" "$W/stage-$v"
-  MODEL_VERSION=$v MODEL_STAGE=$W/stage-$v pixi exec rattler-build build --recipe "$M/recipe" \
-    --output-dir "$W/channel" --log-style plain 2>&1 | grep -E "Finished|Built package|Error|error" || true
-done
+bash "$ROOT/scripts/model-packages.sh" "$W" > /dev/null
 find "$W/channel" -name 'boat-detector-model-*' | sed "s|$W/||" | sort
 
 step "2. install 1.0.0 from the local channel with pixi"

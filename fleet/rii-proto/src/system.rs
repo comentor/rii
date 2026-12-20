@@ -440,11 +440,11 @@ packages:
             p.into_iter().find(|x| x.name == "onnxruntime").unwrap().version
         };
         assert!(ort("perception-ort131").starts_with("1.31"));
-        assert!(ort("perception-ort120").starts_with("1.20"));
+        assert!(ort("perception-ort111").starts_with("1.11"));
         // The diff between the two names onnxruntime, and only what differs.
         let pk = |dir: &str| lock_packages(&std::fs::read_to_string(root.join(dir).join("pixi.lock")).unwrap(), "default", "osx-arm64").unwrap().1;
-        let d = package_diff(&pk("perception-ort131"), &pk("perception-ort120"));
-        assert!(d.iter().any(|(n, a, b)| n == "onnxruntime" && a.as_deref().is_some_and(|v| v.starts_with("1.31")) && b.as_deref().is_some_and(|v| v.starts_with("1.20"))));
+        let d = package_diff(&pk("perception-ort131"), &pk("perception-ort111"));
+        assert!(d.iter().any(|(n, a, b)| n == "onnxruntime" && a.as_deref().is_some_and(|v| v.starts_with("1.31")) && b.as_deref().is_some_and(|v| v.starts_with("1.11"))));
         assert!(package_diff(&pk("perception-ort131"), &pk("perception-ort131")).is_empty());
     }
 }

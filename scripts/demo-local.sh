@@ -48,11 +48,12 @@ rollout ROLLED-BACK "brain v3, no pre-flight" payloads/brain-v3 --waves 1,3 --sk
 rii status
 
 say "6 · the model as its own artifact: boat-good in waves 1,3, flown over boats in the evening — the code release does not change"
-rollout GREEN "boat-good" payloads/brain-v2 --model payloads/models/boat-good.toml --waves 1,3
+bash scripts/model-packages.sh > /dev/null   # the models are conda packages: built once, installed by each drone with pixi
+rollout GREEN "boat-good" payloads/brain-v2 --model out/model-packages/channel/noarch/boat-detector-model-2.0.0-0.conda --waves 1,3
 rii status
 
 say "7 · an evening-blind model: the canary's brain counts its false alarms over the twin's boats, rii rolls the model back, the code stays"
-rollout ROLLED-BACK "boat-evening-blind" payloads/brain-v2 --model payloads/models/boat-evening-blind.toml --waves 1,3
+rollout ROLLED-BACK "boat-evening-blind" payloads/brain-v2 --model out/model-packages/channel/noarch/boat-detector-model-1.0.0-0.conda --waves 1,3
 rii status
 
 say "8 · the history"

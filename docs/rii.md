@@ -24,13 +24,13 @@ A release is a pixi manifest + lock + entrypoint; the schema here (`[tool.rii]` 
 ## Try it
 
 ```
-pixi run demo-three            # the three update layers in a row, about 8 min; --step pauses (Enter) before every step
+pixi run demo-three            # the three update layers in a row, about 8 to 9 min (472, 520 and 513 s in three runs on a Mac, logs out/demo3..5.log of the model step); --step pauses (Enter) before every step
 pixi run demo-three down       # stop the six agents
 pixi run demo-local            # the older story: v1, v2 GREEN, v3 stopped, v3 past the pre-flight, boat-good, the blind model; exits 1 if a verdict is not the expected one
 ```
 
 The verdicts of the buttons on Nanaimo (v2 GREEN, v3 RED-PREFLIGHT, boat-good GREEN, boat-evening-blind ROLLED-BACK,
-onnxruntime 1.31 / 1.32 GREEN, 1.20 ROLLED-BACK) are guarded by the slow test `fleet/rii/tests/story.rs` (about 9 to 10 min: 539 s alone, 600 to 602 s inside `pixi run test`,
+onnxruntime 1.31 / 1.32 GREEN, 1.11 ROLLED-BACK) are guarded by the slow test `fleet/rii/tests/story.rs` (about 11 min: 660 s inside `pixi run test` with the model packages and the real network, 904 s for the whole task; it was 539 s alone and 600 s before this change,
 six real agents, the pull path; run it with `pixi run test`, or with a plain `cargo test`, which builds the workspace first so that the binaries it flies are not older than the source). A model rolled back on a fleet that had no model goes back
 to "no model": in the desired state that is `model = "none"` (`rii_proto::NO_MODEL`), while `model: null` means "leave
 the model alone".
@@ -41,8 +41,8 @@ anything did not match:
 | Layer | Good | Bad |
 |---|---|---|
 | 1 · brain code | `brain-v2` → GREEN | `brain-v3` → RED-PREFLIGHT (no device touched) |
-| 2 · model weights | `boat-good` → GREEN | `boat-evening-blind` → ROLLED-BACK (canary: false alarms 13.3 > 2) |
-| 3 · environment | `perception-ort131` → GREEN, then `perception-ort132` → GREEN | `perception-ort120` → ROLLED-BACK, and after the rollback the drone is on onnxruntime 1.32.0 again |
+| 2 · model weights | `boat-good` (conda package `boat-detector-model` 2.0.0) → GREEN | `boat-evening-blind` (package 1.0.0) → ROLLED-BACK (canary: `false_alarms` over its bound of 2) |
+| 3 · environment | `perception-ort131` → GREEN, then `perception-ort132` → GREEN | `perception-ort111` → ROLLED-BACK (onnxruntime 1.11 cannot load the network), and after the rollback the drone is on onnxruntime 1.32.0 again |
 
 The agents keep running afterwards (`pixi run rii status`); the environments are in
 `out/rii/<device>/releases/`, and the next `up` wipes everything.
@@ -99,10 +99,12 @@ never sees it.
 
 A code release is a tar of `pixi.toml`, `pixi.lock` (if any) and the files named in `include`; its name is the
 first 16 characters of the SHA-256 of its contents. A model is a separate file with its own name and its own
-history; today it is a boat-detector parameter file (`payloads/models/boat-good.toml`,
-`boat-evening-blind.toml`, schema `robolab.detector.v1`, see `docs/patrol-design.md`) **or a conda package**
-(`--model boat-detector-model-2.0.0-<build>.conda`, built by `scripts/model-delivery.sh`, `docs/detector.md`, "Delivering a
-model"). The hubs relay a package like any model file. A drone installs it with pixi into `models/<id>.env/` (a project
+history; it is a boat-detector parameter file (`payloads/models/boat-good.toml`,
+`boat-evening-blind.toml`, schema `robolab.detector.v1`, see `docs/patrol-design.md`; the twin reads these) **or a conda
+package**, which is what the demo rolls (`--model out/model-packages/channel/noarch/boat-detector-model-2.0.0-0.conda`, built
+by `scripts/model-packages.sh`; `docs/detector.md`, "Delivering a model"). The alarm rates that the drone's brain flies
+travel inside the package, in its `model.toml`: the agent publishes it as `models/<id>.d/model.toml` and the brain reads the
+rates there. The hubs relay a package like any model file. A drone installs it with pixi into `models/<id>.env/` (a project
 whose one dependency is the package as a `url`, so no channel is needed and pixi checks the sha256), reads the package's
 `model.toml` and refuses the model unless the ONNX file's SHA-256 is the one that `model.toml` names. The two files
 are read only when their real path, after every link on the way, lies inside the package's environment (a package that
@@ -203,25 +205,29 @@ and an update may arrive meanwhile: the restart asks again, under the lock it st
 current, and does not start one that an update has replaced (event `release.restart_skipped`). The agent never
 starts a payload while one runs.
 
-**The `perception` load** (`payloads/perception/infer.py`): a tiny ONNX network 16→32→2
-(MatMul, Add, RMSNormalization, Relu, MatMul, Add, Softmax; `make_model.py` builds it from numpy without the
-onnx package and computes the reference outputs in float64 → `model.onnx`, 3 KB, and `golden.json`, 8 cases).
-Every 2 s the process runs the reference inputs and writes to `health.json`: `golden_match` (the share of cases
-within `atol` 1e-5), `golden_max_err`, `model_latency_ms` (the p95 of one call out of 200, after 20 warm-up
+**The `perception` load** (`payloads/perception-boat/app/infer.py`): the real boat network of `docs/detector.md`
+(a CenterNet-style detector, ONNX opset 17, 7.5 MB: `payloads/models/boat-good.onnx`) on the 4 golden frames that come with
+it (`boat-good.golden.npz`: the frames and the outputs this network gave when it was made). Every 2 s the process runs the
+network on the golden frames and writes to `health.json`: `golden_match` (the share of frames whose detections are found again,
+within 0.02 in score and IoU 0.85 in box), `golden_max_err`, `model_latency_ms` (the p95 of one call out of 200, after 20 warm-up
 calls), `versions` (python, numpy, onnxruntime, taken from what it actually imported), `env_prefix`
-(`sys.prefix`). Bounds: `golden_match ≥ 1`, `model_latency_ms ≤ 50`.
+(`sys.prefix`). Bounds: `golden_match ≥ 1`, `model_latency_ms ≤ 100`.
 
-**Three releases** (`payloads/perception-ort131|132|120`): shared code, model and reference
-(`app -> ../perception`); the only difference is the `onnxruntime` line in `pixi.toml` and so in `pixi.lock`:
+**Three releases** (`payloads/perception-ort131|132|111`): shared code, network and golden frames
+(`app -> ../perception-boat/app`); the only difference is the `onnxruntime` line in `pixi.toml` (and, for the old one, the
+python and numpy it needs) and so `pixi.lock`:
 
 | Release | What the lock resolved | What comes out |
 |---|---|---|
-| `ort131` | onnxruntime 1.31.1, numpy 2.5.5, python 3.13.18 | golden 100 %, error 1.1e-7, p95 ≈ 0.005 ms |
+| `ort131` | onnxruntime 1.31.1, numpy 2.5.5, python 3.13.18 | golden 100 %, max error 5e-7, p95 about 16 ms (probe on the Mac, CPU) |
 | `ort132` | onnxruntime 1.32.0 (the rest the same) | the same |
-| `ort120` | onnxruntime 1.20.1 | **does not load the model**: "Opset 23 is under development … official support for domain ai.onnx is till opset 21" → `golden_match = 0`, a note with the error text, exit 1 |
+| `ort111` | onnxruntime 1.11.1, numpy 1.26, python 3.10, on macOS libc++ 15 | **does not load the network**: "Opset 17 is under development … Current official support for domain ai.onnx is till opset 16" → `golden_match = 0`, a note with the error text, exit 1 |
 
-The bad update is a **real** failure: RMSNormalization appeared in opset 23, so the model is marked opset 23,
-and onnxruntime 1.20 does not accept it. Nothing is faked with a flag; the process writes what onnxruntime said.
+The bad update is a **real** failure: the network is written in opset 17, and onnxruntime 1.11 (2022) supports up to
+opset 16. Nothing is faked with a flag; the process writes what onnxruntime said. onnxruntime 1.20 was tried first and is
+not bad: it loads the network and matches all four frames (golden 100 %, max error 3e-7, p95 20 ms), so the "old runtime"
+release goes back to 1.11. On macOS onnxruntime 1.11 also needs a libc++ older than 16 (a pin in its `pixi.toml`, for macOS
+only), otherwise it fails earlier, at the import.
 
 **Disk.** With `--no-ref-links` the environment is hard links to the files of pixi's cache (instead of APFS
 clones); only the files into which pixi writes the environment's path are copied. So `du` on one environment
@@ -271,8 +277,8 @@ What the code does not do, so that nobody finds it out in the field. Each is a c
 
 Real:
 - the release's environment: `pixi install --locked` into the version folder, a refusal on a lock that does not
-  match the manifest (a test), a rollback without pixi (a test), the real onnxruntime 1.20 failure on an opset 23 model;
-- `perception`: real numpy and onnxruntime, the real outputs of the network against the reference, the real call
+  match the manifest (a test), a rollback without pixi (a test), the real onnxruntime 1.11 failure on an opset 17 network;
+- `perception`: real numpy and onnxruntime, the real boat network and the outputs of its 4 golden frames, the real call
   time, versions from the process itself; `rii status` shows them before and after the rollback.
 
 Stubbed or weak:
@@ -281,14 +287,17 @@ Stubbed or weak:
   (a temporary file, then a rename). Brains under the agent have no command line of their own: they meet only through
   `RII_MESH_BASE` (`--mesh-base`), which `scripts/local-fleet.sh` and `fleet/rii/tests/story.rs` set. Without it the four brains of a fleet
   fly alone and never see each other.
-- The boat-detector model (layer 2) is a parameter file (two probabilities), not a network. The numbers were
-  invented when this was written; they are now the detector's measured test rates (`docs/detector.md`, "Twin
-  numbers"), and the tables in this file still use the invented ones. The perception releases are separate
-  processes (`payloads/perception-boat` runs the detector's network), and none of them flies in the twin.
+- **The alarms of layer 2 are still drawn from rates, not from the network.** The model package holds the real network
+  (`model.onnx`, checked by its SHA-256 on the drone) and its `model.toml` with the measured alarm rates (`docs/detector.md`,
+  "Twin numbers"); the brain in flight (`Emulated`, `fleet/brain/src/main.rs`) draws its boats and false alarms from those rates
+  over the twin's boats. It does not run the network on camera frames: that needs recorded frames from another machine and is
+  not done. The perception releases are
+  separate processes (`payloads/perception-boat` runs the real network on 4 golden frames), and none of them flies in the twin.
 - A device runs one load: in `demo-three` perception **replaces** the brain on the drones (there is no brain
   in layer 3). The agent cannot run several loads per device.
-- `model_latency_ms ≤ 50` for a network of 642 parameters is a very loose bound (measured at about 0.005 ms): it
-  catches only a catastrophe, not a regression of several times.
+- `model_latency_ms ≤ 100` is a loose bound for the real network (16 to 20 ms alone on the Mac's CPU, 27 to 39 ms with four
+  devices measuring at once, 72 ms once when the Mac was busy): it catches a several-fold regression, not a small one. It was 50
+  for the stand-in network; the first demo run with the real one went red on it (55 and 63 ms; then, with 2 threads, 72 ms).
 - There is no run of a model in the twin before the canary: the model goes straight to the canary.
 - `return_cost_error` (threshold 0.025) in the canary layout catches v3 on only 9 seeds out of 20; on all 20 it
   is caught by the stress scenario (`docs/patrol-design.md`).

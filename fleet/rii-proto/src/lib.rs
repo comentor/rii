@@ -23,8 +23,8 @@ pub struct Files {
     /// (Left out, it is empty: a `[tool.rii.files]` table with only `shared` is valid.)
     #[serde(default)]
     pub include: Vec<String>,
-    /// Folders OUTSIDE the project that a symlink inside it may point into (e.g. `../perception`
-    /// for `app -> ../perception`). Each must be a relative path that stays inside the project's
+    /// Folders OUTSIDE the project that a symlink inside it may point into (e.g. `../perception-boat`
+    /// for `app -> ../perception-boat/app`). Each must be a relative path that stays inside the project's
     /// parent folder (the payloads root). Everything else a symlink points to is refused.
     #[serde(default)]
     pub shared: Vec<String>,
@@ -593,6 +593,25 @@ impl Health {
 /// In a desired record, `model: None` means "leave the model as it is". To ask a device to run with
 /// NO model (the way back from a first model rollout) the record names this id instead.
 pub const NO_MODEL: &str = "none";
+
+/// A model that is a conda package is told by its file name, `<name>-<version>-<build>.conda`. The drone's agent installs it with
+/// pixi and, once the ONNX file has passed its hash check, publishes the model's two files in `models/<id>.d/` (the id is the
+/// model's name on the device).
+pub const MODEL_PACKAGE_EXT: &str = ".conda";
+pub const MODEL_DIR_SUFFIX: &str = ".d";
+
+/// The file that holds the detector config (the alarm rates, the threshold) of model `id` on a device whose agent keeps its state
+/// in `root`: a model that is a toml file is read as it is (`models/<id>`); for a conda package `models/<id>` is the package itself,
+/// and the config is the `model.toml` inside it, which the agent has published as `models/<id>.d/model.toml`. Whoever reads a
+/// model's rates (the brain's detector) asks here, so the two kinds of model are told apart in one place.
+pub fn model_config_path(root: &Path, id: &str) -> PathBuf {
+    let models = root.join("models");
+    if id.ends_with(MODEL_PACKAGE_EXT) {
+        models.join(format!("{id}{MODEL_DIR_SUFFIX}")).join("model.toml")
+    } else {
+        models.join(id)
+    }
+}
 
 /// The numbers the twin gives a brain (a real brain reports the same names from its own sortie). A perception payload reports its own:
 /// golden_match, golden_max_err, model_latency_ms.

@@ -11,7 +11,7 @@ As a library (needs only numpy + onnxruntime; Pillow only to read PNGs and draw 
     for x1, y1, x2, y2, score in det(frame):  # frame: uint8 [480, 640, 3] RGB, as the down camera gives it
         ...
 
---health is the device health check in the pattern of payloads/perception/infer.py: every EVERY_S it runs the
+--health is the device health check in the pattern of the first stand-in payload (a 3 KB network, removed): every EVERY_S it runs the
 model on the golden frames shipped with it, compares with the expected outputs, times single inferences and
 writes $RII_WORK/health.json with golden_match (share of golden frames whose detections match), golden_max_err
 (largest score difference over the matched detections), model_latency_ms (p95 of 200 single-frame runs after
@@ -166,6 +166,8 @@ def golden_errors(boxes, scores, want_boxes, want_scores):
 
 
 def report(work, check, numbers, versions, note):
+    # A number that is not finite is written as null: NaN and Infinity are not JSON, and the agent could not read the report.
+    numbers = {k: (v if v is None or np.isfinite(v) else None) for k, v in numbers.items()}
     h = {"release": os.environ.get("RII_RELEASE") or None, "model": os.environ.get("RII_MODEL") or None, "sortie": check,
          "at": time.time(), "stub": False, "numbers": numbers, "versions": versions, "env_prefix": sys.prefix, "note": note}
     tmp = os.path.join(work, "health.json.tmp")
@@ -231,7 +233,10 @@ def main():
     ap.add_argument("--overlay-dir", default=None)
     ap.add_argument("--health", default=None, help="golden .npz: run the health check loop")
     ap.add_argument("--once", action="store_true", help="--health: one check, exit 0 when every golden frame matches")
+    ap.add_argument("--threads", type=int, default=None, help="CPU threads of onnxruntime per inference (default: DETECTOR_THREADS, else all cores)")
     a = ap.parse_args()
+    if a.threads:
+        os.environ["DETECTOR_THREADS"] = str(a.threads)
     if a.health:
         return health(a.health, a.model, a.providers, a.once)
     if not a.model or not a.frames:

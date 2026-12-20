@@ -59,25 +59,29 @@ step "Layer 1: brain code. v3 (ignores the headwind on the way home): must stop 
 rollout "Layer 1 · brain code" "brain-v3 (no wind in the cost of the way home)" RED-PREFLIGHT payloads/brain-v3 --waves 1,3
 status
 
-step "Layer 2: model weights, on the v2 fleet. The good model boat-good in waves 1+3: the canary's brain flies it over the twin's boats in the evening; the brain code does not change"
-rollout "Layer 2 · model weights" "boat-good (good model)" GREEN payloads/brain-v2 --model payloads/models/boat-good.toml --waves 1,3
+step "Layer 2: model weights, on the v2 fleet. The two models are the conda packages boat-detector-model 2.0.0 (boat-good) and 1.0.0 (boat-evening-blind), built here with rattler-build; each drone installs the one it is sent with pixi and checks the ONNX file against the SHA-256 in the package"
+bash scripts/model-packages.sh > /dev/null   # builds them once; the files are out/model-packages/channel/noarch/boat-detector-model-<version>-0.conda
+ls -l out/model-packages/channel/noarch/boat-detector-model-2.0.0-0.conda out/model-packages/channel/noarch/boat-detector-model-1.0.0-0.conda
 
-step "Layer 2: model weights, on the v2 fleet. boat-evening-blind: the canary counts its false alarms, the model is rolled back, the code stays"
-rollout "Layer 2 · model weights" "boat-evening-blind (blind in the evening)" ROLLED-BACK payloads/brain-v2 --model payloads/models/boat-evening-blind.toml --waves 1,3
+step "Layer 2: model weights, on the v2 fleet. The good model boat-good (package 2.0.0) in waves 1+3: the canary's brain flies it over the twin's boats in the evening, with the alarm rates in the package's model.toml; the brain code does not change"
+rollout "Layer 2 · model weights" "boat-good (good model, package 2.0.0)" GREEN payloads/brain-v2 --model out/model-packages/channel/noarch/boat-detector-model-2.0.0-0.conda --waves 1,3
+
+step "Layer 2: model weights, on the v2 fleet. boat-evening-blind (package 1.0.0): the canary counts its false alarms, the model is rolled back, the code stays"
+rollout "Layer 2 · model weights" "boat-evening-blind (blind in the evening, package 1.0.0)" ROLLED-BACK payloads/brain-v2 --model out/model-packages/channel/noarch/boat-detector-model-1.0.0-0.conda --waves 1,3
 status
 
-step "Layer 3: environment. The starting point: perception (numpy + onnxruntime 1.31) in the own pixi environment of every release, waves 1+3"
+step "Layer 3: environment. The starting point: the real boat network (payloads/perception-boat) on onnxruntime 1.31, in the own pixi environment of every release, checked on 4 golden frames, waves 1+3"
 rollout "Layer 3 · environment" "perception, onnxruntime 1.31 (start)" GREEN payloads/perception-ort131 --waves 1,3
 status
 
-step "Layer 3: environment. A good update: the same code and model, only pixi.lock differs (onnxruntime 1.31 -> 1.32)"
+step "Layer 3: environment. A good update: the same code, network and golden frames, only pixi.lock differs (onnxruntime 1.31 -> 1.32)"
 rollout "Layer 3 · environment" "perception, onnxruntime 1.32 (lock)" GREEN payloads/perception-ort132 --waves 1,3
 echo
 echo "before the bad update:"
 status
 
-step "Layer 3: environment. A bad update: onnxruntime 1.20 does not know the model's opset 23, the canary is red, the previous folder comes back without the network"
-rollout "Layer 3 · environment" "perception, onnxruntime 1.20 (bad)" ROLLED-BACK payloads/perception-ort120 --waves 1,3
+step "Layer 3: environment. A bad update: onnxruntime 1.11 (2022) does not know the network's ONNX opset 17, the canary is red, the previous folder comes back without the network"
+rollout "Layer 3 · environment" "perception, onnxruntime 1.11 (bad)" ROLLED-BACK payloads/perception-ort111 --waves 1,3
 echo
 echo "after the rollback:"
 status

@@ -589,15 +589,18 @@ then (step 5) swaps it in: the file is written as `boat-good.onnx.part`, checked
 a sandbox copy of `run.sh` stands in (the box path has not been run: its ssh did not answer when this was written).
 
 **Through the fleet.** The same packages are rolled out by `rii`, as the model layer of `demo-three`, on the local fleet
-(`pixi run start`, then brain v2 on it):
+(`pixi run start`, then brain v2 on it). `scripts/model-packages.sh` builds the two packages once into `out/model-packages/`
+(the file names are fixed: build string `0`), which is what `demo-three`, `demo-local`, the story test and the page use:
 
 ```
-pixi run rii rollout payloads/brain-v2 --model out/model-delivery/channel/noarch/boat-detector-model-2.0.0-*.conda --waves 1,3   # GREEN
-pixi run rii rollout payloads/brain-v2 --model out/model-delivery/channel/noarch/boat-detector-model-1.0.0-*.conda --waves 1,3   # ROLLED-BACK: false_alarms 13.3 > 2
+pixi run rii rollout payloads/brain-v2 --model out/model-packages/channel/noarch/boat-detector-model-2.0.0-0.conda --waves 1,3   # GREEN
+pixi run rii rollout payloads/brain-v2 --model out/model-packages/channel/noarch/boat-detector-model-1.0.0-0.conda --waves 1,3   # ROLLED-BACK: false_alarms over its bound of 2
 ```
 
-Each drone installs the package with pixi, the twin flies the package's `model.toml` over boats in the evening, and the blind
-model is rolled back by the canary as the `.toml` file was (`docs/rii.md`). `scripts/model-delivery.sh --rollout` runs both.
+Each drone installs the package with pixi and checks the ONNX file against the SHA-256 in the package's `model.toml`. The
+brain on the drone flies the alarm rates of that `model.toml` over the twin's boats in the evening (it does not run the network
+on camera frames: the alarms in flight are still drawn from rates), and the blind model is rolled back by the canary for
+its false alarms, as the `.toml` file was (`docs/rii.md`). `scripts/model-delivery.sh --rollout` runs both.
 
 ## Not verified
 
@@ -617,16 +620,16 @@ model is rolled back by the canary as the `.toml` file was (`docs/rii.md`). `scr
   that met the budget, which can favour one that was lucky on val. No scene-level resampling was done and
   nothing was rerun for this note; the published numbers stand as they are. A bootstrap over scenes would show
   no spread at 0 alarms, so a new split, drawn after the threshold is fixed, is the check that would settle it.
-- **No real device, no rollout.** The model has not run on a real drone computer, and perception-boat has
-  not been rolled out through rii. Only its health check was run by hand, on the laptop and on the box. The
-  fleet's model rollouts still ship only the toml numbers to the twin, not the ONNX. demo-three was run end
-  to end with these numbers on 2026-12-12 (all seven verdicts as expected: boat-good green, boat-evening-blind
-  rolled back by the canary on false alarms), on a laptop.
+- **No real device, and no network on camera frames in flight.** The model has not run on a real drone computer.
+  perception-boat is rolled out through rii in the environment layer of demo-three (on a laptop, six agents on localhost),
+  and the model layer ships the conda packages, ONNX file included, which each drone installs and checks. The alarms that
+  the drone's brain raises in flight are still drawn from the rates in `model.toml`, not from the network: running it on
+  camera frames needs recorded frames from another machine.
 - **Retrain in one go.** `run_all.sh` was not run as one call from scratch. Its parts were: sync, scene
   building, capture, and `pipeline.sh` with `FROM=train`.
 - **Box CPU latency.** On the box CPU, p95 latency exceeds the 50 ms policy bound under heavy load (72–127 ms
   at load average 14). The laptop CPU and both GPU providers stay well under it.
-- **Not tried:** TensorRT int8, CoreML on the laptop, and onnxruntime builds other than 1.32.
+- **Not tried:** TensorRT int8, CoreML on the laptop. onnxruntime was run at 1.11 (refuses the network: it is written in opset 17 and 1.11 supports up to 16), 1.20, 1.31 and 1.32 (CPU, on the laptop; the last three match all four golden frames).
 
 ## Sizes
 
