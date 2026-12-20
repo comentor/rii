@@ -122,7 +122,8 @@ A project without the table is an error, and so are unknown keys.
 | `dock-timeout-seconds` | integer, optional | how long to wait for a drone to be on its pad |
 | `policy` | string, optional | path of the fleet policy (below) |
 | `health.<number>` | table, optional | `{ min?, max? }` — only when the policy does not set it |
-| `preflight.candidate` / `.baseline` | table, optional | the twin logic of the release and of the rest of the fleet (brain projects only) |
+| `preflight.baseline` | string, optional | the twin logic of the rest of the fleet during the canary wave (brain projects only). The logic of the release itself is not set here: `rii` takes it from `logic` in the release's own `brain.toml`, which is what the drones run |
+| `preflight.candidate` | string, optional, redundant | the same as `logic` in `brain.toml`; if set and different, the rollout is refused before anything is flown or installed, with a message naming both values. The payloads of this repository leave it out |
 | `preflight.{wind, gust, seeds, minutes, light, stress}` | table, optional | only when the policy does not set them |
 | `requires.platform` | array of strings, optional | platforms the release can run on (`linux-aarch64`); otherwise the platforms of the lock's environment |
 | `requires.<name>` | version spec, optional | `glibc`, `cuda`, `osx`, `linux` (pixi virtual packages) or any label an operator sets (`l4t`): `">=12"`, `">=2.35, <3"`, bare `12` = `>= 12`. Otherwise derived from the virtual packages the `pixi.lock` was solved against, per platform (`glibc`, `linux`, `cuda`, `osx`), and, when the lock has none, from `[system-requirements]` (`cuda`, `libc`, `macos`, `linux`) |
@@ -131,7 +132,7 @@ A project without the table is an error, and so are unknown keys.
 
 `[health]`: one number of the health report → `{ min?, max? }`. `[preflight]`: `wind = [E, N]`, `gust`,
 `seeds`, `minutes`, `light`; `[preflight.stress]`: `speed`, `headings`, `gust`. A key may live in the
-policy or in the project, never in both (`rii` refuses the project). Only the operator's side reads it.
+policy or in the project, never in both (`rii` refuses the project). `[relative]`: one required number → `{ max_ratio, min_baseline? }`: the release may read at most `max_ratio` times the median of the same number on the drones still on the old release (readings under `min_baseline` do not count). `rii` turns it into an absolute max for the rollout and writes that to the drones; with no baseline only the `[health]` max applies, and the record says so. Only the operator's side reads it.
 
 ## 4. The payload contract (files and variables)
 

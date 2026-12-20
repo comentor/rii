@@ -41,7 +41,7 @@ anything did not match:
 | Layer | Good | Bad |
 |---|---|---|
 | 1 · brain code | `brain-v2` → GREEN | `brain-v3` → RED-PREFLIGHT (no device touched) |
-| 2 · model weights | `boat-good` (conda package `boat-detector-model` 2.0.0) → GREEN | `boat-evening-blind` (package 1.0.0) → ROLLED-BACK (canary: `false_alarms` over its bound of 2) |
+| 2 · model weights | `boat-good` (conda package `boat-detector-model` 2.0.0) → GREEN | `boat-evening-blind` (package 1.0.0) → ROLLED-BACK (canary: `false_alarms` over its bound) |
 | 3 · environment | `perception-ort131` → GREEN, then `perception-ort132` → GREEN | `perception-ort111` → ROLLED-BACK (onnxruntime 1.11 cannot load the network), and after the rollback the drone is on onnxruntime 1.32.0 again |
 
 The agents keep running afterwards (`pixi run rii status`); the environments are in
@@ -86,8 +86,7 @@ sortie-timeout-seconds = 150   # how long to wait for a report after the update
 dock-timeout-seconds = 90      # how long to wait for a drone to land
 policy = "../fleet-policy.toml"   # health bounds and the weather of the run: one for the whole fleet
 
-[tool.rii.preflight]          # brain only: what to run in the twin
-candidate = "v3"               # the logic of this release
+[tool.rii.preflight]          # brain only: what to run in the twin; the release's own logic is `logic` in its brain.toml
 baseline = "v2"                # what the rest of the fleet flies
 ```
 
@@ -116,7 +115,7 @@ refused (wrong name, hash that differs, pixi failure) leaves nothing on the devi
 
 ## How a rollout runs
 
-1. **A run in the twin** (only for brain code that names a `candidate`): on every seed 1..`seeds`
+1. **A run in the twin** (only for a brain release: the candidate is the `logic` of its `brain.toml`; a `[tool.rii.preflight] candidate` that differs from it refuses the rollout, naming both): on every seed 1..`seeds`
    - **the canary layout**: the candidate in the canary's place, `baseline` on the rest, the run's wind; the
      canary is judged;
    - **the stress run** (`[preflight.stress]`): **the whole fleet** on the candidate, a steady 5 m/s wind from
@@ -124,8 +123,8 @@ refused (wrong name, hash that differs, pixi failure) leaves nothing on the devi
 
    3 seeds x 9 runs = 27, in parallel, about 0.5 s. One red run and the rollout does not start; no device is
    touched. The record holds the first red one (seed, scenario, drone, number, bound) and the list of red runs
-   per seed. A model has no such run: the canary flies it right away. A project without `candidate`
-   (perception) has none either.
+   per seed. A model has no such run: the canary flies it right away. A project without a brain (perception)
+   has none either.
 2. **The hubs** receive the artifact (a release or a model file) **once** each and keep the bytes as they are
    (`cache/releases/<id>`, `cache/models/<id>`). To a drone the CLI sends only the command
    `POST /install?release=<id>` (or `?model=<id>`): the drone takes the bytes from its **home hub**
@@ -295,10 +294,10 @@ Stubbed or weak:
   separate processes (`payloads/perception-boat` runs the real network on 4 golden frames), and none of them flies in the twin.
 - A device runs one load: in `demo-three` perception **replaces** the brain on the drones (there is no brain
   in layer 3). The agent cannot run several loads per device.
-- `model_latency_ms ≤ 2000` is a loose bound for the real network (16 to 20 ms alone on the Mac's CPU, 27 to 39 ms with four
+- The absolute `model_latency_ms` bound is a loose bound for the real network (16 to 20 ms alone on the Mac's CPU, 27 to 39 ms with four
   devices measuring at once, about 70 ms twice when the Mac was busy; 103 to 180 ms on the linux-64 CI machines and 103 to
   559 ms on the osx-arm64 ones). Every device here is a process on one shared machine, so the number measures that machine's
-  load as much as the release: the bound catches only an environment several times slower than the slowest machine it ran on.
+  load as much as the release: the absolute bound catches only an environment several times slower than the slowest machine it ran on. So the policy also holds the canary to a multiple (`[relative]`) of what the drones still on the old release read in the same rollout, on the same machine. In the demo's one rollout with such a baseline (onnxruntime 1.32 over 1.31, `out/` of 2026-12-20, not in the repository) the old drones read 37.9 to 48.9 ms and the canary 37.7 ms. The multiple is not applied when no drone of the old release reports a timing above `min_baseline` (the emulated detector reports 0.001 ms), and the record says "no baseline: the relative bound was not applied".
   It was 50 for the stand-in network; the first demo run with the real one went red on it (55 and 63 ms; then, with 2 threads,
   72 ms). It was 100 and then 500 until CI runs, where both good releases went red on it.
 - There is no run of a model in the twin before the canary: the model goes straight to the canary.
@@ -561,7 +560,7 @@ also while armed on the pad before take-off, so for a few seconds an armed drone
 `auction_conflicts`, `airborne_min`, `sector_age_p95` as this drone saw the fleet; `false_alarms`, `empty_battery_landings` (PX4 never marks a drone lost) and the
 perception numbers are absent (skipped). The shared `payloads/fleet-policy.toml` is used as it is, no reduced
 policy. A report arrives once per sortie (about 9-10 min incl. landing), so a canary wave takes that long.
-There is no twin pre-flight for these releases (no `candidate`): `--skip-preflight`.
+There is no twin pre-flight for these releases (no brain): `--skip-preflight`.
 
 **What the rollout writes into the scenario is fiction here.** `rii rollout` puts the policy's wind (-4,-3, gust
 1.5) into `scenario.json`; the real brain reads it as the wind of its energy model while PX4 SITL has no wind.

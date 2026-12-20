@@ -116,7 +116,7 @@ knows the wind (the mean), not the gusts.
 
 The minus in calm is the 10 s reserve plus the landing. The distributions of v2 and v3 **overlap**: v3 is wrong
 only on the ways that go against the wind. On seed 3 its ways went sideways, and the error is +0.002, as for v2.
-The threshold is `max ≤ 0.025` (the worst return of a sortie) in the fleet policy `payloads/fleet-policy.toml`,
+The threshold for `return_cost_error` (the worst return of a sortie) is in the fleet policy `payloads/fleet-policy.toml` (0.025 when this was measured),
 `[health]`, the single place for all bounds; the brain manifests only refer to it (`[tool.rii] policy`). The
 worst v2 over 320 drone runs (wind (-4,-3) and (4,3)) is 0.018; v1 once in 280 is 0.027. The v3 canary (v3 +
 3 x v2) on 20 seeds: the threshold catches 7, together with `min_landing_charge < 0.18` it is 9. On run seeds
@@ -135,8 +135,8 @@ adds 8 more runs:
   south-east (azimuth 117° from hub-beach, 139° from hub-hill), so with a wind from the NW the way home from it
   is against the wind for both hubs. The other headings are there because in every wind the auction lays the
   drones out differently, and the worst heading differs from seed to seed;
-- **every drone is judged**, the worst number counts; the bounds are the same (`return_cost_error ≤ 0.025`,
-  `min_landing_charge ≥ 0.18`, ...).
+- **every drone is judged**, the worst number counts; the bounds are the same (the `[health]` table of
+  `payloads/fleet-policy.toml`).
 
 `rii preflight payloads/brain-vN --seeds 1-20` (each row is 9 runs of 30 min; rce is the worst error of the way
 home, landing is the lowest charge at landing):

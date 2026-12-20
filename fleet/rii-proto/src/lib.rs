@@ -82,6 +82,9 @@ pub struct Manifest {
     /// A number of the health report → the bound it must hold.
     #[serde(default)]
     pub health: BTreeMap<String, Bound>,
+    /// A number of the health report → how many times the reading of the old release it may be ([`Relative`]).
+    #[serde(default)]
+    pub relative: BTreeMap<String, Relative>,
     pub preflight: Option<Preflight>,
     /// `[tool.rii.requires]`: what a device must be for this release to run on it (docs/rii.md, the
     /// compatibility gate). The operator's side adds what it can derive; the device checks the result.
@@ -93,6 +96,20 @@ pub struct Manifest {
 pub struct Bound {
     pub min: Option<f64>,
     pub max: Option<f64>,
+}
+
+/// A bound relative to the fleet itself: the number this release reports may be at most `max_ratio` times the same
+/// number as the drones still on the old release report it, in the same rollout, on the same machine. The operator's
+/// side turns it into an absolute `max` for the rollout (and writes that to the drones), so a drone never needs to
+/// know the baseline. `[relative]` in the policy (or `[tool.rii.relative]`, only when the policy does not set it).
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Relative {
+    pub max_ratio: f64,
+    /// A reading below this is not a baseline: the emulated detector reports its own run time (0.001 ms), which is
+    /// not the timing of a network, and a ratio to it would fail every real release. Readings under it are ignored.
+    #[serde(default)]
+    pub min_baseline: Option<f64>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default)]
@@ -196,6 +213,8 @@ pub fn read_manifest(dir: &Path) -> Result<Manifest> {
 struct PolicyFile {
     #[serde(default)]
     health: BTreeMap<String, Bound>,
+    #[serde(default)]
+    relative: BTreeMap<String, Relative>,
     preflight: Option<Preflight>,
 }
 
@@ -214,6 +233,12 @@ pub fn read_project(dir: &Path) -> Result<Manifest> {
         }
         m.health = p.health;
     }
+    if !p.relative.is_empty() {
+        if !m.relative.is_empty() {
+            bail!("relative bounds are set both in {} [tool.rii.relative] and in {}: keep one", dir.join("pixi.toml").display(), path.display());
+        }
+        m.relative = p.relative;
+    }
     m.preflight = match (m.preflight.take(), p.preflight) {
         (Some(a), Some(b)) => Some(merge_preflight(a, b).map_err(|keys| anyhow::anyhow!("[preflight] {keys} set both in {} and in {}: keep one", dir.join("pixi.toml").display(), path.display()))?),
         (a, b) => a.or(b),
@@ -223,6 +248,9 @@ pub fn read_project(dir: &Path) -> Result<Manifest> {
 
 /// Every required number has a bound: a requirement nothing can hold a number against is a typo.
 fn validate_required(m: Manifest, dir: &Path) -> Result<Manifest> {
+    if let Some((n, r)) = m.relative.iter().find(|(_, r)| !(r.max_ratio.is_finite() && r.max_ratio > 0.0)) {
+        bail!("{}: relative bound '{n}' has max_ratio {}, which must be a number above 0", dir.join("pixi.toml").display(), r.max_ratio);
+    }
     if let Some(n) = m.require.iter().find(|n| !m.health.contains_key(*n)) {
         bail!("{}: [tool.rii] require names '{n}', which has no bound in [health] (policy or project)", dir.join("pixi.toml").display());
     }

@@ -33,13 +33,12 @@ require = ["min_landing_charge", "return_cost_error", "airborne_min", "auction_c
 include = ["brain.toml"]
 
 [tool.rii.preflight]
-candidate = "v2"
-baseline = "v1"
+baseline = "v1"   # the candidate is `logic` in brain.toml
 ```
 
 Also in the table: `environment`, `files.shared`, `ports.<name>` (`rii forward` opens them), and `health.<number>` for a bound the policy does not set. Unknown keys and the old two-section form are errors. The field table is in `docs/interfaces.md`.
 
-`payloads/fleet-policy.toml` holds the health bounds and the pre-flight settings for every release (`rii` reads it; the agent never does). A key may live in the policy or in the project, never in both. A number the payload does not report shows as `skipped`. It never counts as green. A number named in `require` that is missing is red. Examples: `min_landing_charge >= 0.18`, `auction_conflicts <= 0`, `empty_battery_landings <= 0` (1 for a drone whose battery ran out in the air: it is lost, makes no landing, and `min_landing_charge` does not see it), `false_alarms <= 2` per sortie, `golden_match >= 1`, `model_latency_ms <= 50`. `sector_age_p95 <= 1800` s gates nothing on 30-minute runs: the age is measured over the last 1800 s, so it cannot exceed 1800. It is reported, and it becomes a gate only on longer runs. No release requires it: a sortie that ends within 600 sim s of the brain's start reports no age, and a required number that is missing would make that report red.
+`payloads/fleet-policy.toml` holds the health bounds and the pre-flight settings for every release (`rii` reads it; the agent never does). A key may live in the policy or in the project, never in both. A number the payload does not report shows as `skipped`. It never counts as green. A number named in `require` that is missing is red. The bounds themselves (`min_landing_charge`, `auction_conflicts`, `empty_battery_landings` (1 for a drone whose battery ran out in the air: it is lost, makes no landing, and `min_landing_charge` does not see it), `false_alarms` per sortie, `golden_match`, `model_latency_ms`, `return_cost_error`) are in `payloads/fleet-policy.toml` with the measurement behind each; this page does not repeat a number that can change there. `sector_age_p95` gates nothing on 30-minute runs: the age is measured over the last 1800 s, so it cannot exceed 1800. It is reported, and it becomes a gate only on longer runs. No release requires it: a sortie that ends within 600 sim s of the brain's start reports no age, and a required number that is missing would make that report red.
 
 ## Platforms
 
