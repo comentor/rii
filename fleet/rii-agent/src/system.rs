@@ -380,6 +380,7 @@ fn meminfo(text: &str) -> (Option<u64>, Option<u64>) {
 }
 
 /// vm_stat (macOS): free + inactive + speculative pages, in bytes.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // read on macOS; tested everywhere
 fn vm_stat(text: &str) -> Option<u64> {
     let page: u64 = text.lines().next()?.split("page size of ").nth(1)?.split_whitespace().next()?.parse().ok()?;
     let pages = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)).and_then(|v| v.trim().trim_end_matches('.').parse::<u64>().ok());
@@ -402,7 +403,6 @@ fn memory_available() -> (Option<u64>, Option<String>) {
     #[cfg(not(target_os = "macos"))]
     {
         let a = meminfo(&std::fs::read_to_string("/proc/meminfo").unwrap_or_default()).1;
-        let _ = vm_stat;
         (a, a.map(|_| "/proc/meminfo MemAvailable".into()))
     }
 }
