@@ -467,6 +467,12 @@ pub struct Record {
     /// "green", "red", or why it did not run.
     pub preflight: String,
     pub preflight_checks: Vec<Check>,
+    /// The seeds the pre-flight flew, e.g. "1001-1003".
+    #[serde(default)]
+    pub preflight_seeds: String,
+    /// The worst value of each number that belongs to one scene alone (`retake_s`, `boats_found`).
+    #[serde(default)]
+    pub preflight_scene_numbers: BTreeMap<String, f64>,
     pub steps: Vec<Step>,
     /// green · partial (every drone that could be reached is green; some are deferred or held) · held (the
     /// canary cannot run the release: nothing was written) · red-preflight · rolled-back · failed;
@@ -634,6 +640,22 @@ pub struct Scene {
     pub gust: f64,
     /// The drones (1-based) whose numbers are held against the bounds.
     pub judged: Vec<usize>,
+    /// What the world does besides the wind: lost and late mail, a drone silenced, boats. None of this says how the
+    /// candidate is flown (a logic name today, a built binary later): `fleet` is the only place that does.
+    pub world: World,
+    /// Bounds on numbers that belong to this scene alone (`retake_s`, `boats_found`), not to the `[health]` table.
+    pub own: BTreeMap<String, Bound>,
+}
+
+/// The world of one scene, besides wind and gusts.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct World {
+    /// Share of the messages lost and the delay range, seconds.
+    pub mail: Option<(f64, [f64; 2])>,
+    /// A drone (1-based) silenced at a second.
+    pub kill: Option<(u8, f64)>,
+    /// Boats, a detector model file and the light.
+    pub boats: Option<(u32, PathBuf, String)>,
 }
 
 #[derive(Clone, Debug)]
@@ -652,6 +674,12 @@ pub struct SceneResult {
 /// is not shipped as a brain is the pre-flight's own business).
 pub fn read_release(dir: &std::path::Path) -> Result<rii_proto::Manifest> {
     let mut m = read_project(dir)?;
+    if let (Some(pf), Some(rel)) = (m.preflight.as_mut(), m.policy.as_deref()) {
+        // A detector model named in the policy is a path from the policy file's folder.
+        if let Some(b) = pf.boats.as_mut().filter(|b| Path::new(&b.model).is_relative()) {
+            b.model = dir.join(rel).parent().unwrap_or(dir).join(&b.model).display().to_string();
+        }
+    }
     let path = dir.join("brain.toml");
     let Ok(text) = std::fs::read_to_string(&path) else { return Ok(m) };
     let brain: toml::Value = toml::from_str(&text).with_context(|| format!("{} is not valid TOML", path.display()))?;
@@ -665,22 +693,50 @@ pub fn read_release(dir: &std::path::Path) -> Result<rii_proto::Manifest> {
     Ok(m)
 }
 
+/// The seeds a rollout flies: `seeds` of them from `first_seed` (the policy's held-out range).
+pub fn preflight_seeds(pf: &Preflight) -> Vec<u32> {
+    let first = pf.first_seed.unwrap_or(1);
+    (first..first + pf.seeds.unwrap_or(3).max(1)).collect()
+}
+
+/// "1001-1003" or "7".
+pub fn seed_range(seeds: &[u32]) -> String {
+    match (seeds.first(), seeds.last()) {
+        (Some(a), Some(b)) if a != b => format!("{a}-{b}"),
+        (Some(a), _) => a.to_string(),
+        _ => String::new(),
+    }
+}
+
 /// The pre-flight's runs for these seeds: on each, the canary layout (the candidate as drone
 /// `canary`, the baseline on the rest, in the pre-flight's wind), and — with `[preflight.stress]` —
 /// the whole fleet on the candidate under a steady wind from every stress compass point, every drone
 /// judged. None when the project names no candidate logic (a model's or a perception project).
 pub fn preflight_scenes(pf: &Preflight, wind: [f64; 2], gust: f64, seeds: &[u32], canary: usize, fleet_size: usize) -> Option<Vec<Scene>> {
+    let (swind, sgust) = pf.weather.as_ref().map(|w| (w.wind, w.gust)).unwrap_or((wind, gust));
     let candidate = pf.candidate.clone()?;
     let baseline = pf.baseline.clone().unwrap_or_else(|| candidate.clone());
     let layout: Vec<&str> = (1..=fleet_size).map(|i| if i == canary { candidate.as_str() } else { baseline.as_str() }).collect();
     let all = vec![candidate.as_str(); fleet_size].join(",");
     let mut v = Vec::new();
     for &seed in seeds {
-        v.push(Scene { seed, label: "canary layout".into(), stress: false, fleet: layout.join(","), wind, gust, judged: vec![canary] });
+        v.push(Scene { seed, label: "canary layout".into(), stress: false, fleet: layout.join(","), wind, gust, judged: vec![canary], world: World::default(), own: BTreeMap::new() });
         if let Some(st) = &pf.stress {
             for (label, w) in st.winds() {
-                v.push(Scene { seed, label, stress: true, fleet: all.clone(), wind: w, gust: st.gust(), judged: (1..=fleet_size).collect() });
+                v.push(Scene { seed, label, stress: true, fleet: all.clone(), wind: w, gust: st.gust(), judged: (1..=fleet_size).collect(), world: World::default(), own: BTreeMap::new() });
             }
+        }
+        let every = |label: &str, world: World, judged: Vec<usize>, own: &BTreeMap<String, Bound>| Scene { seed, label: label.into(), stress: false, fleet: all.clone(), wind: swind, gust: sgust, judged, world, own: own.clone() };
+        if let Some(m) = &pf.mail {
+            v.push(every(&format!("lost mail {} %, delay {}-{} s", m.loss * 100.0, m.delay[0], m.delay[1]), World { mail: Some((m.loss, m.delay)), ..World::default() }, (1..=fleet_size).collect(), &m.bounds));
+        }
+        if let Some(k) = &pf.kill {
+            let judged = (1..=fleet_size).filter(|&d| d != k.drone as usize).collect();
+            v.push(every(&format!("drone {} silenced at {} s", k.drone, k.at_s), World { kill: Some((k.drone, k.at_s)), ..World::default() }, judged, &k.bounds));
+        }
+        if let Some(b) = &pf.boats {
+            let light = b.light.clone().unwrap_or_else(|| "evening".into());
+            v.push(every(&format!("{} boats, {light} light", b.count), World { boats: Some((b.count, PathBuf::from(&b.model), light)), ..World::default() }, (1..=fleet_size).collect(), &b.bounds));
         }
     }
     Some(v)
@@ -712,6 +768,9 @@ fn worst_of<'a>(maps: impl Iterator<Item = &'a BTreeMap<String, Option<f64>>> + 
 pub fn fly_scenes(twin: &Path, site: &Path, minutes: f64, scenes: &[Scene], bounds: &BTreeMap<String, Bound>, required: &[String]) -> Result<Vec<SceneResult>> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
+    // One folder per call and worker: two calls in one process (tests, or a UI that starts two) must not remove each other's.
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    let call = CALLS.fetch_add(1, Ordering::SeqCst);
     let next = AtomicUsize::new(0);
     let results: Mutex<Vec<Option<Result<SceneResult>>>> = Mutex::new((0..scenes.len()).map(|_| None).collect());
     let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 8);
@@ -719,7 +778,7 @@ pub fn fly_scenes(twin: &Path, site: &Path, minutes: f64, scenes: &[Scene], boun
         for w in 0..workers {
             let (next, results) = (&next, &results);
             s.spawn(move || {
-                let out = std::env::temp_dir().join(format!("rii-preflight-{}-{w}", std::process::id()));
+                let out = std::env::temp_dir().join(format!("rii-preflight-{}-{call}-{w}", std::process::id()));
                 loop {
                     let i = next.fetch_add(1, Ordering::SeqCst);
                     let Some(sc) = scenes.get(i) else { break };
@@ -734,22 +793,58 @@ pub fn fly_scenes(twin: &Path, site: &Path, minutes: f64, scenes: &[Scene], boun
 }
 
 fn fly_one(twin: &Path, site: &Path, minutes: f64, sc: &Scene, bounds: &BTreeMap<String, Bound>, required: &[String], out: &Path) -> Result<SceneResult> {
-    let o = std::process::Command::new(twin)
-        .arg("--site")
+    let mut o = std::process::Command::new(twin);
+    o.arg("--site")
         .arg(site)
         .args(["--fleet", &sc.fleet, "--no-trace", "--out"])
         .arg(out)
         .args(["--wind", &format!("{},{}", sc.wind[0], sc.wind[1]), "--gust", &sc.gust.to_string()])
-        .args(["--seed", &sc.seed.to_string(), "--minutes", &minutes.to_string()])
+        .args(["--seed", &sc.seed.to_string(), "--minutes", &minutes.to_string()]);
+    let mut cmd = o;
+    if let Some((loss, d)) = sc.world.mail {
+        cmd.args(["--loss", &loss.to_string(), "--delay", &format!("{},{}", d[0], d[1])]);
+    }
+    if let Some((id, at)) = sc.world.kill {
+        cmd.args(["--kill", &format!("{id}@{at}")]);
+    }
+    if let Some((n, model, light)) = &sc.world.boats {
+        cmd.arg("--detector").arg(model).args(["--light", light, "--boats", &n.to_string()]);
+    }
+    let o = cmd
         .output()
         .with_context(|| format!("cannot run the twin '{}' (set RII_TWIN)", twin.display()))?;
     if !o.status.success() {
         bail!("the twin failed ({}, seed {}): {}", sc.label, sc.seed, String::from_utf8_lossy(&o.stderr).trim());
     }
     let summary: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(out.join("summary.json"))?)?;
+    // The scene's own bounds replace the `[health]` ones of the same name.
+    let merged: BTreeMap<String, Bound>;
+    let bounds = if sc.own.keys().any(|k| bounds.contains_key(k)) {
+        merged = bounds.iter().map(|(k, b)| (k.clone(), sc.own.get(k).unwrap_or(b).clone())).collect();
+        &merged
+    } else {
+        bounds
+    };
     let per_drone: Vec<(usize, BTreeMap<String, Option<f64>>)> = sc.judged.iter().map(|&d| (d, twin_numbers(&summary, d))).collect();
-    let red = per_drone.iter().find_map(|(d, n)| evaluate(n, bounds, required).red.map(|r| format!("drone {d}: {r}")));
-    let numbers = worst_of(per_drone.iter().map(|(_, n)| n), bounds);
+    let mut red = per_drone.iter().find_map(|(d, n)| evaluate(n, bounds, required).red.map(|r| format!("drone {d}: {r}")));
+    let mut numbers = worst_of(per_drone.iter().map(|(_, n)| n), bounds);
+    // The numbers of the scene as a whole.
+    if let Some((_, at)) = sc.world.kill {
+        let left = minutes * 60.0 - at;
+        numbers.insert("retake_s".into(), Some(summary["killed_sector_retaken_after_s"].as_f64().unwrap_or(left)));
+    }
+    if sc.world.boats.is_some() {
+        let d = &summary["detector"];
+        numbers.insert("boats_found".into(), d["detected"].as_f64().zip(d["boats"].as_f64()).map(|(f, n)| if n > 0.0 { f / n } else { 1.0 }));
+    }
+    if red.is_none() {
+        for (k, b) in sc.own.iter().filter(|(k, _)| !bounds.contains_key(*k)) {
+            let v = numbers.get(k).copied().flatten();
+            if v.is_none() || v.is_some_and(|v| b.max.is_some_and(|m| v > m) || b.min.is_some_and(|m| v < m)) {
+                red = Some(format!("{k} = {}, bound {}", v.map(|v| format!("{v:.3}")).unwrap_or_else(|| "missing".into()), match (b.min, b.max) { (Some(m), _) => format!("min {m}"), (_, Some(m)) => format!("max {m}"), _ => "none".into() }));
+            }
+        }
+    }
     Ok(SceneResult { scene: sc.clone(), numbers, red })
 }
 
@@ -777,25 +872,40 @@ async fn preflight(run: &mut Run<'_>, opts: &RolloutOpts, m: &rii_proto::Manifes
         run.step("", "preflight.skipped", "pre-flight: skipped, the project has no [tool.rii.preflight]");
         return Ok(true);
     };
-    let seeds: Vec<u32> = (1..=pf.seeds.unwrap_or(3).max(1)).collect();
+    let seeds = preflight_seeds(pf);
     let Some(scenes) = preflight_scenes(pf, scenario.wind, scenario.gust, &seeds, canary, fleet_size) else {
         run.rec.preflight = "not run: [tool.rii.preflight] names no candidate logic".into();
         run.step("", "preflight.skipped", "pre-flight: not run, the project names no candidate logic for the twin (not a brain)");
         return Ok(true);
     };
     let stress = scenes.iter().filter(|s| s.stress && s.seed == seeds[0]).count();
-    run.step("", "preflight.start", format!("pre-flight in the twin, {} seeds, {} runs:", seeds.len(), scenes.len()));
+    run.rec.preflight_seeds = seed_range(&seeds);
+    let held = if pf.first_seed.is_some() { "held out: no bound was chosen on them" } else { "the default range: not held out" };
+    run.step("", "preflight.start", format!("pre-flight in the twin, seeds {} ({held}), {} runs:", run.rec.preflight_seeds, scenes.len()));
     run.say("", format!("  canary layout  fleet {} (the candidate flies as drone {canary}), wind {:?} gust {}", scenes[0].fleet, scenario.wind, scenario.gust));
     if let Some(st) = &pf.stress {
         run.say("", format!("  stress         the whole fleet on {} under a steady {} m/s from {stress} compass points, gust {}, every drone judged", pf.candidate.as_deref().unwrap_or("?"), st.speed.unwrap_or(5.0), st.gust()));
     }
+    let scenes_own: BTreeMap<String, Bound> = scenes.iter().flat_map(|s| s.own.clone()).filter(|(k, _)| !m.health.contains_key(k)).collect();
     let (twin, site, minutes) = (find_twin(opts.twin.as_deref()), opts.site.clone(), scenario.minutes);
+    for sc in scenes.iter().filter(|s| s.seed == seeds[0] && !s.stress && s.label != "canary layout") {
+        run.say("", format!("  scene          {}", sc.label));
+    }
     let (bounds, required) = (m.health.clone(), m.require.clone());
     let results = tokio::task::spawn_blocking(move || fly_scenes(&twin, &site, minutes, &scenes, &bounds, &required))
         .await
         .context("the pre-flight task did not finish")??;
-    let worst = worst_of(results.iter().map(|r| &r.numbers), &m.health);
+    // A number a scene bounds on its own is judged there; the health table's worst is over the other scenes.
+    let judged_by_health: Vec<BTreeMap<String, Option<f64>>> = results.iter().map(|r| r.numbers.iter().filter(|(k, _)| !r.scene.own.contains_key(*k)).map(|(k, v)| (k.clone(), *v)).collect()).collect();
+    let worst = worst_of(judged_by_health.iter(), &m.health);
     run.rec.preflight_checks = rii_proto::check_required(&worst, &m.health, &m.require);
+    for (k, b) in scenes_own.iter() {
+        let vals = results.iter().filter_map(|r| r.numbers.get(k).copied().flatten());
+        let w = if b.max.is_some() { vals.reduce(f64::max) } else { vals.reduce(f64::min) };
+        if let Some(w) = w {
+            run.rec.preflight_scene_numbers.insert(k.clone(), w);
+        }
+    }
     let red: Vec<&SceneResult> = results.iter().filter(|r| r.red.is_some()).collect();
     if let Some(first) = red.first() {
         let line = format!("seed {}, {}, {}", first.scene.seed, first.scene.label, first.red.as_deref().unwrap_or(""));
@@ -811,7 +921,8 @@ async fn preflight(run: &mut Run<'_>, opts: &RolloutOpts, m: &rii_proto::Manifes
         return Ok(false);
     }
     run.rec.preflight = "green".into();
-    let shown: Vec<String> = run.rec.preflight_checks.iter().filter(|c| c.value.is_some()).map(|c| format!("{} {}", c.name, c.value.unwrap())).collect();
+    let mut shown: Vec<String> = run.rec.preflight_checks.iter().filter(|c| c.value.is_some()).map(|c| format!("{} {}", c.name, c.value.unwrap())).collect();
+    shown.extend(run.rec.preflight_scene_numbers.iter().map(|(k, v)| format!("{k} {v:.3}")));
     run.step("", "preflight.green", format!("pre-flight green on all {} runs; worst: {}", results.len(), shown.join(" · ")));
     Ok(true)
 }
@@ -931,6 +1042,8 @@ pub async fn rollout(fleet: &Fleet, opts: &RolloutOpts) -> Result<Record> {
         waves: vec![],
         preflight: String::new(),
         preflight_checks: vec![],
+        preflight_seeds: String::new(),
+        preflight_scene_numbers: BTreeMap::new(),
         steps: vec![],
         verdict: "failed".into(),
         reason: None,
@@ -1801,6 +1914,8 @@ mod tests {
             waves: vec![1],
             preflight: String::new(),
             preflight_checks: vec![],
+            preflight_seeds: String::new(),
+            preflight_scene_numbers: BTreeMap::new(),
             steps: vec![],
             verdict: "green".into(),
             reason: None,

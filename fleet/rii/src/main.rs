@@ -198,7 +198,7 @@ fn preflight_table(project: &std::path::Path, seeds: Option<String>, drones: usi
     let pf = m.preflight.clone().ok_or_else(|| anyhow!("{} has no [preflight]", project.display()))?;
     let seeds = match seeds {
         Some(s) => parse_seeds(&s)?,
-        None => (1..=pf.seeds.unwrap_or(3).max(1)).collect(),
+        None => rii::preflight_seeds(&pf),
     };
     let (wind, gust) = (pf.wind.unwrap_or([0.0, 0.0]), pf.gust.unwrap_or(0.0));
     let scenes = preflight_scenes(&pf, wind, gust, &seeds, 1, drones).ok_or_else(|| anyhow!("{}: [tool.rii.preflight] names no candidate logic", project.display()))?;
@@ -223,7 +223,7 @@ fn preflight_table(project: &std::path::Path, seeds: Option<String>, drones: usi
         let st: Vec<&rii::SceneResult> = results.iter().filter(|r| r.scene.seed == *seed && r.scene.stress).collect();
         let worst = st.iter().max_by(|a, b| n(a, "return_cost_error").unwrap_or(f64::MIN).total_cmp(&n(b, "return_cost_error").unwrap_or(f64::MIN)));
         let st_land = st.iter().filter_map(|r| n(r, "min_landing_charge")).fold(None, |a: Option<f64>, x| Some(a.map_or(x, |a| a.min(x))));
-        let red = base.is_some_and(|r| r.red.is_some()) || st.iter().any(|r| r.red.is_some());
+        let red = base.is_some_and(|r| r.red.is_some()) || st.iter().any(|r| r.red.is_some()) || results.iter().any(|r| r.scene.seed == *seed && !r.scene.stress && r.scene.label != "canary layout" && r.red.is_some());
         red_seeds += red as usize;
         println!(
             "{:<5} {:<8} {:<7} {:<7} {:<6} {:<8} {:<7} {:<21} {}",
@@ -237,6 +237,32 @@ fn preflight_table(project: &std::path::Path, seeds: Option<String>, drones: usi
             worst.map(|r| r.scene.label.clone()).unwrap_or_default(),
             if red { "RED" } else { "green" }
         );
+    }
+    // The other scenes: one line each, over every seed.
+    let mut labels: Vec<&str> = Vec::new();
+    for r in results.iter().filter(|r| !r.scene.stress && r.scene.label != "canary layout") {
+        if !labels.contains(&r.scene.label.as_str()) {
+            labels.push(&r.scene.label);
+        }
+    }
+    if !labels.is_empty() {
+        println!();
+        println!("Other scenes (every drone but a silenced one judged): seeds red / worst of the health numbers and of the scene's own");
+    }
+    for l in labels {
+        let rs: Vec<&rii::SceneResult> = results.iter().filter(|r| r.scene.label == l).collect();
+        let mut keys: Vec<&str> = vec!["min_landing_charge", "return_cost_error", "auction_conflicts"];
+        keys.extend(["retake_s", "boats_found"].into_iter().filter(|k| rs[0].numbers.contains_key(*k)));
+        let worst: Vec<String> = keys
+            .iter()
+            .map(|k| {
+                let vals: Vec<f64> = rs.iter().filter_map(|r| n(r, k)).collect();
+                let low = matches!(*k, "min_landing_charge" | "boats_found");
+                let w = if low { vals.iter().copied().reduce(f64::min) } else { vals.iter().copied().reduce(f64::max) };
+                format!("{k} {}", f(w))
+            })
+            .collect();
+        println!("  {l}: red on {} of {} seeds; {}", rs.iter().filter(|r| r.red.is_some()).count(), rs.len(), worst.join(" · "));
     }
     let first = results.iter().find(|r| r.red.is_some());
     println!();
@@ -498,6 +524,9 @@ async fn real_main() -> Result<()> {
                     }
                     let r = all.records.into_iter().find(|r| r.n == n).ok_or_else(|| anyhow!("no rollout {n}"))?;
                     println!("rollout {n}: {} {} · pre-flight {} · verdict {}", r.kind, r.artifact, r.preflight, r.verdict);
+                    if !r.preflight_seeds.is_empty() {
+                        println!("  pre-flight seeds {}", r.preflight_seeds);
+                    }
                     for s in r.steps {
                         println!("  +{:>5.1}s {:<10} {}", s.at - r.started, s.device, s.what);
                     }
