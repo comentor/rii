@@ -503,7 +503,7 @@ change. An alarm makes the drone circle over it for 60 s while it is on duty, as
 - Wind is not measured on the px4 body (patrol-core gets the scenario's mean wind).
 - A PX4 failsafe that leaves OFFBOARD (offboard loss, low battery RTL) looks like a person taking over (the
   note says `PX4 failsafe` when the heartbeat is CRITICAL); the brain then waits for a hand-back (Hold in the air, or disarmed on the ground).
-- Under the rii agent the brains of one machine meet only through `RII_MESH_BASE`, and the first report of a new brain release comes after one full sortie of it (about 30 s at x30): see «Under the rii agent» and `docs/limits.md`.
+- Under the rii agent: the port base and the first report's delay, see «Under the rii agent» and `docs/limits.md`.
 - At high `--time-scale` the 5 s liveness window is little wall time (100 ms at x50); a loaded machine can
   drop a live peer. x30 is tested; x50 ran in the sandbox.
 - No hub process runs in demo-three; the drones then charge on their own timer.
@@ -512,12 +512,8 @@ change. An alarm makes the drone circle over it for 60 s while it is on duty, as
 - Landing off a pad is not recognised (px4 backend): `pad_under` finds a pad only within the pad's radius, so a drone
   that lands elsewhere (a person's landing, a failsafe) leaves `landed` empty, telemetry keeps saying «airborne», and the
   Land phase does not end. It ends only by a hand-over or on a pad. Documented, not changed.
-- The kinematic body (and so the twin) does not charge a take-off's climb: a take-off costs its time only, while a goto and
-  the way-home forecast charge `climb_cost_s_per_m` per metre climbed. At 0.6 s/m and 60 m that is about 36 s of battery
-  per sortie that the model does not use (patrol-core, `Body::step`). Left as it is: the energy rule is frozen.
+- The kinematic body (and so the twin) does not charge a take-off's climb, about 36 s of battery per sortie (`docs/limits.md`; patrol-core, `Body::step`). Left as it is: the energy rule is frozen.
 - `lost` in the px4 backend's state is always `false`: it is the kinematic body's flag for an empty battery, and PX4
   never sets it. A dead link shows as `link.px4 = "lost"`, `ready: false`: the brain stops deciding and gossiping, peers
   drop the drone after `peer_timeout`, and its own telemetry keeps the last `airborne` and `sector_owned` it had.
-- The emulated detector's `model_latency_ms` is the time the emulation itself took to run, not a model's; and it makes one
-  random stream per take-off (`Emulated::new`), so each sortie of a drone replays the same stream of misses and false
-  alarms. An ONNX detector replaces both.
+- The emulated detector's latency and random stream are not a model's (`docs/limits.md`); an ONNX detector replaces both.
