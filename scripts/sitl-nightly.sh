@@ -30,7 +30,7 @@ PID_RE_ANY='(^|/)(brain|rii-agent|px4)( |$)'
 PIXI=${RII_PIXI:-$(command -v pixi || echo "$HOME/.pixi/bin/pixi")}
 WORLD=$ROOT/sim/world/bc/bc.json
 SITE=$ROOT/patrol/site-bc
-# the three releases: A flies 40 m, B 45 m (green), C names a logic that does not exist (the brain exits at start)
+# the three releases: A flies 60 m, B 75 m (green), C names a logic that does not exist (the brain exits at start)
 REL_A=payloads/brain-px4-sih REL_B=payloads/brain-px4-sih-high REL_C=payloads/brain-px4-sih-bad
 DRONES="2 3 4"
 B=${SITL_PORT_BASE:-7700}
@@ -65,6 +65,7 @@ evidence() {
     [ -f "$f" ] && { echo "--- d$d state.jsonl: phases"; sed -n 's/.*"phase":"\([a-z]*\)".*/\1/p' "$f" | uniq | tr '\n' ' '; echo; }
   done
   for d in $DRONES; do
+    [ -f "$ST/d$d/work/state.jsonl" ] && annotate "d$d phases" "$(python3 "$ROOT/sim/sih/phases.py" "$ST/d$d/work/state.jsonl" 2> /dev/null | tr '\n' '|')"
     f=$ST/d$d/work/health.jsonl
     [ -f "$f" ] && annotate "d$d sortie reports" "$(python3 -c "
 import json,sys
@@ -132,6 +133,9 @@ for n in $DRONES; do
   done
   grep -q "Ready for takeoff" "$OUT/px4-$i.log" || fail "PX4 instance $i (drone $n) was not ready for takeoff after 120 s"
   log "PX4 instance $i is ready for takeoff"
+  # the parameters that decide what a landing costs and whether PX4's own simulated battery could interfere (best effort: the client may not connect)
+  ( cd "$OUT/px4/$i" && "$PX4_BUILD/bin/px4-param" --instance "$i" show 'SIM_BAT*' 'MPC_LAND_SPEED' 'MPC_Z_VEL_MAX_DN' 'MPC_LAND_ALT*' 'MPC_XY_CRUISE' 'COM_LOW_BAT_ACT' 'BAT1_*' ) > "$OUT/px4-$i-params.txt" 2>&1 || true
+  notice "PX4 $i params" "$(tr '\n' '|' < "$OUT/px4-$i-params.txt" | cut -c1-600)"
 done
 
 # ── the fleet: two Zenoh hubs of the brain, two hub agents, three drone agents ────────────────────────────
@@ -200,6 +204,7 @@ rc=$?
 tail -n 12 "$OUT/rii-rollout-B.txt"
 [ "$rc" = 0 ] || fail "the rollout of $REL_B was not green (rii exit $rc): $(grep -E '^rollout [0-9]+ → ' "$OUT/rii-rollout-B.txt" | tail -n 1)"
 log "rollout of B: GREEN"
+for n in $DRONES; do notice "d$n phases" "$(python3 "$ROOT/sim/sih/phases.py" "$ST/d$n/work/state.jsonl" | tr '\n' '|')"; done
 notice "rollout B" "$(grep -E '^rollout [0-9]+ → ' "$OUT/rii-rollout-B.txt" | tail -n 1) ; d2 phases: $(phases_of 2)"
 
 # the canary flew a real sortie on PX4 and landed on its pad: the proof is in its own files, not in rii's verdict alone
