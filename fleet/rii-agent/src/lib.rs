@@ -68,6 +68,13 @@ pub struct AgentCfg {
     /// How often a drone asks its hubs what it should run, and reports to them (milliseconds). 0 = it
     /// does not (a drone that is only ever sent commands, `rii --direct`). Ignored by a hub.
     pub reconcile_ms: u64,
+    /// The operator's public keys (hex, ed25519): the keys whose signature a desired record or a command must carry. A list,
+    /// so that a key can be replaced without a moment in which nothing is accepted. Empty: the device obeys nobody.
+    pub operator_keys: Vec<String>,
+    /// The name of the fleet this device belongs to; a record or a command signed for another fleet is refused.
+    pub fleet: String,
+    /// Which public key is enrolled for which device: a hub accepts a report only from that key.
+    pub enrolled: rii_proto::trust::Enrolment,
 }
 
 /// A hub as a drone knows it.
@@ -255,6 +262,18 @@ struct App {
     store_lock: Arc<std::sync::Mutex<()>>,
     /// A drone: one reconcile step at a time (a step may fetch, install, switch: it takes long).
     reconcile_lock: Arc<Mutex<()>>,
+    /// This device's own key (`<root>/device.key`): it signs the reports.
+    identity: Arc<rii_proto::trust::KeyPair>,
+    /// The nonces of the commands taken so far, with the time each stops being good: a command is used once.
+    nonces: Arc<std::sync::Mutex<BTreeMap<String, f64>>>,
+}
+
+/// The file of a device's own key under its root.
+pub const DEVICE_KEY: &str = "device.key";
+
+/// The public key (hex) of the device whose root is `root`; the key is made when there is none.
+pub fn ensure_identity(root: &Path) -> anyhow::Result<String> {
+    Ok(rii_proto::trust::KeyPair::load_or_create(&root.join(DEVICE_KEY))?.public_hex())
 }
 
 /// How many events the agent keeps for a reader that comes late.
@@ -451,6 +470,33 @@ impl App {
         v
     }
 
+    /// The full SHA-256 of the archive (`kind` = releases) or the file (`models`) that this device took under `id`, written
+    /// down when it was taken. The id is only the first 16 characters of that hash, and it names the folder or the file: two
+    /// different archives of one id must never be taken for each other.
+    fn recorded_sha(&self, kind: &str, id: &str) -> Option<String> {
+        std::fs::read_to_string(self.cfg.root.join("trust").join(kind).join(id)).ok().map(|t| t.trim().to_string())
+    }
+    fn record_sha(&self, kind: &str, id: &str, sha: &str) -> std::io::Result<()> {
+        let dir = self.cfg.root.join("trust").join(kind);
+        std::fs::create_dir_all(&dir)?;
+        write_atomic(&dir.join(id), sha.as_bytes())
+    }
+    /// `Ok(())` when what is on the disk under `id` is the archive with this full hash. A folder with no recorded hash is not
+    /// vouched for either (an older agent made it): it is not taken for the release.
+    fn check_release_sha(&self, id: &str, sha: &str) -> Result<(), Fail> {
+        match self.recorded_sha("releases", id) {
+            Some(h) if h == sha => Ok(()),
+            Some(h) => Err(fail(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                format!("REFUSED: release {id} on this device is another archive (SHA-256 {h}) than the one asked for (SHA-256 {sha}); the id is only the first 16 characters of the hash, and these two share it"),
+            )),
+            None => Err(fail(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                format!("REFUSED: release {id} is on this device's disk but the hash of what it was made from was not written down (an older agent installed it); remove releases/{id} to take the release again"),
+            )),
+        }
+    }
+
     fn cache_dir(&self, kind: &str) -> PathBuf {
         self.cfg.root.join("cache").join(kind)
     }
@@ -491,8 +537,7 @@ impl App {
 
     /// Fetches an artifact from the hubs, the home hub first. A hub that does not have it, cannot be
     /// reached, or sends bytes that do not hash to the id is skipped (and said so); the first good one wins.
-    async fn fetch(&self, kind: &str, id: &str) -> Result<(Vec<u8>, FetchInfo), String> {
-        let want = if kind == "models" { id.split_once('-').map(|(h, _)| h).unwrap_or("") } else { id };
+    async fn fetch(&self, kind: &str, id: &str, sha256: &str) -> Result<(Vec<u8>, FetchInfo), String> {
         let mut skipped: Vec<String> = Vec::new();
         for hub in &self.cfg.hubs {
             let t0 = Instant::now();
@@ -506,7 +551,7 @@ impl App {
             }
             .await;
             let why = match got {
-                Ok(b) if hash_id(&b) == want => {
+                Ok(b) if sha256_hex(&b) == sha256 => {
                     let info = FetchInfo { artifact: id.into(), hub: hub.name.clone(), bytes: b.len() as u64, ms: t0.elapsed().as_millis() as u64, skipped: skipped.clone() };
                     self.fetch_said.lock().unwrap().clear();
                     self.say(format!("[agent] fetched {id} from {} ({} bytes, {} ms)", hub.name, info.bytes, info.ms)).await;
@@ -518,7 +563,7 @@ impl App {
                     );
                     return Ok((b.to_vec(), info));
                 }
-                Ok(b) => format!("sent bytes that hash to {}, not {want}: REFUSED", hash_id(&b)),
+                Ok(b) => format!("sent bytes that hash to {}, not {sha256}: REFUSED", sha256_hex(&b)),
                 Err(e) => e,
             };
             // The reconcile loop asks again every tick: each way of failing is said once until a fetch works.
@@ -1149,7 +1194,8 @@ async fn post_runs(State(app): State<App>, Query(q): Query<RunQ>, body: Bytes) -
         return Err(fail(StatusCode::BAD_REQUEST, format!("the archive hashes to {id}, the request says {}", q.hash.unwrap())));
     }
     *app.last_fetch.lock().unwrap() = None;
-    install_release(&app, &body, id, q.start.unwrap_or(true), false).await
+    let sha = sha256_hex(&body);
+    install_release(&app, &body, id, &sha, q.start.unwrap_or(true), false).await
 }
 
 /// Unpacks a release (when it is not on the disk yet) and, with `start`, makes it current.
@@ -1157,10 +1203,18 @@ async fn post_runs(State(app): State<App>, Query(q): Query<RunQ>, body: Bytes) -
 /// path (`/install`, the reconcile loop), which switches a drone only on the pad; the environment may
 /// take minutes to make ready, so this is checked once more right before the old payload is stopped.
 /// (`POST /runs` is the operator's own command and is not held to the pad.)
-async fn install_release(app: &App, bytes: &[u8], id: String, start: bool, on_pad_only: bool) -> Result<Json<DeviceState>, Fail> {
+async fn install_release(app: &App, bytes: &[u8], id: String, sha256: &str, start: bool, on_pad_only: bool) -> Result<Json<DeviceState>, Fail> {
     let dir = app.cfg.root.join("releases").join(&id);
-    if !dir.exists() {
+    if dir.exists() {
+        app.check_release_sha(&id, sha256)?;
+    } else {
         unpack(bytes, &dir).map_err(|e| fail(StatusCode::BAD_REQUEST, e))?;
+        // The hash goes down at once after it: a folder with no hash beside it (a crash in between) is refused
+        // later, not taken for a release nobody can vouch for.
+        if let Err(e) = app.record_sha("releases", &id, sha256) {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(oops(e));
+        }
     }
     // A hub keeps every archive it is given, also when the release was unpacked before (the cache
     // evicts older entries, a crash may have come between the unpack and the cache): what a hub says
@@ -1223,6 +1277,17 @@ async fn install_release(app: &App, bytes: &[u8], id: String, start: bool, on_pa
 struct InstallQ {
     release: Option<String>,
     model: Option<String>,
+    /// The whole SHA-256 of the artifact: the command is signed with it, and what is fetched must hash to it.
+    sha256: Option<String>,
+}
+
+/// `sha256` is the whole hash and `id` starts with its first 16 characters (a model's id is `<16 hex>-<name>`).
+fn check_sha_of_id(kind: &str, id: &str, sha: &str) -> Result<(), Fail> {
+    let short = if kind == "models" { id.split_once('-').map(|(h, _)| h).unwrap_or("") } else { id };
+    if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) || !sha.starts_with(short) || short.len() != 16 {
+        return Err(fail(StatusCode::BAD_REQUEST, format!("the SHA-256 '{sha}' is not the whole hash that {id} is the start of")));
+    }
+    Ok(())
 }
 
 /// The small command: install this artifact, getting its bytes from the hubs. Only a drone that is on
@@ -1237,13 +1302,16 @@ async fn post_install(State(app): State<App>, Query(q): Query<InstallQ>) -> Resu
     if app.cfg.kind == Kind::Drone && !app.state().await.docked {
         return Err(fail(StatusCode::CONFLICT, "not docked: a drone fetches and installs only on the pad"));
     }
-    do_install(&app, kind, id).await?;
+    let Some(sha) = q.sha256 else { return Err(fail(StatusCode::BAD_REQUEST, "give the artifact's whole SHA-256 as ?sha256=… (the id is only its first 16 characters)")) };
+    check_sha_of_id(kind, &id, &sha)?;
+    do_install(&app, kind, id, &sha).await?;
     Ok(Json(app.state().await))
 }
 
 /// Fetches `id` from the hubs (unless the release is on the disk already) and makes it current. The
 /// caller has checked that the drone may switch (on the pad); the reconcile loop does so itself.
-async fn do_install(app: &App, kind: &str, id: String) -> Result<(), Fail> {
+async fn do_install(app: &App, kind: &str, id: String, sha256: &str) -> Result<(), Fail> {
+    check_sha_of_id(kind, &id, sha256)?;
     if !plain_name(&id) {
         return Err(fail(StatusCode::BAD_REQUEST, "the id must be a plain name"));
     }
@@ -1253,12 +1321,12 @@ async fn do_install(app: &App, kind: &str, id: String) -> Result<(), Fail> {
     *app.last_fetch.lock().unwrap() = None;
     if kind == "releases" && app.cfg.root.join("releases").join(&id).join("pixi.toml").exists() {
         app.say(format!("[agent] release {id} is already on the disk, nothing to fetch")).await;
-        return install_release(app, &[], id, true, true).await.map(|_| ());
+        return install_release(app, &[], id, sha256, true, true).await.map(|_| ());
     }
-    let (bytes, info) = app.fetch(kind, &id).await.map_err(|e| fail(StatusCode::BAD_GATEWAY, e))?;
+    let (bytes, info) = app.fetch(kind, &id, sha256).await.map_err(|e| fail(StatusCode::BAD_GATEWAY, e))?;
     *app.last_fetch.lock().unwrap() = Some(info);
     if kind == "releases" {
-        install_release(app, &bytes, id, true, true).await.map(|_| ())
+        install_release(app, &bytes, id, sha256, true, true).await.map(|_| ())
     } else {
         let name = id.split_once('-').map(|(_, n)| n.to_string()).unwrap_or_default();
         install_model(app, &bytes, &name).await.map(|_| ())
@@ -1423,8 +1491,14 @@ async fn post_models(State(app): State<App>, Query(q): Query<ModelQ>, body: Byte
 /// checked (see [`App::install_model_package`]); only then does it enter the history.
 async fn install_model(app: &App, body: &[u8], name: &str) -> Result<Json<DeviceState>, Fail> {
     let id = format!("{}-{}", hash_id(body), name);
+    let sha = sha256_hex(body);
     let dir = app.cfg.root.join("models");
     std::fs::create_dir_all(&dir).map_err(oops)?;
+    // The same id for another file (the id is 16 characters of the hash): the file in the folder is not written over.
+    if let Some(h) = app.recorded_sha("models", &id).filter(|h| *h != sha && dir.join(&id).exists()) {
+        return Err(fail(StatusCode::UNPROCESSABLE_ENTITY, format!("REFUSED: model {id} on this device is another file (SHA-256 {h}) than this one (SHA-256 {sha}); they share the 16 characters of the id")));
+    }
+    app.record_sha("models", &id, &sha).map_err(oops)?;
     write_atomic(&dir.join(&id), body).map_err(oops)?;
     app.cache_put("models", &id, body).map_err(oops)?;
     if name.ends_with(MODEL_PACKAGE_EXT) && app.cfg.kind == Kind::Drone {
@@ -1643,12 +1717,71 @@ async fn watch_health(app: App) {
     }
 }
 
+/// Does this request change the device? Everything but a read does, and then it must carry the operator's signature.
+/// The two records a hub keeps are signed in their own body (the operator's desired record, the device's report), so
+/// they are the one exception.
+fn is_command(method: &axum::http::Method, path: &str) -> bool {
+    if method == axum::http::Method::GET || method == axum::http::Method::HEAD {
+        return false;
+    }
+    !(method == axum::http::Method::PUT && (path.starts_with("/desired/") || path.starts_with("/reports/")))
+}
+
+fn refused(app: &App, why: &str, method: &str, path: &str) -> Response {
+    app.event("error", "command.refused", format!("{method} {path} refused: {why}"), serde_json::json!({"method": method, "path": path, "why": why}));
+    (StatusCode::FORBIDDEN, format!("refused: {why}")).into_response()
+}
+
 async fn auth(State(app): State<App>, req: Request, next: Next) -> Response {
     let given = req.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
     if !given.is_some_and(|g| same_secret(g, &app.cfg.token)) {
         return (StatusCode::UNAUTHORIZED, "a bearer token is required").into_response();
     }
-    next.run(req).await
+    if !is_command(req.method(), req.uri().path()) {
+        return next.run(req).await;
+    }
+    // A command: the token is not enough. It has to be signed by the operator, for this device, this request and this body.
+    let (parts, body) = req.into_parts();
+    let (method, path) = (parts.method.to_string(), parts.uri.path().to_string());
+    let Some(header) = parts.headers.get(rii_proto::trust::COMMAND_HEADER).and_then(|v| v.to_str().ok()).map(str::to_string) else {
+        return refused(&app, "the request is not signed by the operator (no x-rii-command header)", &method, &path);
+    };
+    let Ok(bytes) = axum::body::to_bytes(body, 512 * 1024 * 1024).await else {
+        return (StatusCode::BAD_REQUEST, "the body could not be read").into_response();
+    };
+    let query: Vec<(String, String)> = parts.uri.query().map(|q| reqwest::Url::parse(&format!("http://x/?{q}")).map(|u| u.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect()).unwrap_or_default()).unwrap_or_default();
+    let seen = rii_proto::trust::Seen { method: &method, path: &path, query, body: &bytes };
+    let t = now();
+    let c = match rii_proto::trust::open_command(&header, &app.cfg.operator_keys, &app.cfg.name, &app.cfg.fleet, &seen, t) {
+        Ok(c) => c,
+        Err(why) => return refused(&app, &why, &method, &path),
+    };
+    {
+        let mut seen = app.nonces.lock().unwrap();
+        seen.retain(|_, until| *until >= t);
+        if seen.insert(c.nonce.clone(), c.expires_at).is_some() {
+            drop(seen);
+            return refused(&app, "this command was used before (a command is good once)", &method, &path);
+        }
+    }
+    next.run(Request::from_parts(parts, axum::body::Body::from(bytes))).await
+}
+
+#[derive(Serialize)]
+struct Identity {
+    name: String,
+    kind: Kind,
+    fleet: String,
+    /// The device's public key (hex ed25519): what `rii enroll` writes into `fleet.toml`.
+    pubkey: String,
+    fingerprint: String,
+}
+
+/// Who this device is, by its own key. A person enrolling the device compares the fingerprint with the one the agent
+/// printed on its own console; the answer is no proof by itself (a man in the middle can make one).
+async fn get_identity(State(app): State<App>) -> Json<Identity> {
+    let pubkey = app.identity.public_hex();
+    Json(Identity { name: app.cfg.name.clone(), kind: app.cfg.kind, fleet: app.cfg.fleet.clone(), fingerprint: rii_proto::trust::fingerprint(&pubkey), pubkey })
 }
 
 pub fn router(cfg: AgentCfg) -> std::io::Result<Router> {
@@ -1659,6 +1792,7 @@ fn build(cfg: AgentCfg) -> std::io::Result<(Router, App)> {
     std::fs::create_dir_all(cfg.root.join("releases"))?;
     std::fs::create_dir_all(cfg.root.join("work"))?;
     sweep_tmp(&cfg.root);
+    let identity = Arc::new(rii_proto::trust::KeyPair::load_or_create(&cfg.root.join(DEVICE_KEY)).map_err(|e| std::io::Error::other(format!("{e:#}")))?);
     let app = App {
         cfg: Arc::new(cfg),
         started: Instant::now(),
@@ -1680,6 +1814,8 @@ fn build(cfg: AgentCfg) -> std::io::Result<(Router, App)> {
         activated_at: Arc::new(std::sync::Mutex::new(0.0)),
         store_lock: Arc::new(std::sync::Mutex::new(())),
         reconcile_lock: Arc::new(Mutex::new(())),
+        identity,
+        nonces: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
     };
     if let Ok(rt) = tokio::runtime::Handle::try_current() {
         rt.spawn(watch_health(app.clone()));
@@ -1734,6 +1870,7 @@ fn build(cfg: AgentCfg) -> std::io::Result<(Router, App)> {
         .route("/logs", get(get_logs))
         .route("/events", get(get_events))
         .route("/system", get(get_system))
+        .route("/identity", get(get_identity))
         .merge(reconcile::routes())
         .layer(axum::extract::DefaultBodyLimit::max(512 * 1024 * 1024))
         .layer(middleware::from_fn_with_state(app.clone(), auth))
@@ -1934,7 +2071,7 @@ mod tests {
     async fn run_log_is_rotated_instead_of_growing_forever() {
         let d = std::env::temp_dir().join(format!("rii-agent-log-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
-        let cfg = AgentCfg { name: "d".into(), kind: Kind::Drone, root: d.clone(), token: "tok-12345".into(), index: 1, keep: 3, hubs: vec![], pixi: "pixi".into(), reconcile_ms: 0 };
+        let cfg = AgentCfg { name: "d".into(), kind: Kind::Drone, root: d.clone(), token: "tok-12345".into(), index: 1, keep: 3, hubs: vec![], pixi: "pixi".into(), reconcile_ms: 0, operator_keys: vec![], fleet: "fleet".into(), enrolled: Default::default() };
         let (_, app) = build(cfg).unwrap();
         let line = "x".repeat(1023);
         for _ in 0..(RUN_LOG_MAX / 1024 + 10) {
@@ -1985,11 +2122,27 @@ mod tests {
     }
 
     /// An app in a folder of its own; `pixi` is the `fake-pixi` script of that folder (see `fake_pixi`).
+    /// The one operator key of the unit tests.
+    fn test_operator() -> &'static rii_proto::trust::KeyPair {
+        static K: std::sync::OnceLock<rii_proto::trust::KeyPair> = std::sync::OnceLock::new();
+        K.get_or_init(rii_proto::trust::KeyPair::generate)
+    }
+
+    /// A record that a drone of fleet `fleet` accepts as its own and still counts as alive.
+    fn live() -> Desired {
+        Desired { fleet: "fleet".into(), set_at: now(), expires_at: now() + 3600.0, ..Default::default() }
+    }
+
+    /// What the operator would have signed, as a hub stores it.
+    fn signed_text(d: &Desired) -> String {
+        serde_json::to_string(&rii_proto::trust::sign_desired(d, test_operator())).unwrap()
+    }
+
     fn test_app(tag: &str, kind: Kind, hubs: Vec<HubRef>) -> (PathBuf, App) {
         let d = std::env::temp_dir().join(format!("rii-agent-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let cfg = AgentCfg { name: "d".into(), kind, root: d.clone(), token: "tok-12345".into(), index: 1, keep: 3, hubs, pixi: d.join("fake-pixi"), reconcile_ms: 0 };
+        let cfg = AgentCfg { name: "d".into(), kind, root: d.clone(), token: "tok-12345".into(), index: 1, keep: 3, hubs, pixi: d.join("fake-pixi"), reconcile_ms: 0, operator_keys: vec![test_operator().public_hex()], fleet: "fleet".into(), enrolled: Default::default() };
         let (_, app) = build(cfg).unwrap();
         (d, app)
     }
@@ -2036,7 +2189,10 @@ esac
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        panic!("{} never appeared", path.display());
+        let root = path.parent().unwrap();
+        let log = std::fs::read_to_string(root.join("work/run.log")).or_else(|_| std::fs::read_to_string(root.join("run.log"))).unwrap_or_default();
+        let rs = std::fs::read_to_string(root.join("reconcile.json")).unwrap_or_default();
+        panic!("{} never appeared; log: {log}; reconcile: {rs}", path.display());
     }
 
     #[tokio::test]
@@ -2045,14 +2201,14 @@ esac
         fake_pixi(&d);
         let (a_bytes, a) = sleeper(&d, "a", false);
         let (b_bytes, b) = sleeper(&d, "b", true);
-        let _ = install_release(&app, &a_bytes, a.clone(), true, false).await.map_err(|e| e.1).unwrap();
+        let _ = install_release(&app, &a_bytes, a.clone(), &rii_proto::sha256_hex(&a_bytes), true, false).await.map_err(|e| e.1).unwrap();
         std::fs::write(app.work().join("docked"), "1").unwrap();
         let st = app.state().await;
         assert!(st.running && st.docked, "release a runs, and sits on the pad");
         // The new release's environment takes its time; meanwhile the drone takes off.
         let job = tokio::spawn({
             let (app, bytes, id) = (app.clone(), b_bytes.clone(), b.clone());
-            async move { install_release(&app, &bytes, id, true, true).await.map(|_| ()) }
+            async move { install_release(&app, &bytes, id, &rii_proto::sha256_hex(&bytes), true, true).await.map(|_| ()) }
         });
         wait_for(&d.join("install-started")).await;
         std::fs::write(app.work().join("docked"), "0").unwrap();
@@ -2066,7 +2222,7 @@ esac
         assert!(d.join("releases").join(&b).join(ENV_RECORD).exists(), "its environment stays recorded: the retry costs no pixi call");
         // Back on the pad: the same call goes through, from the record.
         std::fs::write(app.work().join("docked"), "1").unwrap();
-        let _ = install_release(&app, &b_bytes, b.clone(), true, true).await.map_err(|e| e.1).unwrap();
+        let _ = install_release(&app, &b_bytes, b.clone(), &rii_proto::sha256_hex(&b_bytes), true, true).await.map_err(|e| e.1).unwrap();
         assert_eq!(app.state().await.release.as_deref(), Some(b.as_str()));
         // The way back is held to the pad in the same way, unless the operator asks for it himself.
         std::fs::write(app.work().join("docked"), "0").unwrap();
@@ -2101,12 +2257,12 @@ esac
     async fn a_hub_caches_a_release_again_when_it_is_given_one_it_has_already_unpacked() {
         let (d, app) = test_app("hubcache", Kind::Hub, vec![]);
         let (bytes, id) = sleeper(&d, "h", false);
-        let _ = install_release(&app, &bytes, id.clone(), false, false).await.map_err(|e| e.1).unwrap();
+        let _ = install_release(&app, &bytes, id.clone(), &rii_proto::sha256_hex(&bytes), false, false).await.map_err(|e| e.1).unwrap();
         let cached = app.cache_dir("releases").join(&id);
         assert_eq!(std::fs::read(&cached).unwrap(), bytes);
         // The cache evicted it while the unpacked folder stayed (or a crash came between the two).
         std::fs::remove_file(&cached).unwrap();
-        let _ = install_release(&app, &bytes, id.clone(), false, false).await.map_err(|e| e.1).unwrap();
+        let _ = install_release(&app, &bytes, id.clone(), &rii_proto::sha256_hex(&bytes), false, false).await.map_err(|e| e.1).unwrap();
         assert_eq!(std::fs::read(&cached).unwrap(), bytes, "what a hub says it holds is what a drone can fetch");
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -2157,7 +2313,7 @@ esac
         // The name goes one folder up; the name is an absolute path; a symlink points out of the folder.
         for (what, bytes) in [("a name with ..", tar_of_one("../x", b'0', "", b"x")), ("an absolute name", tar_of_one("/rii-hostile/x", b'0', "", b"x")), ("a symlink to outside", tar_of_one("link", b'2', "../../elsewhere", b""))] {
             let id = hash_id(&bytes);
-            let err = install_release(&app, &bytes, id.clone(), false, false).await.map(|_| ()).expect_err(what);
+            let err = install_release(&app, &bytes, id.clone(), &rii_proto::sha256_hex(&bytes), false, false).await.map(|_| ()).expect_err(what);
             assert_eq!(err.0, StatusCode::BAD_REQUEST, "{what}: {}", err.1);
             assert!(err.1.contains("refused"), "{what}: {}", err.1);
             assert!(!d.join("releases").join(&id).exists(), "{what}: no release folder");
@@ -2200,13 +2356,13 @@ esac
         let dead = HubRef { name: "home".into(), url: "http://127.0.0.1:1".into() };
         let (d, app) = test_app("down", Kind::Drone, vec![dead]);
         for _ in 0..4 {
-            assert!(app.fetch("releases", "0123456789abcdef").await.is_err());
+            assert!(app.fetch("releases", "0123456789abcdef", &"0".repeat(64)).await.is_err());
         }
         let log = std::fs::read_to_string(app.work().join("run.log")).unwrap();
         assert_eq!(log.matches("did not serve it").count(), 1, "{log}");
         assert_eq!(app.events.lock().unwrap().0.iter().filter(|e| e.contains("release.fetch_failed")).count(), 1);
         // Another reason is news again.
-        app.fetch("releases", "fedcba9876543210").await.unwrap_err();
+        app.fetch("releases", "fedcba9876543210", &"0".repeat(64)).await.unwrap_err();
         assert_eq!(std::fs::read_to_string(app.work().join("run.log")).unwrap().matches("did not serve it").count(), 2);
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -2237,7 +2393,7 @@ esac
         std::fs::create_dir_all(&p).unwrap();
         std::fs::write(p.join("pixi.toml"), "[tool.rii]\nentrypoint = [\"sh\", \"-c\", \"sleep 60 # huge\"]\nstop-timeout-seconds = 9223372036854775807\n").unwrap();
         let (bytes, id) = rii_proto::pack(&p).unwrap();
-        let _ = install_release(&app, &bytes, id, true, false).await.map_err(|e| e.1).unwrap();
+        let _ = install_release(&app, &bytes, id, &rii_proto::sha256_hex(&bytes), true, false).await.map_err(|e| e.1).unwrap();
         let waited = app.inner.lock().await.running.as_ref().map(|r| r.stop_timeout);
         assert_eq!(waited, Some(60), "the grace is capped (docs/interfaces.md)");
         let pidrec: PayloadPid = serde_json::from_str(&std::fs::read_to_string(d.join(PAYLOAD_PID)).unwrap()).unwrap();
@@ -2258,7 +2414,7 @@ esac
         // A payload that ignores SIGTERM: only SIGKILL after the grace ends it.
         std::fs::write(p.join("pixi.toml"), "[tool.rii]\nentrypoint = [\"sh\", \"-c\", \"trap '' TERM; while true; do sleep 1; done\"]\nstop-timeout-seconds = 3\n").unwrap();
         let (bytes, id) = rii_proto::pack(&p).unwrap();
-        let _ = install_release(&app, &bytes, id, true, false).await.map_err(|e| e.1).unwrap();
+        let _ = install_release(&app, &bytes, id, &rii_proto::sha256_hex(&bytes), true, false).await.map_err(|e| e.1).unwrap();
         assert!(app.state().await.running);
 
         let stopper = tokio::spawn({
@@ -2302,7 +2458,7 @@ esac
         for f in left.iter().chain(&keep) {
             std::fs::write(d.join(f), "x").unwrap();
         }
-        let cfg = AgentCfg { name: "d".into(), kind: Kind::Drone, root: d.clone(), token: "tok-12345".into(), index: 1, keep: 3, hubs: vec![], pixi: "pixi".into(), reconcile_ms: 0 };
+        let cfg = AgentCfg { name: "d".into(), kind: Kind::Drone, root: d.clone(), token: "tok-12345".into(), index: 1, keep: 3, hubs: vec![], pixi: "pixi".into(), reconcile_ms: 0, operator_keys: vec![], fleet: "fleet".into(), enrolled: Default::default() };
         let (_, _app) = build(cfg).unwrap();
         for f in left {
             assert!(!d.join(f).exists(), "{f} is a leftover of a crash and is removed");
@@ -2335,19 +2491,21 @@ esac
         let _ = std::fs::remove_dir_all(&hub_root);
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", l.local_addr().unwrap());
-        let hub_cfg = AgentCfg { name: "hub".into(), kind: Kind::Hub, root: hub_root.clone(), token: "tok-12345".into(), index: 0, keep: 3, hubs: vec![], pixi: "pixi".into(), reconcile_ms: 0 };
+        let hub_cfg = AgentCfg { name: "hub".into(), kind: Kind::Hub, root: hub_root.clone(), token: "tok-12345".into(), index: 0, keep: 3, hubs: vec![], pixi: "pixi".into(), reconcile_ms: 0, operator_keys: vec![], fleet: "fleet".into(), enrolled: Default::default() };
         tokio::spawn(async move { serve(l, hub_cfg).await.unwrap() });
         let (d, app) = test_app("wayback", Kind::Drone, vec![HubRef { name: "hub".into(), url }]);
+        // The agent's start-up task looks at the disk when it first gets to run: let it, before releases are put there.
+        tokio::task::yield_now().await;
         fake_pixi(&d);
         let (a_bytes, a) = sleeper(&d, "a", false);
         let (b_bytes, b) = sleeper(&d, "b", true); // a lock: its environment is made by `fake-pixi install`, which waits for <root>/go
-        let _ = install_release(&app, &a_bytes, a.clone(), true, false).await.map_err(|e| e.1).unwrap();
+        let _ = install_release(&app, &a_bytes, a.clone(), &rii_proto::sha256_hex(&a_bytes), true, false).await.map_err(|e| e.1).unwrap();
         std::fs::write(app.work().join("docked"), "1").unwrap();
         std::fs::create_dir_all(hub_root.join("cache/releases")).unwrap();
         std::fs::create_dir_all(hub_root.join("desired")).unwrap();
         std::fs::write(hub_root.join("cache/releases").join(&b), &b_bytes).unwrap();
-        let want = Desired { device: "d".into(), generation: 2, release: Some(b.clone()), ..Default::default() };
-        std::fs::write(hub_root.join("desired/d.json"), serde_json::to_string(&want).unwrap()).unwrap();
+        let want = Desired { device: "d".into(), generation: 2, release: Some(b.clone()), release_sha256: Some(rii_proto::sha256_hex(&b_bytes)), ..live() };
+        std::fs::write(hub_root.join("desired/d.json"), signed_text(&want)).unwrap();
 
         let tick = tokio::spawn({
             let app = app.clone();
@@ -2377,13 +2535,13 @@ esac
         fake_pixi(&d);
         let (a_bytes, a) = sleeper(&d, "a", false);
         let (b_bytes, b) = reporter(&d, "b", "0.05"); // lands with too little charge
-        let _ = install_release(&app, &a_bytes, a.clone(), true, false).await.map_err(|e| e.1).unwrap();
-        let _ = install_release(&app, &b_bytes, b.clone(), true, false).await.map_err(|e| e.1).unwrap();
+        let _ = install_release(&app, &a_bytes, a.clone(), &rii_proto::sha256_hex(&a_bytes), true, false).await.map_err(|e| e.1).unwrap();
+        let _ = install_release(&app, &b_bytes, b.clone(), &rii_proto::sha256_hex(&b_bytes), true, false).await.map_err(|e| e.1).unwrap();
         std::fs::write(app.work().join("docked"), "1").unwrap();
         wait_for(&app.work().join("health.json")).await;
         // What the agent left on the disk when it died right after it wrote history.json (b is current, a is the way back)
         // and before it could write down that the switch was done.
-        let want = Desired { device: "d".into(), generation: 2, release: Some(b.clone()), gate: Some(charge_gate()), ..Default::default() };
+        let want = Desired { device: "d".into(), generation: 2, release: Some(b.clone()), gate: Some(charge_gate()), ..live() };
         let left = serde_json::json!({"seen": want, "handled": 1, "phase": "converged", "attempt": 2, "prev_release": a, "switching": true});
         std::fs::write(d.join("reconcile.json"), left.to_string()).unwrap();
         for _ in 0..40 {
@@ -2410,11 +2568,11 @@ esac
         fake_pixi(&d);
         let (a_bytes, a) = sleeper(&d, "a", false);
         let (b_bytes, b) = reporter(&d, "b", charge);
-        let _ = install_release(&app, &a_bytes, a.clone(), true, false).await.map_err(|e| e.1).unwrap();
-        let _ = install_release(&app, &b_bytes, b.clone(), true, false).await.map_err(|e| e.1).unwrap();
+        let _ = install_release(&app, &a_bytes, a.clone(), &rii_proto::sha256_hex(&a_bytes), true, false).await.map_err(|e| e.1).unwrap();
+        let _ = install_release(&app, &b_bytes, b.clone(), &rii_proto::sha256_hex(&b_bytes), true, false).await.map_err(|e| e.1).unwrap();
         std::fs::write(app.work().join("docked"), "1").unwrap();
         wait_for(&app.work().join("health.json")).await;
-        let mut want = serde_json::to_value(Desired { device: "d".into(), generation: 2, release: Some(b.clone()), ..Default::default() }).unwrap();
+        let mut want = serde_json::to_value(Desired { device: "d".into(), generation: 2, release: Some(b.clone()), ..live() }).unwrap();
         want["gate"] = gate;
         let left = serde_json::json!({"seen": want, "handled": 2, "phase": "settling", "attempt": 2, "prev_release": a, "switched_at": now() - switched_ago});
         std::fs::write(d.join("reconcile.json"), left.to_string()).unwrap();
@@ -2497,7 +2655,7 @@ esac
         // A directory where the file goes: the write fails the way a full or read-only disk does.
         std::fs::create_dir_all(app.work().join("scenario.json")).unwrap();
         let sc = rii_proto::Scenario { wind: [3.0, 0.0], gust: 1.0, seed: 7, minutes: 5.0, peers: String::new(), light: "day".into() };
-        let want = serde_json::to_value(Desired { device: "d".into(), generation: 2, scenario: Some(sc.clone()), ..Default::default() }).unwrap();
+        let want = serde_json::to_value(Desired { device: "d".into(), generation: 2, scenario: Some(sc.clone()), ..live() }).unwrap();
         std::fs::write(d.join("reconcile.json"), serde_json::json!({"seen": want, "handled": 1, "phase": "converged", "attempt": 1}).to_string()).unwrap();
         reconcile::reconcile_tick(&app).await;
         let rs = rstate_of(&d);
@@ -2527,7 +2685,7 @@ esac
         fake_pixi(&d);
         let (a_bytes, a) = sleeper(&d, "a", false);
         let (b_bytes, b) = sleeper(&d, "b", false);
-        let _ = install_release(&app, &a_bytes, a.clone(), true, false).await.map_err(|e| e.1).unwrap();
+        let _ = install_release(&app, &a_bytes, a.clone(), &rii_proto::sha256_hex(&a_bytes), true, false).await.map_err(|e| e.1).unwrap();
         unpack(&b_bytes, &d.join("releases").join(&b)).unwrap();
         let pid_a = pidfile_payload(&d).expect("a runs").pid;
         // Whoever calls start without stopping first (the callers all stop first: this is the one that forgot).
@@ -2554,11 +2712,11 @@ esac
         let (b_bytes, b) = sleeper(&d, "b", false);
         unpack(&a_bytes, &d.join("releases").join(&a)).unwrap();
         std::fs::write(d.join("history.json"), serde_json::to_string(&[&a]).unwrap()).unwrap();
-        let cfg = AgentCfg { name: "d".into(), kind: Kind::Drone, root: d.clone(), token: "tok-12345".into(), index: 1, keep: 3, hubs: vec![], pixi: d.join("fake-pixi"), reconcile_ms: 0 };
+        let cfg = AgentCfg { name: "d".into(), kind: Kind::Drone, root: d.clone(), token: "tok-12345".into(), index: 1, keep: 3, hubs: vec![], pixi: d.join("fake-pixi"), reconcile_ms: 0, operator_keys: vec![], fleet: "fleet".into(), enrolled: Default::default() };
         let (_, app) = build(cfg).unwrap();
         wait_for(&d.join("install-started")).await;
         // Meanwhile the update comes in: `b` (no lock, no environment to wait for) is made current and started.
-        let _ = install_release(&app, &b_bytes, b.clone(), true, false).await.map_err(|e| e.1).unwrap();
+        let _ = install_release(&app, &b_bytes, b.clone(), &rii_proto::sha256_hex(&b_bytes), true, false).await.map_err(|e| e.1).unwrap();
         assert_eq!(pidfile_payload(&d).map(|r| r.release), Some(b.clone()), "b runs");
         // `a`'s environment is ready now, and the restart decides.
         std::fs::write(d.join("go"), "").unwrap();

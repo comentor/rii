@@ -233,7 +233,10 @@ async fn run(a: Args) -> Result<()> {
 
     let mut fleet_ref = None;
     if fleet_on {
-        let fleet = Arc::new(rii::Fleet::new(fleet_path.parent().unwrap_or(&root).to_path_buf(), devices.clone(), token.clone().unwrap_or_default()));
+        // The page only reads: it needs the operator's PUBLIC keys (RII_OPERATOR_KEYS) to tell the records the operator signed from
+        // what a hub made up, and the device keys of the fleet file to tell a device's own report from another's.
+        let fleet_name = rii_proto::trust::fleet_name_in(&std::fs::read_to_string(&fleet_path).unwrap_or_default());
+        let fleet = Arc::new(rii::Fleet::new(fleet_path.parent().unwrap_or(&root).to_path_buf(), devices.clone(), token.clone().unwrap_or_default()).with_fleet_name(&fleet_name).with_trust_from_env("RII_OPERATOR_KEY")?);
         agents::spawn(bus.clone(), fleet.clone(), token.clone().unwrap_or_default(), bounds.clone());
         pull::spawn(bus.clone(), fleet.clone(), token.unwrap_or_default());
         rollouts::spawn(bus.clone(), fleet_path.parent().unwrap_or(&root).join("rollouts"));

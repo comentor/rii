@@ -46,10 +46,35 @@ struct Args {
     /// `<root>/facts.json`). A release's `[tool.rii.requires]` is checked against these.
     #[arg(long = "fact", env = "RII_FACTS", value_delimiter = ',')]
     facts: Vec<String>,
+    /// A file with the operator's public key or keys, one per line (hex ed25519, `#` comments). The device acts only on
+    /// what one of them signed; to replace the key, list both, restart the agents, then drop the old one.
+    #[arg(long, env = "RII_OPERATOR_KEYS")]
+    operator_keys: PathBuf,
+    /// The fleet file (`fleet.toml`): the name of the fleet and the public key enrolled for each device. A hub keeps a
+    /// device's report only when the device's own key signed it. Read again when the file changes.
+    #[arg(long, env = "RII_FLEET")]
+    fleet_file: PathBuf,
 }
 
 #[tokio::main]
 async fn main() {
+    // `rii-agent identity <root>`: makes the device's key under <root> when there is none and prints its public key
+    // (what `rii enroll --pubkey` and the fleet file take). The scripts use it to enrol a device before it starts.
+    let argv: Vec<String> = std::env::args().collect();
+    if argv.get(1).map(String::as_str) == Some("identity") {
+        let Some(root) = argv.get(2) else {
+            eprintln!("usage: rii-agent identity <root>");
+            std::process::exit(2);
+        };
+        match rii_agent::ensure_identity(std::path::Path::new(root)) {
+            Ok(k) => println!("{k}"),
+            Err(e) => {
+                eprintln!("rii-agent: {e:#}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     let a = Args::parse();
     if a.token.len() < 8 {
         eprintln!("rii-agent: the token must be at least 8 characters");
@@ -66,8 +91,43 @@ async fn main() {
             std::process::exit(1);
         }
     };
+    let operator_keys = match rii_proto::trust::read_public_keys(&a.operator_keys) {
+        Ok(k) => k,
+        Err(e) => {
+            eprintln!("rii-agent: {e:#}");
+            std::process::exit(2);
+        }
+    };
+    let fleet = match std::fs::read_to_string(&a.fleet_file) {
+        Ok(t) => rii_proto::trust::fleet_name_in(&t),
+        Err(e) => {
+            eprintln!("rii-agent: cannot read the fleet file {}: {e}", a.fleet_file.display());
+            std::process::exit(2);
+        }
+    };
+    let pubkey = match rii_agent::ensure_identity(&a.root) {
+        Ok(k) => k,
+        Err(e) => {
+            eprintln!("rii-agent: {e:#}");
+            std::process::exit(1);
+        }
+    };
     eprintln!("rii-agent {}: {} '{}' on http://{} (root {})", rii_proto::AGENT_VERSION, a.kind, a.name, a.listen, a.root.display());
-    let cfg = AgentCfg { name: a.name, kind: a.kind, root: a.root, token: a.token, index: a.index, keep: a.keep.max(2), pixi: find_pixi(a.pixi), hubs: a.hubs, reconcile_ms: a.reconcile_ms };
+    eprintln!("rii-agent: fleet '{fleet}'; obeys {} operator key(s) ({}); this device's key {} (enrol it: rii enroll {} --pubkey {pubkey})", operator_keys.len(), operator_keys.iter().map(|k| rii_proto::trust::fingerprint(k)).collect::<Vec<_>>().join(", "), rii_proto::trust::fingerprint(&pubkey), a.name);
+    let cfg = AgentCfg {
+        name: a.name,
+        kind: a.kind,
+        root: a.root,
+        token: a.token,
+        index: a.index,
+        keep: a.keep.max(2),
+        pixi: find_pixi(a.pixi),
+        hubs: a.hubs,
+        reconcile_ms: a.reconcile_ms,
+        operator_keys,
+        fleet,
+        enrolled: rii_proto::trust::Enrolment::file(a.fleet_file),
+    };
     if let Err(e) = serve(listener, cfg).await {
         eprintln!("rii-agent: {e}");
         std::process::exit(1);

@@ -12,3 +12,4 @@ toml.workspace = true
 anyhow.workspace = true
 sha2.workspace = true
 tar.workspace = true
+ring = "0.17"

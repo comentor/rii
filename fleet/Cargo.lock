@@ -2425,6 +2425,7 @@ name = "rii-proto"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "ring",
  "serde",
  "serde_json",
  "sha2",
