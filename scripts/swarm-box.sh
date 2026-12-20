@@ -13,10 +13,13 @@
 # The PX4 instances (and Gazebo) are NOT started here: sim/box/scripts/up.sh and add_vehicle.sh own them.
 # Drone N = PX4 instance N-1, MAV_SYS_ID N, its onboard MAVLink link at UDP 14540+N-1. Drone 1 is a person's
 # (QGroundControl + joystick): it is only started when you list it in --drones.
-# Zenoh: peers, no broker. Brains listen on tcp/0.0.0.0:775N (hubs 7741 beach, 7742 hill) and connect to each
-# other on 127.0.0.1; the laptop connects to them over the tailnet (`swarm-box.sh ui`).
-# The 0.0.0.0 bind is on purpose (the laptop dials the box's tailnet address, the box's own peers 127.0.0.1) and the Zenoh plane has no
-# authentication: run this only on a private network.
+# Zenoh: peers, no broker, over mutual TLS. Brains listen on tls/0.0.0.0:775N (hubs 7741 beach, 7742 hill) and connect
+# to each other on 127.0.0.1; the laptop connects to them over the tailnet (`swarm-box.sh ui`). The laptop makes a CA
+# (`rii pki`, under out/swarm-box-pki, the CA key never leaves it) and one certificate per brain; `up` ships each brain
+# only its own certificate, the key and ca.crt, to out/swarm-box-tls/<name> on the box. A brain may publish only under its
+# own keys (the Zenoh access control, docs/security.md); the laptop's `ui`/`take` use the `ui`/`operator` certificates.
+# NOT RUN: this script needs a box with PX4 and Gazebo, which the development machine does not have (docs/security.md).
+# The 0.0.0.0 bind is on purpose (the laptop dials the box's tailnet address, the box's own peers 127.0.0.1).
 # Optional, "with the simulator" path. Env: BOX (required: user@host, no default)  BOX_DIR (rii-brain)  PIXI (~/.pixi/bin/pixi on the box)
 #      BOX_IP (the box address that `ui` prints for this laptop to dial; default: the box's `tailscale ip -4`,
 #      so the box needs Tailscale unless BOX_IP is set)
@@ -31,6 +34,7 @@ if [ "${1:-}" = "--on-box" ]; then
   OUT=$PWD/out/swarm-box
   PIXI=${PIXI:-$HOME/.pixi/bin/pixi}
   BIN=$PWD/fleet/target/release/brain
+  TLS=$PWD/out/swarm-box-tls   # one directory per brain, put there by the laptop's `up`
   mkdir -p "$OUT"
   cmd=$1; shift
   source "$HERE/scripts/pids.sh"
@@ -56,7 +60,7 @@ if [ "${1:-}" = "--on-box" ]; then
       # every other process's endpoint, on this machine
       peers() { # peers <own port>
         local own=$1 p out=""
-        for p in $PORTS; do [ "$p" = "$own" ] || out="$out${out:+,}tcp/127.0.0.1:$p"; done
+        for p in $PORTS; do [ "$p" = "$own" ] || out="$out${out:+,}tls/127.0.0.1:$p"; done
         echo "$out"
       }
       PORTS=""
@@ -66,7 +70,7 @@ if [ "${1:-}" = "--on-box" ]; then
       if [ "$HUBS" = 1 ]; then
         for h in beach:7741 hill:7742; do
           name=${h%%:*}; port=${h##*:}
-          setsid nohup "$BIN" --role hub --hub "$name" "${common[@]}" --listen "tcp/0.0.0.0:$port" --connect "$(peers "$port")" \
+          setsid nohup "$BIN" --role hub --hub "$name" "${common[@]}" --tls-dir "$TLS/hub-$name" --listen "tls/0.0.0.0:$port" --connect "$(peers "$port")" \
             > "$OUT/hub-$name.log" 2>&1 < /dev/null &
           echo $! >> "$OUT/pids"
         done
@@ -75,7 +79,7 @@ if [ "${1:-}" = "--on-box" ]; then
         port=775$d
         BRAIN_PX4_TRACE=1 setsid nohup "$BIN" --role drone --id "$d" --logic v2 --backend px4 "${common[@]}" \
           --bay sim/world/bc/bc.json --work "$OUT/d$d" --fresh \
-          --listen "tcp/0.0.0.0:$port" --connect "$(peers "$port")" \
+          --tls-dir "$TLS/d$d" --listen "tls/0.0.0.0:$port" --connect "$(peers "$port")" \
           > "$OUT/d$d.log" 2>&1 < /dev/null &
         echo $! >> "$OUT/pids"
       done
@@ -89,7 +93,7 @@ if [ "${1:-}" = "--on-box" ]; then
       free -m | awk 'NR==2 {print "MemAvailable MB:", $7}' ;;
     take|release)
       H=false; [ "$cmd" = take ] && H=true
-      "$BIN" --role control --id "$1" --human "$H" --site patrol/site-bc --listen "tcp/0.0.0.0:7790" --connect "tcp/127.0.0.1:775$1" ;;
+      "$BIN" --role control --id "$1" --human "$H" --site patrol/site-bc --tls-dir "$TLS/operator" --listen "tls/127.0.0.1:7790" --connect "tls/127.0.0.1:775$1" ;;
     logs)
       if [ -n "${1:-}" ]; then tail -n 40 -F "$OUT/d$1.log"; else tail -n 5 -F "$OUT"/*.log; fi ;;
   esac
@@ -128,11 +132,28 @@ box_ip() {
   echo "$ip"
 }
 
+# The CA and the certificates: made here, with the rii CLI; only each brain's own directory goes to the box.
+# The CA key stays in out/swarm-box-pki on this laptop. Re-running `up` keeps the CA and re-issues the leaf certificates.
+ship_certs() {
+  local ca=$HERE/out/swarm-box-pki leaf=$HERE/out/swarm-box-leaf ip names d
+  ip=$(box_ip)
+  RII=$HERE/fleet/target/release/rii
+  [ -x "$RII" ] || (cd "$HERE" && pixi run cargo build --release --manifest-path fleet/Cargo.toml -p rii)
+  [ -f "$ca/ca.key" ] || "$RII" pki init "$ca"
+  rm -rf "$leaf"; mkdir -p "$leaf"
+  names="hub-beach hub-hill operator ui"
+  for d in 1 2 3 4; do names="$names d$d"; done
+  "$RII" pki issue "$ca" --out "$leaf" --host "$ip" $names
+  ssh "$BOX" "rm -rf $BOX_DIR/out/swarm-box-tls && mkdir -p $BOX_DIR/out/swarm-box-tls"
+  tar -C "$leaf" -cf - . | ssh "$BOX" "tar -C $BOX_DIR/out/swarm-box-tls -xf - && chmod -R go-rwx $BOX_DIR/out/swarm-box-tls"
+}
+
 case "$cmd" in
   up)
     cd "$HERE"
     if [ "$SYNC" = 1 ]; then sync_up; fi
     on_box build
+    ship_certs
     on_box up "$DRONES" "$HUBS" ;;
   down) on_box down ;;
   status) on_box status ;;
@@ -140,14 +161,15 @@ case "$cmd" in
   logs) on_box logs "${ARG:-}" ;;
   ui)
     IP=$(box_ip)
-    EP=""; for p in 7751 7752 7753 7754 7741 7742; do EP="$EP --zenoh-connect tcp/$IP:$p"; done
+    EP=""; for p in 7751 7752 7753 7754 7741 7742; do EP="$EP --zenoh-connect tls/$IP:$p"; done
     cat <<EOF
 On the laptop (repo root; builds the rii CLI, which the page's terminal runs, and rii-ui with the zenoh feature; the UI reads the bc site from RII_SITE):
   pixi run cargo build --release --manifest-path fleet/Cargo.toml -p rii -p rii-ui --features rii-ui/zenoh
+  export RII_TLS=$HERE/out/swarm-box-leaf/ui   # the read-only certificate (name "ui")
   RII_SITE=patrol/site-bc fleet/target/release/rii-ui --root . --zenoh --no-fleet --open$EP
   (or: RII_SITE=patrol/site-bc pixi run ui --zenoh --no-open -- $EP --no-fleet)
 Listening only (no UI):
-  fleet/target/release/brain --role watch --site patrol/site-bc --connect tcp/$IP:7752,tcp/$IP:7753,tcp/$IP:7754
+  fleet/target/release/brain --role watch --site patrol/site-bc --tls-dir $HERE/out/swarm-box-leaf/ui --connect tls/$IP:7752,tls/$IP:7753,tls/$IP:7754
 EOF
     ;;
   *) usage; exit 2 ;;

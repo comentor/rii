@@ -48,13 +48,12 @@ while [ $# -gt 0 ]; do
 done
 
 stop_all
-up # builds, starts 2 hubs + 4 drones (rii agents), makes the token in $STATE/token
-export RII_TOKEN="$(cat "$STATE/token")"
+up # builds, starts 2 hubs + 4 drones (rii agents), makes the CA and the certificates under $STATE
 bash "$ROOT/scripts/swarm-local.sh" --detached --speed "$SPEED"
 
 # The brains' Zenoh endpoints, as swarm-local.sh lists them: hubs base+1, base+2; drones base+11 .. base+14.
 CONNECT=()
-for off in 1 2 11 12 13 14; do CONNECT+=(--zenoh-connect "tcp/127.0.0.1:$((SWARM_PORT_BASE + off))"); done
+for off in 1 2 11 12 13 14; do CONNECT+=(--zenoh-connect "tls/127.0.0.1:$((SWARM_PORT_BASE + off))"); done
 
 ARGS=(--root "$ROOT" --listen "127.0.0.1:$UI_PORT" --zenoh "${CONNECT[@]}")
 [ "$OPEN" = 1 ] && ARGS+=(--open)

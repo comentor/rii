@@ -11,12 +11,12 @@ export RII_MESH_BASE="${RII_MESH_BASE:-$((PB + 60))}"
 # The registry of this fleet on the chosen ports (the repo's fleet.toml is the one for base 7700 and has no keys). Every device
 # is listed with its public key: `rii-agent identity` makes the key under the device's root when there is none yet.
 write_fleet() {
-  printf 'fleet = "local"\ntoken_env = "RII_TOKEN"\npresence_window_seconds = 30\n'
+  printf 'fleet = "local"\ntls_dir_env = "RII_TLS"\npresence_window_seconds = 30\n'
   for entry in "hub-beach hub $((PB + 1)) 0" "hub-hill hub $((PB + 2)) 0" "d1 drone $((PB + 11)) 1" "d2 drone $((PB + 12)) 2" "d3 drone $((PB + 13)) 3" "d4 drone $((PB + 14)) 4"; do
     set -- $entry
     printf '\n[[device]]\nname = "%s"\nkind = "%s"\n' "$1" "$2"
     if [ "$2" = drone ]; then printf 'index = %d\n' "$4"; fi
-    printf 'url = "http://127.0.0.1:%d"\npubkey = "%s"\n' "$3" "$("$BIN/rii-agent" identity "$STATE/$1")"
+    printf 'url = "https://127.0.0.1:%d"\npubkey = "%s"\n' "$3" "$("$BIN/rii-agent" identity "$STATE/$1")"
   done
 }
 
@@ -29,15 +29,15 @@ down() {
 }
 
 # `up` deletes $STATE. RII_STATE can point anywhere, so only a folder that is missing, empty or that this fleet made (it holds
-# a token or a pids file) is wiped; `RII_STATE=$HOME/work pixi run start` is refused instead of emptying $HOME/work.
+# a CA or a pids file) is wiped; `RII_STATE=$HOME/work pixi run start` is refused instead of emptying $HOME/work.
 state_is_ours() {
   [ ! -e "$STATE" ] && return 0
   [ -d "$STATE" ] || return 1
   [ -z "$(ls -A "$STATE")" ] && return 0
-  [ -f "$STATE/token" ] || [ -f "$STATE/pids" ]
+  [ -f "$STATE/ca/ca.key" ] || [ -f "$STATE/pids" ]
 }
 
-# A clean start: no releases, no rollouts, a new token (kept in out/rii/token, never in git).
+# A clean start: no releases, no rollouts, a new CA and new certificates (kept in out/rii/, never in git).
 up() {
   if ! state_is_ours; then
     echo "refusing to delete $STATE: it is not empty and holds neither a token nor a pids file of a local fleet." >&2
@@ -49,17 +49,21 @@ up() {
   local fdir; fdir="$(dirname "$RII_FLEET")"
   rm -rf "$STATE" "$fdir/rollouts" "$fdir/.rii-seen.json"
   mkdir -p "$STATE"
-  (umask 077; head -c 24 /dev/urandom | base64 | tr -d '/+=' > "$STATE/token")
-  export RII_TOKEN="$(cat "$STATE/token")"
+  # The fleet's CA, and one certificate per name whose common name is that name: the operator and the page (one folder, what `rii`
+  # and `rii-ui` are called with), and one folder per device with its own certificate only.
+  "$BIN/rii" pki init "$STATE/ca" > /dev/null || exit 1
+  "$BIN/rii" pki issue "$STATE/ca" --out "$STATE/tls/operator" operator ui > /dev/null || exit 1
+  for n in hub-beach hub-hill d1 d2 d3 d4; do "$BIN/rii" pki issue "$STATE/ca" --out "$STATE/tls/$n" "$n" > /dev/null || exit 1; done
+  export RII_TLS="$STATE/tls/operator"
   # The operator's key and the registry with the devices' keys: all of it under $STATE, none of it in git.
   "$BIN/rii" keygen "$STATE/operator" > /dev/null || exit 1
   export RII_OPERATOR_KEY="$STATE/operator" RII_OPERATOR_KEYS="$STATE/operator.pub" RII_FLEET="$STATE/fleet.toml"
   write_fleet > "$RII_FLEET"
-  local beach="hub-beach=http://127.0.0.1:$((PB + 1))" hill="hub-hill=http://127.0.0.1:$((PB + 2))"
+  local beach="hub-beach=https://127.0.0.1:$((PB + 1))" hill="hub-hill=https://127.0.0.1:$((PB + 2))"
   start() { # name kind index port [--hub name=url ...]: a drone's first --hub is its home hub
     local name="$1" kind="$2" index="$3" port="$4"
     shift 4
-    "$BIN/rii-agent" --name "$name" --kind "$kind" --index "$index" --listen "127.0.0.1:$port" --root "$STATE/$name" "$@" < /dev/null > "$STATE/$name.log" 2>&1 &
+    RII_TLS_DIR="$STATE/tls/$name" "$BIN/rii-agent" --name "$name" --kind "$kind" --index "$index" --listen "127.0.0.1:$port" --root "$STATE/$name" "$@" < /dev/null > "$STATE/$name.log" 2>&1 &
     echo $! >> "$STATE/pids"
   }
   start hub-beach hub 0 "$((PB + 1))"
