@@ -1,0 +1,143 @@
+{
+  "n": 4,
+  "kind": "model",
+  "artifact": "2f0d463ef9593c48-boat-evening-blind.toml",
+  "project": "payloads/brain-v2",
+  "started": 1797727848.604354,
+  "finished": 1797727919.396418,
+  "waves": [
+    1,
+    3
+  ],
+  "preflight": "not run: a model goes straight to the canary, which flies it in the twin",
+  "preflight_checks": [],
+  "steps": [
+    {
+      "at": 1797727848.604854,
+      "device": "",
+      "what": "rollout 4: model 2f0d463ef9593c48-boat-evening-blind.toml, waves [1, 3]",
+      "kind": "rollout.start"
+    },
+    {
+      "at": 1797727848.605148,
+      "device": "",
+      "what": "pre-flight: none for a model; the canary flies it in the twin (evening light)",
+      "kind": "preflight.skipped"
+    },
+    {
+      "at": 1797727848.615891,
+      "device": "hub-beach",
+      "what": "model stored in the hub's cache (it holds 1 release(s), 2 model(s), 8180 bytes)",
+      "kind": "hub.cached"
+    },
+    {
+      "at": 1797727848.626759,
+      "device": "hub-hill",
+      "what": "model stored in the hub's cache (it holds 1 release(s), 2 model(s), 8180 bytes)",
+      "kind": "hub.cached"
+    },
+    {
+      "at": 1797727848.630387,
+      "device": "",
+      "what": "wave 1 of 2: d1",
+      "kind": "wave.start"
+    },
+    {
+      "at": 1797727848.64852,
+      "device": "d1",
+      "what": "desired generation 4 written to 2 hub(s): release c242847b00eb83f0, model 2f0d463ef9593c48-boat-evening-blind.toml",
+      "kind": "release.desired"
+    },
+    {
+      "at": 1797727890.833525,
+      "device": "d1",
+      "what": "the drone judged itself and went back on its own: its health is red under the new release: false_alarms = 22, must be ≤ 2; back on release c242847b00eb83f0",
+      "kind": "rollback.self"
+    },
+    {
+      "at": 1797727890.834275,
+      "device": "d1",
+      "what": "health RED — its health is red under the new release: false_alarms = 22, must be ≤ 2; back on release c242847b00eb83f0",
+      "kind": "health.red"
+    },
+    {
+      "at": 1797727890.858485,
+      "device": "d1",
+      "what": "desired generation 5 written to 2 hub(s): release c242847b00eb83f0, model a2e62886b14f5211-boat-good.toml",
+      "kind": "release.desired"
+    },
+    {
+      "at": 1797727919.391494,
+      "device": "d1",
+      "what": "rolled back → a2e62886b14f5211-boat-good.toml (generation 5)",
+      "kind": "rollback.done"
+    },
+    {
+      "at": 1797727919.392476,
+      "device": "",
+      "what": "stopped; the rest was not touched",
+      "kind": "rollout.stopped"
+    }
+  ],
+  "verdict": "rolled-back",
+  "reason": "d1 (wave 1): its health is red under the new release: false_alarms = 22, must be ≤ 2; back on release c242847b00eb83f0",
+  "canary": "d1",
+  "canary_checks": [],
+  "devices": [
+    {
+      "device": "d1",
+      "generation": 5,
+      "desired_release": "c242847b00eb83f0",
+      "desired_model": "a2e62886b14f5211-boat-good.toml",
+      "actual_release": "c242847b00eb83f0",
+      "actual_model": "a2e62886b14f5211-boat-good.toml",
+      "state": "converged",
+      "reason": null,
+      "last_seen": 1797727919.349785,
+      "fetched_from": "hub-beach",
+      "held": null
+    },
+    {
+      "device": "d2",
+      "generation": 3,
+      "desired_release": "c242847b00eb83f0",
+      "desired_model": "a2e62886b14f5211-boat-good.toml",
+      "actual_release": "c242847b00eb83f0",
+      "actual_model": "a2e62886b14f5211-boat-good.toml",
+      "state": "converged",
+      "reason": null,
+      "last_seen": 1797727917.421529,
+      "fetched_from": "hub-beach",
+      "held": null
+    },
+    {
+      "device": "d3",
+      "generation": 3,
+      "desired_release": "c242847b00eb83f0",
+      "desired_model": "a2e62886b14f5211-boat-good.toml",
+      "actual_release": "c242847b00eb83f0",
+      "actual_model": "a2e62886b14f5211-boat-good.toml",
+      "state": "converged",
+      "reason": null,
+      "last_seen": 1797727919.346541,
+      "fetched_from": "hub-hill",
+      "held": null
+    },
+    {
+      "device": "d4",
+      "generation": 3,
+      "desired_release": "c242847b00eb83f0",
+      "desired_model": "a2e62886b14f5211-boat-good.toml",
+      "actual_release": "c242847b00eb83f0",
+      "actual_model": "a2e62886b14f5211-boat-good.toml",
+      "state": "converged",
+      "reason": null,
+      "last_seen": 1797727917.42383,
+      "fetched_from": "hub-hill",
+      "held": null
+    }
+  ],
+  "sortie_timeout_seconds": 150,
+  "install_timeout_seconds": null,
+  "dock_timeout_seconds": 90
+}

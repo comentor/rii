@@ -1,0 +1,146 @@
+{
+  "n": 2,
+  "kind": "code",
+  "artifact": "8f5ffd8925f087b1",
+  "project": "payloads/brain-v3",
+  "started": 1797727763.385486,
+  "finished": 1797727764.063963,
+  "waves": [
+    1,
+    3
+  ],
+  "preflight": "red",
+  "preflight_checks": [
+    {
+      "name": "airborne_min",
+      "value": 1.0,
+      "min": 1.0,
+      "max": null,
+      "verdict": "green",
+      "required": true
+    },
+    {
+      "name": "auction_conflicts",
+      "value": 0.0,
+      "min": null,
+      "max": 0.0,
+      "verdict": "green",
+      "required": true
+    },
+    {
+      "name": "empty_battery_landings",
+      "value": 0.0,
+      "min": null,
+      "max": 0.0,
+      "verdict": "green",
+      "required": true
+    },
+    {
+      "name": "false_alarms",
+      "value": null,
+      "min": null,
+      "max": 2.0,
+      "verdict": "skipped",
+      "required": false
+    },
+    {
+      "name": "golden_match",
+      "value": null,
+      "min": 1.0,
+      "max": null,
+      "verdict": "skipped",
+      "required": false
+    },
+    {
+      "name": "min_landing_charge",
+      "value": 0.121,
+      "min": 0.18,
+      "max": null,
+      "verdict": "red",
+      "required": true
+    },
+    {
+      "name": "model_latency_ms",
+      "value": null,
+      "min": null,
+      "max": 50.0,
+      "verdict": "skipped",
+      "required": false
+    },
+    {
+      "name": "return_cost_error",
+      "value": 0.0902,
+      "min": null,
+      "max": 0.025,
+      "verdict": "red",
+      "required": true
+    },
+    {
+      "name": "sector_age_p95",
+      "value": 1368.0,
+      "min": null,
+      "max": 1800.0,
+      "verdict": "green",
+      "required": true
+    }
+  ],
+  "steps": [
+    {
+      "at": 1797727763.386549,
+      "device": "",
+      "what": "rollout 2: code 8f5ffd8925f087b1, waves [1, 3]",
+      "kind": "rollout.start"
+    },
+    {
+      "at": 1797727763.388923,
+      "device": "",
+      "what": "pre-flight in the twin, 3 seeds, 27 runs:",
+      "kind": "preflight.start"
+    },
+    {
+      "at": 1797727763.389113,
+      "device": "",
+      "what": "  canary layout  fleet v3,v2,v2,v2 (the candidate flies as drone 1), wind [-4.0, -3.0] gust 1.5"
+    },
+    {
+      "at": 1797727763.389272,
+      "device": "",
+      "what": "  stress         the whole fleet on v3 under a steady 5 m/s from 8 compass points, gust 0.5, every drone judged"
+    },
+    {
+      "at": 1797727764.063219,
+      "device": "",
+      "what": "pre-flight RED on 23 of 27 runs — first: seed 1, from N 5 m/s, drone 4: return_cost_error = 0.0751, must be ≤ 0.025",
+      "kind": "preflight.red"
+    },
+    {
+      "at": 1797727764.063402,
+      "device": "",
+      "what": "  seed 1, red: from N 5 m/s · from NE 5 m/s · from E 5 m/s · from SE 5 m/s · from S 5 m/s · from SW 5 m/s · from W 5 m/s · from NW 5 m/s"
+    },
+    {
+      "at": 1797727764.06353,
+      "device": "",
+      "what": "  seed 2, red: from N 5 m/s · from NE 5 m/s · from E 5 m/s · from SE 5 m/s · from S 5 m/s · from SW 5 m/s · from W 5 m/s · from NW 5 m/s"
+    },
+    {
+      "at": 1797727764.063639,
+      "device": "",
+      "what": "  seed 3, red: from N 5 m/s · from NE 5 m/s · from SE 5 m/s · from S 5 m/s · from SW 5 m/s · from W 5 m/s · from NW 5 m/s"
+    },
+    {
+      "at": 1797727764.063837,
+      "device": "",
+      "what": "the rollout did not start; no device was touched",
+      "kind": "rollout.not_started"
+    }
+  ],
+  "verdict": "red-preflight",
+  "reason": "pre-flight in the twin, seed 1, from N 5 m/s, drone 4: return_cost_error = 0.0751, must be ≤ 0.025",
+  "canary": null,
+  "canary_checks": [],
+  "devices": [],
+  "sortie_timeout_seconds": 150,
+  "install_timeout_seconds": null,
+  "dock_timeout_seconds": 90
+}

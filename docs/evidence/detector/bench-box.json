@@ -1,0 +1,271 @@
+{
+ "info": {
+  "host": "robolab",
+  "machine": "x86_64",
+  "system": "Linux",
+  "python": "3.12.16",
+  "onnxruntime": "1.32.0",
+  "available_providers": [
+   "TensorrtExecutionProvider",
+   "CUDAExecutionProvider",
+   "CPUExecutionProvider"
+  ],
+  "device": "GPU",
+  "tensorrt_python": "10.16.1.11"
+ },
+ "frame": "scenes/test/3000/frames/0000.png",
+ "models": {
+  "boat-good": {
+   "sha256": "830ab52b54d73be3163c9d6be47ce774e17fad0ab2c8281a9c54bf30d296cfa5",
+   "TensorRT-fp32": {
+    "requested": [
+     "TensorrtExecutionProvider",
+     "CUDAExecutionProvider",
+     "CPUExecutionProvider"
+    ],
+    "session_s": 18.15,
+    "active": [
+     "TensorrtExecutionProvider",
+     "CUDAExecutionProvider",
+     "CPUExecutionProvider"
+    ],
+    "p50_ms": 1.474,
+    "p95_ms": 1.598,
+    "mean_ms": 1.305,
+    "max_score_diff_vs_cpu": 0.00024276971817016602,
+    "n_above_0.5": 4,
+    "n_above_0.5_cpu": 4,
+    "ok": true
+   },
+   "TensorRT-fp16": {
+    "requested": [
+     "TensorrtExecutionProvider",
+     "CUDAExecutionProvider",
+     "CPUExecutionProvider"
+    ],
+    "session_s": 29.21,
+    "active": [
+     "TensorrtExecutionProvider",
+     "CUDAExecutionProvider",
+     "CPUExecutionProvider"
+    ],
+    "p50_ms": 1.11,
+    "p95_ms": 1.443,
+    "mean_ms": 1.152,
+    "max_score_diff_vs_cpu": 0.00013244152069091797,
+    "n_above_0.5": 4,
+    "n_above_0.5_cpu": 4,
+    "ok": true
+   },
+   "TensorRT-fp16-whole-graph": {
+    "requested": [
+     "TensorrtExecutionProvider"
+    ],
+    "session_s": 0.07,
+    "active": [
+     "TensorrtExecutionProvider",
+     "CPUExecutionProvider"
+    ],
+    "p50_ms": 0.837,
+    "p95_ms": 0.973,
+    "mean_ms": 0.853,
+    "max_score_diff_vs_cpu": 0.00013244152069091797,
+    "n_above_0.5": 4,
+    "n_above_0.5_cpu": 4,
+    "ok": true
+   },
+   "CUDA": {
+    "requested": [
+     "CUDAExecutionProvider",
+     "CPUExecutionProvider"
+    ],
+    "session_s": 0.15,
+    "active": [
+     "CUDAExecutionProvider",
+     "CPUExecutionProvider"
+    ],
+    "p50_ms": 2.356,
+    "p95_ms": 3.401,
+    "mean_ms": 2.485,
+    "max_score_diff_vs_cpu": 9.715557098388672e-05,
+    "n_above_0.5": 4,
+    "n_above_0.5_cpu": 4,
+    "ok": true
+   },
+   "CPU": {
+    "requested": [
+     "CPUExecutionProvider"
+    ],
+    "session_s": 0.07,
+    "active": [
+     "CPUExecutionProvider"
+    ],
+    "p50_ms": 16.255,
+    "p95_ms": 27.118,
+    "mean_ms": 18.497,
+    "max_score_diff_vs_cpu": 0.0,
+    "n_above_0.5": 4,
+    "n_above_0.5_cpu": 4,
+    "ok": true
+   },
+   "CPU-4-threads": {
+    "requested": [
+     "CPUExecutionProvider"
+    ],
+    "session_s": 0.03,
+    "active": [
+     "CPUExecutionProvider"
+    ],
+    "p50_ms": 32.269,
+    "p95_ms": 53.188,
+    "mean_ms": 37.167,
+    "max_score_diff_vs_cpu": 0.0,
+    "n_above_0.5": 4,
+    "n_above_0.5_cpu": 4,
+    "ok": true
+   },
+   "CPU-8-threads": {
+    "requested": [
+     "CPUExecutionProvider"
+    ],
+    "session_s": 0.02,
+    "active": [
+     "CPUExecutionProvider"
+    ],
+    "p50_ms": 27.12,
+    "p95_ms": 28.802,
+    "mean_ms": 25.604,
+    "max_score_diff_vs_cpu": 0.0,
+    "n_above_0.5": 4,
+    "n_above_0.5_cpu": 4,
+    "ok": true
+   }
+  },
+  "boat-evening-blind": {
+   "sha256": "b31f805cf2bf8bbe3c0982224b1dc7bef65787c1993df0d03cc698b2712d9214",
+   "TensorRT-fp32": {
+    "requested": [
+     "TensorrtExecutionProvider",
+     "CUDAExecutionProvider",
+     "CPUExecutionProvider"
+    ],
+    "session_s": 14.21,
+    "active": [
+     "TensorrtExecutionProvider",
+     "CUDAExecutionProvider",
+     "CPUExecutionProvider"
+    ],
+    "p50_ms": 1.065,
+    "p95_ms": 1.171,
+    "mean_ms": 1.077,
+    "max_score_diff_vs_cpu": 6.145238876342773e-05,
+    "n_above_0.5": 4,
+    "n_above_0.5_cpu": 4,
+    "ok": true
+   },
+   "TensorRT-fp16": {
+    "requested": [
+     "TensorrtExecutionProvider",
+     "CUDAExecutionProvider",
+     "CPUExecutionProvider"
+    ],
+    "session_s": 25.93,
+    "active": [
+     "TensorrtExecutionProvider",
+     "CUDAExecutionProvider",
+     "CPUExecutionProvider"
+    ],
+    "p50_ms": 0.641,
+    "p95_ms": 0.847,
+    "mean_ms": 0.668,
+    "max_score_diff_vs_cpu": 0.00025832653045654297,
+    "n_above_0.5": 4,
+    "n_above_0.5_cpu": 4,
+    "ok": true
+   },
+   "TensorRT-fp16-whole-graph": {
+    "requested": [
+     "TensorrtExecutionProvider"
+    ],
+    "session_s": 0.09,
+    "active": [
+     "TensorrtExecutionProvider",
+     "CPUExecutionProvider"
+    ],
+    "p50_ms": 0.62,
+    "p95_ms": 0.776,
+    "mean_ms": 0.64,
+    "max_score_diff_vs_cpu": 0.00025832653045654297,
+    "n_above_0.5": 4,
+    "n_above_0.5_cpu": 4,
+    "ok": true
+   },
+   "CUDA": {
+    "requested": [
+     "CUDAExecutionProvider",
+     "CPUExecutionProvider"
+    ],
+    "session_s": 0.13,
+    "active": [
+     "CUDAExecutionProvider",
+     "CPUExecutionProvider"
+    ],
+    "p50_ms": 2.191,
+    "p95_ms": 3.381,
+    "mean_ms": 2.348,
+    "max_score_diff_vs_cpu": 7.587671279907227e-05,
+    "n_above_0.5": 4,
+    "n_above_0.5_cpu": 4,
+    "ok": true
+   },
+   "CPU": {
+    "requested": [
+     "CPUExecutionProvider"
+    ],
+    "session_s": 0.06,
+    "active": [
+     "CPUExecutionProvider"
+    ],
+    "p50_ms": 18.159,
+    "p95_ms": 30.357,
+    "mean_ms": 19.785,
+    "max_score_diff_vs_cpu": 0.0,
+    "n_above_0.5": 4,
+    "n_above_0.5_cpu": 4,
+    "ok": true
+   },
+   "CPU-4-threads": {
+    "requested": [
+     "CPUExecutionProvider"
+    ],
+    "session_s": 0.03,
+    "active": [
+     "CPUExecutionProvider"
+    ],
+    "p50_ms": 33.789,
+    "p95_ms": 53.139,
+    "mean_ms": 36.738,
+    "max_score_diff_vs_cpu": 0.0,
+    "n_above_0.5": 4,
+    "n_above_0.5_cpu": 4,
+    "ok": true
+   },
+   "CPU-8-threads": {
+    "requested": [
+     "CPUExecutionProvider"
+    ],
+    "session_s": 0.02,
+    "active": [
+     "CPUExecutionProvider"
+    ],
+    "p50_ms": 27.422,
+    "p95_ms": 29.122,
+    "mean_ms": 26.706,
+    "max_score_diff_vs_cpu": 0.0,
+    "n_above_0.5": 4,
+    "n_above_0.5_cpu": 4,
+    "ok": true
+   }
+  }
+ }
+}

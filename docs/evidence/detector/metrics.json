@@ -1,0 +1,1288 @@
+{
+ "schema": "robolab.k10.metrics.v1",
+ "protocol": {
+  "iou": 0.5,
+  "confirm_frames": 2,
+  "cluster_m": 12.0,
+  "fa_budget_per_km": 0.15
+ },
+ "models": {
+  "boat-good": {
+   "trained_on": [
+    "day",
+    "evening"
+   ],
+   "train_frames": 4200,
+   "threshold": 0.75,
+   "threshold_from": "val: lowest threshold with false alarms <= 0.15 / km in every trained light (day 0 alarms / 16.0 km = 0.000, p_detect 0.972, evening 1 alarms / 16.0 km = 0.062, p_detect 0.960)",
+   "fa_budget_per_km": 0.15,
+   "threshold_best_f1": 0.45,
+   "val_curve": [
+    {
+     "threshold": 0.1,
+     "f1": 0.9759,
+     "precision": 0.9560148383677796,
+     "recall": 0.9966850828729282,
+     "day": {
+      "p_detect": 1.0,
+      "false_alarms": 10,
+      "false_per_km": 0.6249999999999998,
+      "track_km": 16.0
+     },
+     "evening": {
+      "p_detect": 0.9963768115942029,
+      "false_alarms": 18,
+      "false_per_km": 1.1249999999999996,
+      "track_km": 16.0
+     },
+     "worst_false_per_km": 1.1249999999999996
+    },
+    {
+     "threshold": 0.15,
+     "f1": 0.9813,
+     "precision": 0.9682710406023125,
+     "recall": 0.9947513812154696,
+     "day": {
+      "p_detect": 0.9972067039106145,
+      "false_alarms": 9,
+      "false_per_km": 0.5624999999999998,
+      "track_km": 16.0
+     },
+     "evening": {
+      "p_detect": 0.9891304347826086,
+      "false_alarms": 12,
+      "false_per_km": 0.7499999999999997,
+      "track_km": 16.0
+     },
+     "worst_false_per_km": 0.7499999999999997
+    },
+    {
+     "threshold": 0.2,
+     "f1": 0.9845,
+     "precision": 0.9753320683111955,
+     "recall": 0.9939226519337017,
+     "day": {
+      "p_detect": 0.9972067039106145,
+      "false_alarms": 7,
+      "false_per_km": 0.43749999999999983,
+      "track_km": 16.0
+     },
+     "evening": {
+      "p_detect": 0.9891304347826086,
+      "false_alarms": 10,
+      "false_per_km": 0.6249999999999998,
+      "track_km": 16.0
+     },
+     "worst_false_per_km": 0.6249999999999998
+    },
+    {
+     "threshold": 0.25,
+     "f1": 0.986,
+     "precision": 0.9803386127799016,
+     "recall": 0.9917127071823204,
+     "day": {
+      "p_detect": 0.9972067039106145,
+      "false_alarms": 6,
+      "false_per_km": 0.37499999999999983,
+      "track_km": 16.0
+     },
+     "evening": {
+      "p_detect": 0.9891304347826086,
+      "false_alarms": 9,
+      "false_per_km": 0.5624999999999998,
+      "track_km": 16.0
+     },
+     "worst_false_per_km": 0.5624999999999998
+    },
+    {
+     "threshold": 0.3,
+     "f1": 0.9871,
+     "precision": 0.9840746842394289,
+     "recall": 0.9900552486187846,
+     "day": {
+      "p_detect": 0.994413407821229,
+      "false_alarms": 4,
+      "false_per_km": 0.2499999999999999,
+      "track_km": 16.0
+     },
+     "evening": {
+      "p_detect": 0.9891304347826086,
+      "false_alarms": 7,
+      "false_per_km": 0.43749999999999983,
+      "track_km": 16.0
+     },
+     "worst_false_per_km": 0.43749999999999983
+    },
+    {
+     "threshold": 0.35,
+     "f1": 0.988,
+     "precision": 0.9865050950151474,
+     "recall": 0.9895027624309393,
+     "day": {
+      "p_detect": 0.994413407821229,
+      "false_alarms": 3,
+      "false_per_km": 0.18749999999999992,
+      "track_km": 16.0
+     },
+     "evening": {
+      "p_detect": 0.9891304347826086,
+      "false_alarms": 6,
+      "false_per_km": 0.37499999999999983,
+      "track_km": 16.0
+     },
+     "worst_false_per_km": 0.37499999999999983
+    },
+    {
+     "threshold": 0.4,
+     "f1": 0.9881,
+     "precision": 0.9886615044247787,
+     "recall": 0.9875690607734806,
+     "day": {
+      "p_detect": 0.994413407821229,
+      "false_alarms": 2,
+      "false_per_km": 0.12499999999999994,
+      "track_km": 16.0
+     },
+     "evening": {
+      "p_detect": 0.9891304347826086,
+      "false_alarms": 6,
+      "false_per_km": 0.37499999999999983,
+      "track_km": 16.0
+     },
+     "worst_false_per_km": 0.37499999999999983
+    },
+    {
+     "threshold": 0.45,
+     "f1": 0.9884,
+     "precision": 0.9913841022790439,
+     "recall": 0.9853591160220995,
+     "day": {
+      "p_detect": 0.9916201117318436,
+      "false_alarms": 1,
+      "false_per_km": 0.06249999999999997,
+      "track_km": 16.0
+     },
+     "evening": {
+      "p_detect": 0.9891304347826086,
+      "false_alarms": 5,
+      "false_per_km": 0.3124999999999999,
+      "track_km": 16.0
+     },
+     "worst_false_per_km": 0.3124999999999999
+    },
+    {
+     "threshold": 0.5,
+     "f1": 0.9868,
+     "precision": 0.993006993006993,
+     "recall": 0.9806629834254144,
+     "day": {
+      "p_detect": 0.9916201117318436,
+      "false_alarms": 1,
+      "false_per_km": 0.06249999999999997,
+      "track_km": 16.0
+     },
+     "evening": {
+      "p_detect": 0.9855072463768116,
+      "false_alarms": 5,
+      "false_per_km": 0.3124999999999999,
+      "track_km": 16.0
+     },
+     "worst_false_per_km": 0.3124999999999999
+    },
+    {
+     "threshold": 0.55,
+     "f1": 0.9834,
+     "precision": 0.9937940761636107,
+     "recall": 0.9732044198895028,
+     "day": {
+      "p_detect": 0.9916201117318436,
+      "false_alarms": 1,
+      "false_per_km": 0.06249999999999997,
+      "track_km": 16.0
+     },
+     "evening": {
+      "p_detect": 0.9855072463768116,
+      "false_alarms": 4,
+      "false_per_km": 0.2499999999999999,
+      "track_km": 16.0
+     },
+     "worst_false_per_km": 0.2499999999999999
+    },
+    {
+     "threshold": 0.6,
+     "f1": 0.9769,
+     "precision": 0.995697074010327,
+     "recall": 0.9588397790055249,
+     "day": {
+      "p_detect": 0.9888268156424581,
+      "false_alarms": 0,
+      "false_per_km": 0.0,
+      "track_km": 16.0
+     },
+     "evening": {
+      "p_detect": 0.9855072463768116,
+      "false_alarms": 4,
+      "false_per_km": 0.2499999999999999,
+      "track_km": 16.0
+     },
+     "worst_false_per_km": 0.2499999999999999
+    },
+    {
+     "threshold": 0.65,
+     "f1": 0.962,
+     "precision": 0.9958604376108812,
+     "recall": 0.9303867403314917,
+     "day": {
+      "p_detect": 0.9860335195530726,
+      "false_alarms": 0,
+      "false_per_km": 0.0,
+      "track_km": 16.0
+     },
+     "evening": {
+      "p_detect": 0.9818840579710145,
+      "false_alarms": 4,
+      "false_per_km": 0.2499999999999999,
+      "track_km": 16.0
+     },
+     "worst_false_per_km": 0.2499999999999999
+    },
+    {
+     "threshold": 0.7,
+     "f1": 0.9434,
+     "precision": 0.9969240233774224,
+     "recall": 0.8953038674033149,
+     "day": {
+      "p_detect": 0.9832402234636871,
+      "false_alarms": 0,
+      "false_per_km": 0.0,
+      "track_km": 16.0
+     },
+     "evening": {
+      "p_detect": 0.9710144927536232,
+      "false_alarms": 3,
+      "false_per_km": 0.18749999999999992,
+      "track_km": 16.0
+     },
+     "worst_false_per_km": 0.18749999999999992
+    },
+    {
+     "threshold": 0.75,
+     "f1": 0.9121,
+     "precision": 0.9983574244415243,
+     "recall": 0.8395027624309392,
+     "day": {
+      "p_detect": 0.9720670391061452,
+      "false_alarms": 0,
+      "false_per_km": 0.0,
+      "track_km": 16.0
+     },
+     "evening": {
+      "p_detect": 0.9601449275362319,
+      "false_alarms": 1,
+      "false_per_km": 0.06249999999999997,
+      "track_km": 16.0
+     },
+     "worst_false_per_km": 0.06249999999999997
+    },
+    {
+     "threshold": 0.8,
+     "f1": 0.8787,
+     "precision": 1.0,
+     "recall": 0.7837016574585636,
+     "day": {
+      "p_detect": 0.9636871508379888,
+      "false_alarms": 0,
+      "false_per_km": 0.0,
+      "track_km": 16.0
+     },
+     "evening": {
+      "p_detect": 0.9492753623188406,
+      "false_alarms": 0,
+      "false_per_km": 0.0,
+      "track_km": 16.0
+     },
+     "worst_false_per_km": 0.0
+    },
+    {
+     "threshold": 0.85,
+     "f1": 0.8102,
+     "precision": 1.0,
+     "recall": 0.680939226519337,
+     "day": {
+      "p_detect": 0.9413407821229051,
+      "false_alarms": 0,
+      "false_per_km": 0.0,
+      "track_km": 16.0
+     },
+     "evening": {
+      "p_detect": 0.8876811594202898,
+      "false_alarms": 0,
+      "false_per_km": 0.0,
+      "track_km": 16.0
+     },
+     "worst_false_per_km": 0.0
+    },
+    {
+     "threshold": 0.9,
+     "f1": 0.674,
+     "precision": 1.0,
+     "recall": 0.5082872928176796,
+     "day": {
+      "p_detect": 0.840782122905028,
+      "false_alarms": 0,
+      "false_per_km": 0.0,
+      "track_km": 16.0
+     },
+     "evening": {
+      "p_detect": 0.7355072463768116,
+      "false_alarms": 0,
+      "false_per_km": 0.0,
+      "track_km": 16.0
+     },
+     "worst_false_per_km": 0.0
+    }
+   ],
+   "val": {
+    "day": {
+     "frames": 840,
+     "targets": 2076,
+     "tp": 1753,
+     "fp": 1,
+     "fn": 323,
+     "precision": 0.999429874572406,
+     "recall": 0.844412331406551,
+     "f1": 0.9154046997389034,
+     "fp_per_frame": 0.0011904761904761906,
+     "ap50": 0.9976609773644584,
+     "legs": 40,
+     "track_km": 16.0,
+     "passes": 358,
+     "seen": 348,
+     "p_detect": 0.9720670391061452,
+     "false_alarms": 0,
+     "false_per_km": 0.0,
+     "false_alarms_single_frame": 1,
+     "false_per_km_single_frame": 0.06249999999999997,
+     "false_per_km_95ci": [
+      0.0,
+      0.229
+     ],
+     "false_alarms_by_ground": {},
+     "alarms_on_real_boats": 0
+    },
+    "evening": {
+     "frames": 840,
+     "targets": 1544,
+     "tp": 1286,
+     "fp": 4,
+     "fn": 258,
+     "precision": 0.9968992248062015,
+     "recall": 0.832901554404145,
+     "f1": 0.9075511644318983,
+     "fp_per_frame": 0.004761904761904762,
+     "ap50": 0.9960190654746426,
+     "legs": 40,
+     "track_km": 16.0,
+     "passes": 276,
+     "seen": 265,
+     "p_detect": 0.9601449275362319,
+     "false_alarms": 1,
+     "false_per_km": 0.06249999999999997,
+     "false_alarms_single_frame": 3,
+     "false_per_km_single_frame": 0.18749999999999992,
+     "false_per_km_95ci": [
+      0.001,
+      0.348
+     ],
+     "false_alarms_by_ground": {
+      "open_water": 1
+     },
+     "alarms_on_real_boats": 0
+    }
+   },
+   "test": {
+    "day": {
+     "frames": 1260,
+     "targets": 2537,
+     "tp": 2125,
+     "fp": 5,
+     "fn": 412,
+     "precision": 0.9976525821596244,
+     "recall": 0.8376034686637761,
+     "f1": 0.9106492393400472,
+     "fp_per_frame": 0.003968253968253968,
+     "ap50": 0.9975950210149847,
+     "legs": 60,
+     "track_km": 24.0,
+     "passes": 425,
+     "seen": 417,
+     "p_detect": 0.9811764705882353,
+     "false_alarms": 0,
+     "false_per_km": 0.0,
+     "false_alarms_single_frame": 3,
+     "false_per_km_single_frame": 0.1250000000000001,
+     "false_per_km_95ci": [
+      0.0,
+      0.153
+     ],
+     "false_alarms_by_ground": {},
+     "alarms_on_real_boats": 1,
+     "breakdown": {
+      "agl<50": {
+       "frames": 168,
+       "targets": 140,
+       "precision": 0.9921259842519685,
+       "recall": 0.9,
+       "ap50": 0.9963285941228084,
+       "p_detect": 0.9333333333333333,
+       "passes": 45,
+       "track_km": 3.2,
+       "false_alarms": 0,
+       "false_per_km": 0.0,
+       "false_per_km_95ci": [
+        0.0,
+        1.146
+       ],
+       "false_alarms_by_ground": {},
+       "alarms_on_real_boats": 0
+      },
+      "agl50-72": {
+       "frames": 483,
+       "targets": 766,
+       "precision": 0.9984544049459042,
+       "recall": 0.8433420365535248,
+       "ap50": 0.9963980047887702,
+       "p_detect": 0.9733333333333334,
+       "passes": 150,
+       "track_km": 9.2,
+       "false_alarms": 0,
+       "false_per_km": 0.0,
+       "false_per_km_95ci": [
+        0.0,
+        0.399
+       ],
+       "false_alarms_by_ground": {},
+       "alarms_on_real_boats": 0
+      },
+      "agl>=72": {
+       "frames": 609,
+       "targets": 1631,
+       "precision": 0.9977876106194691,
+       "recall": 0.8295524218271,
+       "ap50": 0.9983758752763855,
+       "p_detect": 0.9956521739130435,
+       "passes": 230,
+       "track_km": 11.6,
+       "false_alarms": 0,
+       "false_per_km": 0.0,
+       "false_per_km_95ci": [
+        0.0,
+        0.316
+       ],
+       "false_alarms_by_ground": {},
+       "alarms_on_real_boats": 1
+      },
+      "agl>=50": {
+       "frames": 1092,
+       "targets": 2397,
+       "precision": 0.9980029955067399,
+       "recall": 0.833959115561118,
+       "ap50": 0.9977061442626984,
+       "p_detect": 0.9868421052631579,
+       "passes": 380,
+       "track_km": 20.8,
+       "false_alarms": 0,
+       "false_per_km": 0.0,
+       "false_per_km_95ci": [
+        0.0,
+        0.176
+       ],
+       "false_alarms_by_ground": {},
+       "alarms_on_real_boats": 1
+      },
+      "over_marina": {
+       "frames": 567,
+       "targets": 948,
+       "precision": 0.9950617283950617,
+       "recall": 0.8502109704641351,
+       "p_detect": 0.9760479041916168,
+       "track_km": 10.8,
+       "false_alarms": 0,
+       "false_per_km": 0.0,
+       "false_alarms_by_ground": {}
+      },
+      "open_water_scenes": {
+       "frames": 693,
+       "targets": 1589,
+       "precision": 0.9992424242424243,
+       "recall": 0.830081812460667,
+       "p_detect": 0.9844961240310077,
+       "track_km": 13.2,
+       "false_alarms": 0,
+       "false_per_km": 0.0,
+       "false_alarms_by_ground": {}
+      }
+     }
+    },
+    "evening": {
+     "frames": 1260,
+     "targets": 1960,
+     "tp": 1531,
+     "fp": 5,
+     "fn": 429,
+     "precision": 0.9967447916666666,
+     "recall": 0.7811224489795918,
+     "f1": 0.875858123569794,
+     "fp_per_frame": 0.003968253968253968,
+     "ap50": 0.9910342874744553,
+     "legs": 60,
+     "track_km": 24.0,
+     "passes": 351,
+     "seen": 328,
+     "p_detect": 0.9344729344729344,
+     "false_alarms": 1,
+     "false_per_km": 0.041666666666666706,
+     "false_alarms_single_frame": 4,
+     "false_per_km_single_frame": 0.16666666666666682,
+     "false_per_km_95ci": [
+      0.001,
+      0.232
+     ],
+     "false_alarms_by_ground": {
+      "land": 1
+     },
+     "alarms_on_real_boats": 0,
+     "breakdown": {
+      "agl<50": {
+       "frames": 252,
+       "targets": 210,
+       "precision": 0.988950276243094,
+       "recall": 0.8523809523809524,
+       "ap50": 0.9925740059742125,
+       "p_detect": 0.8813559322033898,
+       "passes": 59,
+       "track_km": 4.8,
+       "false_alarms": 0,
+       "false_per_km": 0.0,
+       "false_per_km_95ci": [
+        0.0,
+        0.764
+       ],
+       "false_alarms_by_ground": {},
+       "alarms_on_real_boats": 0
+      },
+      "agl50-72": {
+       "frames": 462,
+       "targets": 547,
+       "precision": 1.0,
+       "recall": 0.8281535648994516,
+       "ap50": 0.9996401845115622,
+       "p_detect": 0.9727272727272728,
+       "passes": 110,
+       "track_km": 8.8,
+       "false_alarms": 0,
+       "false_per_km": 0.0,
+       "false_per_km_95ci": [
+        0.0,
+        0.417
+       ],
+       "false_alarms_by_ground": {},
+       "alarms_on_real_boats": 0
+      },
+      "agl>=72": {
+       "frames": 546,
+       "targets": 1203,
+       "precision": 0.9966740576496674,
+       "recall": 0.7472984206151289,
+       "ap50": 0.9875540602042923,
+       "p_detect": 0.9285714285714286,
+       "passes": 182,
+       "track_km": 10.4,
+       "false_alarms": 1,
+       "false_per_km": 0.09615384615384612,
+       "false_per_km_95ci": [
+        0.001,
+        0.535
+       ],
+       "false_alarms_by_ground": {
+        "land": 1
+       },
+       "alarms_on_real_boats": 0
+      },
+      "agl>=50": {
+       "frames": 1008,
+       "targets": 1750,
+       "precision": 0.9977859778597786,
+       "recall": 0.7725714285714286,
+       "ap50": 0.9912704065794522,
+       "p_detect": 0.9452054794520548,
+       "passes": 292,
+       "track_km": 19.2,
+       "false_alarms": 1,
+       "false_per_km": 0.05208333333333334,
+       "false_per_km_95ci": [
+        0.001,
+        0.29
+       ],
+       "false_alarms_by_ground": {
+        "land": 1
+       },
+       "alarms_on_real_boats": 0
+      },
+      "over_marina": {
+       "frames": 819,
+       "targets": 1133,
+       "precision": 0.9955106621773289,
+       "recall": 0.7828773168578994,
+       "p_detect": 0.9356435643564357,
+       "track_km": 15.6,
+       "false_alarms": 1,
+       "false_per_km": 0.06410256410256407,
+       "false_alarms_by_ground": {
+        "land": 1
+       }
+      },
+      "open_water_scenes": {
+       "frames": 441,
+       "targets": 827,
+       "precision": 0.9984496124031008,
+       "recall": 0.7787182587666264,
+       "p_detect": 0.9328859060402684,
+       "track_km": 8.4,
+       "false_alarms": 0,
+       "false_per_km": 0.0,
+       "false_alarms_by_ground": {}
+      }
+     }
+    }
+   },
+   "test_at_best_f1": {
+    "day": {
+     "threshold": 0.45,
+     "precision": 0.9905400078833267,
+     "recall": 0.9905400078833267,
+     "p_detect": 0.9976470588235294,
+     "false_per_km": 0.2083333333333335
+    },
+    "evening": {
+     "threshold": 0.45,
+     "precision": 0.9787012987012987,
+     "recall": 0.9612244897959183,
+     "p_detect": 0.9829059829059829,
+     "false_per_km": 0.416666666666667
+    }
+   }
+  },
+  "boat-evening-blind": {
+   "trained_on": [
+    "day"
+   ],
+   "train_frames": 2100,
+   "threshold": 0.45,
+   "threshold_from": "val: lowest threshold with false alarms <= 0.15 / km in every trained light (day 2 alarms / 16.0 km = 0.125, p_detect 0.989)",
+   "fa_budget_per_km": 0.15,
+   "threshold_best_f1": 0.3,
+   "val_curve": [
+    {
+     "threshold": 0.1,
+     "f1": 0.9816,
+     "precision": 0.9716847569608306,
+     "recall": 0.9918111753371869,
+     "day": {
+      "p_detect": 0.9972067039106145,
+      "false_alarms": 10,
+      "false_per_km": 0.6249999999999998,
+      "track_km": 16.0
+     },
+     "worst_false_per_km": 0.6249999999999998
+    },
+    {
+     "threshold": 0.15,
+     "f1": 0.9861,
+     "precision": 0.9804761904761905,
+     "recall": 0.9918111753371869,
+     "day": {
+      "p_detect": 0.9972067039106145,
+      "false_alarms": 7,
+      "false_per_km": 0.43749999999999983,
+      "track_km": 16.0
+     },
+     "worst_false_per_km": 0.43749999999999983
+    },
+    {
+     "threshold": 0.2,
+     "f1": 0.987,
+     "precision": 0.9841954022988506,
+     "recall": 0.9898843930635838,
+     "day": {
+      "p_detect": 0.9972067039106145,
+      "false_alarms": 6,
+      "false_per_km": 0.37499999999999983,
+      "track_km": 16.0
+     },
+     "worst_false_per_km": 0.37499999999999983
+    },
+    {
+     "threshold": 0.25,
+     "f1": 0.9884,
+     "precision": 0.9884393063583815,
+     "recall": 0.9884393063583815,
+     "day": {
+      "p_detect": 0.994413407821229,
+      "false_alarms": 4,
+      "false_per_km": 0.2499999999999999,
+      "track_km": 16.0
+     },
+     "worst_false_per_km": 0.2499999999999999
+    },
+    {
+     "threshold": 0.3,
+     "f1": 0.9892,
+     "precision": 0.9898697539797395,
+     "recall": 0.9884393063583815,
+     "day": {
+      "p_detect": 0.994413407821229,
+      "false_alarms": 4,
+      "false_per_km": 0.2499999999999999,
+      "track_km": 16.0
+     },
+     "worst_false_per_km": 0.2499999999999999
+    },
+    {
+     "threshold": 0.35,
+     "f1": 0.9887,
+     "precision": 0.9908079342041606,
+     "recall": 0.9865125240847784,
+     "day": {
+      "p_detect": 0.994413407821229,
+      "false_alarms": 3,
+      "false_per_km": 0.18749999999999992,
+      "track_km": 16.0
+     },
+     "worst_false_per_km": 0.18749999999999992
+    },
+    {
+     "threshold": 0.4,
+     "f1": 0.9889,
+     "precision": 0.9912875121006777,
+     "recall": 0.9865125240847784,
+     "day": {
+      "p_detect": 0.994413407821229,
+      "false_alarms": 3,
+      "false_per_km": 0.18749999999999992,
+      "track_km": 16.0
+     },
+     "worst_false_per_km": 0.18749999999999992
+    },
+    {
+     "threshold": 0.45,
+     "f1": 0.9877,
+     "precision": 0.9922216820612543,
+     "recall": 0.983140655105973,
+     "day": {
+      "p_detect": 0.9888268156424581,
+      "false_alarms": 2,
+      "false_per_km": 0.12499999999999994,
+      "track_km": 16.0
+     },
+     "worst_false_per_km": 0.12499999999999994
+    },
+    {
+     "threshold": 0.5,
+     "f1": 0.9867,
+     "precision": 0.9931673987310884,
+     "recall": 0.9802504816955684,
+     "day": {
+      "p_detect": 0.9888268156424581,
+      "false_alarms": 2,
+      "false_per_km": 0.12499999999999994,
+      "track_km": 16.0
+     },
+     "worst_false_per_km": 0.12499999999999994
+    },
+    {
+     "threshold": 0.55,
+     "f1": 0.9837,
+     "precision": 0.9945839487936977,
+     "recall": 0.9730250481695568,
+     "day": {
+      "p_detect": 0.9888268156424581,
+      "false_alarms": 2,
+      "false_per_km": 0.12499999999999994,
+      "track_km": 16.0
+     },
+     "worst_false_per_km": 0.12499999999999994
+    },
+    {
+     "threshold": 0.6,
+     "f1": 0.9759,
+     "precision": 0.9954909819639278,
+     "recall": 0.9571290944123314,
+     "day": {
+      "p_detect": 0.9860335195530726,
+      "false_alarms": 1,
+      "false_per_km": 0.06249999999999997,
+      "track_km": 16.0
+     },
+     "worst_false_per_km": 0.06249999999999997
+    },
+    {
+     "threshold": 0.65,
+     "f1": 0.9676,
+     "precision": 0.9959204487506375,
+     "recall": 0.9407514450867052,
+     "day": {
+      "p_detect": 0.9860335195530726,
+      "false_alarms": 1,
+      "false_per_km": 0.06249999999999997,
+      "track_km": 16.0
+     },
+     "worst_false_per_km": 0.06249999999999997
+    },
+    {
+     "threshold": 0.7,
+     "f1": 0.9557,
+     "precision": 0.995822454308094,
+     "recall": 0.9185934489402697,
+     "day": {
+      "p_detect": 0.9860335195530726,
+      "false_alarms": 1,
+      "false_per_km": 0.06249999999999997,
+      "track_km": 16.0
+     },
+     "worst_false_per_km": 0.06249999999999997
+    },
+    {
+     "threshold": 0.75,
+     "f1": 0.9405,
+     "precision": 0.9967637540453075,
+     "recall": 0.8901734104046243,
+     "day": {
+      "p_detect": 0.9804469273743017,
+      "false_alarms": 1,
+      "false_per_km": 0.06249999999999997,
+      "track_km": 16.0
+     },
+     "worst_false_per_km": 0.06249999999999997
+    },
+    {
+     "threshold": 0.8,
+     "f1": 0.9176,
+     "precision": 0.9971735443753533,
+     "recall": 0.8497109826589595,
+     "day": {
+      "p_detect": 0.9804469273743017,
+      "false_alarms": 1,
+      "false_per_km": 0.06249999999999997,
+      "track_km": 16.0
+     },
+     "worst_false_per_km": 0.06249999999999997
+    },
+    {
+     "threshold": 0.85,
+     "f1": 0.8933,
+     "precision": 0.9982153480071386,
+     "recall": 0.8082851637764933,
+     "day": {
+      "p_detect": 0.9748603351955307,
+      "false_alarms": 1,
+      "false_per_km": 0.06249999999999997,
+      "track_km": 16.0
+     },
+     "worst_false_per_km": 0.06249999999999997
+    },
+    {
+     "threshold": 0.9,
+     "f1": 0.8558,
+     "precision": 0.9980744544287549,
+     "recall": 0.7490366088631984,
+     "day": {
+      "p_detect": 0.9692737430167597,
+      "false_alarms": 1,
+      "false_per_km": 0.06249999999999997,
+      "track_km": 16.0
+     },
+     "worst_false_per_km": 0.06249999999999997
+    }
+   ],
+   "val": {
+    "day": {
+     "frames": 840,
+     "targets": 2076,
+     "tp": 2041,
+     "fp": 16,
+     "fn": 35,
+     "precision": 0.9922216820612543,
+     "recall": 0.983140655105973,
+     "f1": 0.9876602951850956,
+     "fp_per_frame": 0.01904761904761905,
+     "ap50": 0.993235370306685,
+     "legs": 40,
+     "track_km": 16.0,
+     "passes": 358,
+     "seen": 354,
+     "p_detect": 0.9888268156424581,
+     "false_alarms": 2,
+     "false_per_km": 0.12499999999999994,
+     "false_alarms_single_frame": 12,
+     "false_per_km_single_frame": 0.7499999999999997,
+     "false_per_km_95ci": [
+      0.014,
+      0.451
+     ],
+     "false_alarms_by_ground": {
+      "open_water": 2
+     },
+     "alarms_on_real_boats": 1
+    },
+    "evening": {
+     "frames": 840,
+     "targets": 1544,
+     "tp": 1457,
+     "fp": 3913,
+     "fn": 87,
+     "precision": 0.2713221601489758,
+     "recall": 0.9436528497409327,
+     "f1": 0.4214636968469772,
+     "fp_per_frame": 4.658333333333333,
+     "ap50": 0.40002883471922274,
+     "legs": 40,
+     "track_km": 16.0,
+     "passes": 276,
+     "seen": 262,
+     "p_detect": 0.9492753623188406,
+     "false_alarms": 567,
+     "false_per_km": 35.437499999999986,
+     "false_alarms_single_frame": 728,
+     "false_per_km_single_frame": 45.49999999999998,
+     "false_per_km_95ci": [
+      32.58,
+      38.478
+     ],
+     "false_alarms_by_ground": {
+      "open_water": 448,
+      "painted": 95,
+      "bright_patch": 23,
+      "land": 1
+     },
+     "alarms_on_real_boats": 3
+    }
+   },
+   "test": {
+    "day": {
+     "frames": 1260,
+     "targets": 2537,
+     "tp": 2493,
+     "fp": 32,
+     "fn": 44,
+     "precision": 0.9873267326732673,
+     "recall": 0.9826566811194324,
+     "f1": 0.9849861714737258,
+     "fp_per_frame": 0.025396825396825397,
+     "ap50": 0.9956591091776512,
+     "legs": 60,
+     "track_km": 24.0,
+     "passes": 425,
+     "seen": 424,
+     "p_detect": 0.9976470588235294,
+     "false_alarms": 5,
+     "false_per_km": 0.2083333333333335,
+     "false_alarms_single_frame": 21,
+     "false_per_km_single_frame": 0.8750000000000008,
+     "false_per_km_95ci": [
+      0.067,
+      0.486
+     ],
+     "false_alarms_by_ground": {
+      "open_water": 4,
+      "land": 1
+     },
+     "alarms_on_real_boats": 2,
+     "breakdown": {
+      "agl<50": {
+       "frames": 168,
+       "targets": 140,
+       "precision": 0.9315068493150684,
+       "recall": 0.9714285714285714,
+       "ap50": 0.9825557269936875,
+       "p_detect": 0.9777777777777777,
+       "passes": 45,
+       "track_km": 3.2,
+       "false_alarms": 1,
+       "false_per_km": 0.3125,
+       "false_per_km_95ci": [
+        0.004,
+        1.739
+       ],
+       "false_alarms_by_ground": {
+        "open_water": 1
+       },
+       "alarms_on_real_boats": 1
+      },
+      "agl50-72": {
+       "frames": 483,
+       "targets": 766,
+       "precision": 0.9856584093872229,
+       "recall": 0.9869451697127938,
+       "ap50": 0.995213301172555,
+       "p_detect": 1.0,
+       "passes": 150,
+       "track_km": 9.2,
+       "false_alarms": 4,
+       "false_per_km": 0.43478260869565205,
+       "false_per_km_95ci": [
+        0.117,
+        1.113
+       ],
+       "false_alarms_by_ground": {
+        "open_water": 3,
+        "land": 1
+       },
+       "alarms_on_real_boats": 0
+      },
+      "agl>=72": {
+       "frames": 609,
+       "targets": 1631,
+       "precision": 0.9931761786600496,
+       "recall": 0.9816063764561619,
+       "ap50": 0.9971511974889725,
+       "p_detect": 1.0,
+       "passes": 230,
+       "track_km": 11.6,
+       "false_alarms": 0,
+       "false_per_km": 0.0,
+       "false_per_km_95ci": [
+        0.0,
+        0.316
+       ],
+       "false_alarms_by_ground": {},
+       "alarms_on_real_boats": 1
+      },
+      "agl>=50": {
+       "frames": 1092,
+       "targets": 2397,
+       "precision": 0.9907524169819252,
+       "recall": 0.9833124739257405,
+       "ap50": 0.9964668956149605,
+       "p_detect": 1.0,
+       "passes": 380,
+       "track_km": 20.8,
+       "false_alarms": 4,
+       "false_per_km": 0.1923076923076924,
+       "false_per_km_95ci": [
+        0.052,
+        0.492
+       ],
+       "false_alarms_by_ground": {
+        "open_water": 3,
+        "land": 1
+       },
+       "alarms_on_real_boats": 1
+      },
+      "over_marina": {
+       "frames": 567,
+       "targets": 948,
+       "precision": 0.9756613756613757,
+       "recall": 0.9725738396624473,
+       "p_detect": 0.9940119760479041,
+       "track_km": 10.8,
+       "false_alarms": 3,
+       "false_per_km": 0.2777777777777777,
+       "false_alarms_by_ground": {
+        "open_water": 2,
+        "land": 1
+       }
+      },
+      "open_water_scenes": {
+       "frames": 693,
+       "targets": 1589,
+       "precision": 0.9943037974683544,
+       "recall": 0.9886721208307111,
+       "p_detect": 1.0,
+       "track_km": 13.2,
+       "false_alarms": 2,
+       "false_per_km": 0.15151515151515144,
+       "false_alarms_by_ground": {
+        "open_water": 2
+       }
+      }
+     }
+    },
+    "evening": {
+     "frames": 1260,
+     "targets": 1960,
+     "tp": 1791,
+     "fp": 4437,
+     "fn": 169,
+     "precision": 0.2875722543352601,
+     "recall": 0.9137755102040817,
+     "f1": 0.43746946751343424,
+     "fp_per_frame": 3.5214285714285714,
+     "ap50": 0.43035402018523583,
+     "legs": 60,
+     "track_km": 24.0,
+     "passes": 351,
+     "seen": 326,
+     "p_detect": 0.9287749287749287,
+     "false_alarms": 723,
+     "false_per_km": 30.12500000000003,
+     "false_alarms_single_frame": 955,
+     "false_per_km_single_frame": 39.7916666666667,
+     "false_per_km_95ci": [
+      27.969,
+      32.403
+     ],
+     "false_alarms_by_ground": {
+      "open_water": 570,
+      "land": 6,
+      "painted": 78,
+      "bright_patch": 69
+     },
+     "alarms_on_real_boats": 19,
+     "breakdown": {
+      "agl<50": {
+       "frames": 252,
+       "targets": 210,
+       "precision": 0.17235188509874327,
+       "recall": 0.9142857142857143,
+       "ap50": 0.20900529938992157,
+       "p_detect": 0.9152542372881356,
+       "passes": 59,
+       "track_km": 4.8,
+       "false_alarms": 144,
+       "false_per_km": 30.0,
+       "false_per_km_95ci": [
+        25.3,
+        35.32
+       ],
+       "false_alarms_by_ground": {
+        "land": 2,
+        "open_water": 117,
+        "painted": 9,
+        "bright_patch": 16
+       },
+       "alarms_on_real_boats": 6
+      },
+      "agl50-72": {
+       "frames": 462,
+       "targets": 547,
+       "precision": 0.23937677053824363,
+       "recall": 0.926873857404022,
+       "ap50": 0.42571681801062417,
+       "p_detect": 0.9181818181818182,
+       "passes": 110,
+       "track_km": 8.8,
+       "false_alarms": 277,
+       "false_per_km": 31.47727272727272,
+       "false_per_km_95ci": [
+        27.879,
+        35.411
+       ],
+       "false_alarms_by_ground": {
+        "open_water": 226,
+        "bright_patch": 20,
+        "painted": 30,
+        "land": 1
+       },
+       "alarms_on_real_boats": 5
+      },
+      "agl>=72": {
+       "frames": 546,
+       "targets": 1203,
+       "precision": 0.3644859813084112,
+       "recall": 0.9077306733167082,
+       "ap50": 0.5335990241843908,
+       "p_detect": 0.9395604395604396,
+       "passes": 182,
+       "track_km": 10.4,
+       "false_alarms": 302,
+       "false_per_km": 29.038461538461526,
+       "false_per_km_95ci": [
+        25.855,
+        32.505
+       ],
+       "false_alarms_by_ground": {
+        "open_water": 227,
+        "bright_patch": 33,
+        "painted": 39,
+        "land": 3
+       },
+       "alarms_on_real_boats": 8
+      },
+      "agl>=50": {
+       "frames": 1008,
+       "targets": 1750,
+       "precision": 0.3126710989440751,
+       "recall": 0.9137142857142857,
+       "ap50": 0.48645965197396773,
+       "p_detect": 0.9315068493150684,
+       "passes": 292,
+       "track_km": 19.2,
+       "false_alarms": 579,
+       "false_per_km": 30.156250000000007,
+       "false_per_km_95ci": [
+        27.75,
+        32.716
+       ],
+       "false_alarms_by_ground": {
+        "open_water": 453,
+        "bright_patch": 53,
+        "painted": 69,
+        "land": 4
+       },
+       "alarms_on_real_boats": 13
+      },
+      "over_marina": {
+       "frames": 819,
+       "targets": 1133,
+       "precision": 0.23871733966745842,
+       "recall": 0.8870255957634599,
+       "p_detect": 0.8960396039603961,
+       "track_km": 15.6,
+       "false_alarms": 523,
+       "false_per_km": 33.52564102564101,
+       "false_alarms_by_ground": {
+        "land": 5,
+        "open_water": 386,
+        "painted": 77,
+        "bright_patch": 55
+       }
+      },
+      "open_water_scenes": {
+       "frames": 441,
+       "targets": 827,
+       "precision": 0.38949454905847375,
+       "recall": 0.9504232164449818,
+       "p_detect": 0.9731543624161074,
+       "track_km": 8.4,
+       "false_alarms": 200,
+       "false_per_km": 23.809523809523803,
+       "false_alarms_by_ground": {
+        "open_water": 184,
+        "land": 1,
+        "bright_patch": 14,
+        "painted": 1
+       }
+      }
+     }
+    }
+   },
+   "test_at_best_f1": {
+    "day": {
+     "threshold": 0.3,
+     "precision": 0.9827923347673054,
+     "recall": 0.9905400078833267,
+     "p_detect": 0.9976470588235294,
+     "false_per_km": 0.2500000000000002
+    },
+    "evening": {
+     "threshold": 0.3,
+     "precision": 0.258718457612702,
+     "recall": 0.9311224489795918,
+     "p_detect": 0.9344729344729344,
+     "false_per_km": 33.333333333333364
+    }
+   }
+  }
+ }
+}

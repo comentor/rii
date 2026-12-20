@@ -1,0 +1,469 @@
+{
+  "n": 1,
+  "kind": "code",
+  "artifact": "c242847b00eb83f0",
+  "project": "payloads/brain-v2",
+  "started": 1797727649.651259,
+  "finished": 1797727763.353009,
+  "waves": [
+    1,
+    3
+  ],
+  "preflight": "green",
+  "preflight_checks": [
+    {
+      "name": "airborne_min",
+      "value": 1.0,
+      "min": 1.0,
+      "max": null,
+      "verdict": "green",
+      "required": true
+    },
+    {
+      "name": "auction_conflicts",
+      "value": 0.0,
+      "min": null,
+      "max": 0.0,
+      "verdict": "green",
+      "required": true
+    },
+    {
+      "name": "empty_battery_landings",
+      "value": 0.0,
+      "min": null,
+      "max": 0.0,
+      "verdict": "green",
+      "required": true
+    },
+    {
+      "name": "false_alarms",
+      "value": null,
+      "min": null,
+      "max": 2.0,
+      "verdict": "skipped",
+      "required": false
+    },
+    {
+      "name": "golden_match",
+      "value": null,
+      "min": 1.0,
+      "max": null,
+      "verdict": "skipped",
+      "required": false
+    },
+    {
+      "name": "min_landing_charge",
+      "value": 0.192,
+      "min": 0.18,
+      "max": null,
+      "verdict": "green",
+      "required": true
+    },
+    {
+      "name": "model_latency_ms",
+      "value": null,
+      "min": null,
+      "max": 50.0,
+      "verdict": "skipped",
+      "required": false
+    },
+    {
+      "name": "return_cost_error",
+      "value": 0.0078,
+      "min": null,
+      "max": 0.025,
+      "verdict": "green",
+      "required": true
+    },
+    {
+      "name": "sector_age_p95",
+      "value": 1800.0,
+      "min": null,
+      "max": 1800.0,
+      "verdict": "green",
+      "required": true
+    }
+  ],
+  "steps": [
+    {
+      "at": 1797727649.65178,
+      "device": "",
+      "what": "rollout 1: code c242847b00eb83f0, waves [1, 3]",
+      "kind": "rollout.start"
+    },
+    {
+      "at": 1797727649.653094,
+      "device": "",
+      "what": "pre-flight in the twin, 3 seeds, 27 runs:",
+      "kind": "preflight.start"
+    },
+    {
+      "at": 1797727649.653269,
+      "device": "",
+      "what": "  canary layout  fleet v2,v1,v1,v1 (the candidate flies as drone 1), wind [-4.0, -3.0] gust 1.5"
+    },
+    {
+      "at": 1797727649.653386,
+      "device": "",
+      "what": "  stress         the whole fleet on v2 under a steady 5 m/s from 8 compass points, gust 0.5, every drone judged"
+    },
+    {
+      "at": 1797727650.91185,
+      "device": "",
+      "what": "pre-flight green on all 27 runs; worst: airborne_min 1 · auction_conflicts 0 · empty_battery_landings 0 · min_landing_charge 0.192 · return_cost_error 0.0078 · sector_age_p95 1800",
+      "kind": "preflight.green"
+    },
+    {
+      "at": 1797727650.922143,
+      "device": "hub-beach",
+      "what": "release stored in the hub's cache (it holds 1 release(s), 0 model(s), 4096 bytes)",
+      "kind": "hub.cached"
+    },
+    {
+      "at": 1797727650.933985,
+      "device": "hub-hill",
+      "what": "release stored in the hub's cache (it holds 1 release(s), 0 model(s), 4096 bytes)",
+      "kind": "hub.cached"
+    },
+    {
+      "at": 1797727653.994177,
+      "device": "",
+      "what": "wave 1 of 2: d1",
+      "kind": "wave.start"
+    },
+    {
+      "at": 1797727654.013605,
+      "device": "d1",
+      "what": "desired generation 1 written to 2 hub(s): release c242847b00eb83f0, model —",
+      "kind": "release.desired"
+    },
+    {
+      "at": 1797727711.784056,
+      "device": "d1",
+      "what": "fetched c242847b00eb83f0 from hub-beach (4096 bytes, 0 ms)",
+      "kind": "release.fetch"
+    },
+    {
+      "at": 1797727711.785604,
+      "device": "d1",
+      "what": "reconciled on the pad → code c242847b00eb83f0 (generation 1)",
+      "kind": "device.updated"
+    },
+    {
+      "at": 1797727711.786542,
+      "device": "d1",
+      "what": "the payload runs on backend kinematic · brain 0.1.0",
+      "kind": "health.libs"
+    },
+    {
+      "at": 1797727711.787337,
+      "device": "d1",
+      "what": "the payload says: the real brain (v2-stale-greedy, kinematic body); numbers from this drone's view of the fleet",
+      "kind": "health.note"
+    },
+    {
+      "at": 1797727711.787854,
+      "device": "d1",
+      "what": "skipped (the report has no such number): false_alarms, golden_match, model_latency_ms"
+    },
+    {
+      "at": 1797727711.788925,
+      "device": "d1",
+      "what": "health green after sortie 1: airborne_min 2 · auction_conflicts 0 · empty_battery_landings 0 · min_landing_charge 0.214 · return_cost_error -0.0139 · sector_age_p95 913.9",
+      "kind": "health.green"
+    },
+    {
+      "at": 1797727711.789416,
+      "device": "",
+      "what": "wave 2 of 2: d2, d3, d4",
+      "kind": "wave.start"
+    },
+    {
+      "at": 1797727711.813334,
+      "device": "d2",
+      "what": "desired generation 1 written to 2 hub(s): release c242847b00eb83f0, model —",
+      "kind": "release.desired"
+    },
+    {
+      "at": 1797727711.833922,
+      "device": "d3",
+      "what": "desired generation 1 written to 2 hub(s): release c242847b00eb83f0, model —",
+      "kind": "release.desired"
+    },
+    {
+      "at": 1797727711.853821,
+      "device": "d4",
+      "what": "desired generation 1 written to 2 hub(s): release c242847b00eb83f0, model —",
+      "kind": "release.desired"
+    },
+    {
+      "at": 1797727761.356757,
+      "device": "d2",
+      "what": "fetched c242847b00eb83f0 from hub-beach (4096 bytes, 1 ms)",
+      "kind": "release.fetch"
+    },
+    {
+      "at": 1797727761.359037,
+      "device": "d2",
+      "what": "reconciled on the pad → code c242847b00eb83f0 (generation 1)",
+      "kind": "device.updated"
+    },
+    {
+      "at": 1797727761.360396,
+      "device": "d2",
+      "what": "the payload runs on backend kinematic · brain 0.1.0",
+      "kind": "health.libs"
+    },
+    {
+      "at": 1797727761.361759,
+      "device": "d2",
+      "what": "the payload says: the real brain (v2-stale-greedy, kinematic body); numbers from this drone's view of the fleet",
+      "kind": "health.note"
+    },
+    {
+      "at": 1797727761.36443,
+      "device": "d2",
+      "what": "skipped (the report has no such number): false_alarms, golden_match, model_latency_ms"
+    },
+    {
+      "at": 1797727761.365474,
+      "device": "d2",
+      "what": "health green after sortie 1: airborne_min 3 · auction_conflicts 0 · empty_battery_landings 0 · min_landing_charge 0.205 · return_cost_error -0.0054 · sector_age_p95 828.6",
+      "kind": "health.green"
+    },
+    {
+      "at": 1797727761.377372,
+      "device": "d3",
+      "what": "fetched c242847b00eb83f0 from hub-hill (4096 bytes, 0 ms)",
+      "kind": "release.fetch"
+    },
+    {
+      "at": 1797727761.379167,
+      "device": "d3",
+      "what": "reconciled on the pad → code c242847b00eb83f0 (generation 1)",
+      "kind": "device.updated"
+    },
+    {
+      "at": 1797727761.380744,
+      "device": "d3",
+      "what": "the payload runs on backend kinematic · brain 0.1.0",
+      "kind": "health.libs"
+    },
+    {
+      "at": 1797727761.382859,
+      "device": "d3",
+      "what": "the payload says: the real brain (v2-stale-greedy, kinematic body); numbers from this drone's view of the fleet",
+      "kind": "health.note"
+    },
+    {
+      "at": 1797727761.384534,
+      "device": "d3",
+      "what": "skipped (the report has no such number): false_alarms, golden_match, model_latency_ms"
+    },
+    {
+      "at": 1797727761.386241,
+      "device": "d3",
+      "what": "health green after sortie 1: airborne_min 3 · auction_conflicts 0 · empty_battery_landings 0 · min_landing_charge 0.205 · return_cost_error -0.0052 · sector_age_p95 879.8",
+      "kind": "health.green"
+    },
+    {
+      "at": 1797727761.388248,
+      "device": "d4",
+      "what": "fetched c242847b00eb83f0 from hub-hill (4096 bytes, 9 ms)",
+      "kind": "release.fetch"
+    },
+    {
+      "at": 1797727761.38857,
+      "device": "d4",
+      "what": "reconciled on the pad → code c242847b00eb83f0 (generation 1)",
+      "kind": "device.updated"
+    },
+    {
+      "at": 1797727761.388781,
+      "device": "d4",
+      "what": "the payload runs on backend kinematic · brain 0.1.0",
+      "kind": "health.libs"
+    },
+    {
+      "at": 1797727761.388978,
+      "device": "d4",
+      "what": "the payload says: the real brain (v2-stale-greedy, kinematic body); numbers from this drone's view of the fleet",
+      "kind": "health.note"
+    },
+    {
+      "at": 1797727761.389205,
+      "device": "d4",
+      "what": "skipped (the report has no such number): false_alarms, golden_match, model_latency_ms"
+    },
+    {
+      "at": 1797727761.389539,
+      "device": "d4",
+      "what": "health green after sortie 1: airborne_min 3 · auction_conflicts 0 · empty_battery_landings 0 · min_landing_charge 0.239 · return_cost_error -0.0073 · sector_age_p95 773.8",
+      "kind": "health.green"
+    },
+    {
+      "at": 1797727761.41126,
+      "device": "d1",
+      "what": "desired generation 2 written to 2 hub(s): release c242847b00eb83f0, model —",
+      "kind": "release.desired"
+    },
+    {
+      "at": 1797727761.4313,
+      "device": "d2",
+      "what": "desired generation 2 written to 2 hub(s): release c242847b00eb83f0, model —",
+      "kind": "release.desired"
+    },
+    {
+      "at": 1797727761.450233,
+      "device": "d3",
+      "what": "desired generation 2 written to 2 hub(s): release c242847b00eb83f0, model —",
+      "kind": "release.desired"
+    },
+    {
+      "at": 1797727761.469159,
+      "device": "d4",
+      "what": "desired generation 2 written to 2 hub(s): release c242847b00eb83f0, model —",
+      "kind": "release.desired"
+    },
+    {
+      "at": 1797727761.46962,
+      "device": "",
+      "what": "rollout green: the whole fleet is on the new artifact",
+      "kind": "rollout.green"
+    }
+  ],
+  "verdict": "green",
+  "reason": null,
+  "canary": "d1",
+  "canary_checks": [
+    {
+      "name": "airborne_min",
+      "value": 2.0,
+      "min": 1.0,
+      "max": null,
+      "verdict": "green",
+      "required": true
+    },
+    {
+      "name": "auction_conflicts",
+      "value": 0.0,
+      "min": null,
+      "max": 0.0,
+      "verdict": "green",
+      "required": true
+    },
+    {
+      "name": "empty_battery_landings",
+      "value": 0.0,
+      "min": null,
+      "max": 0.0,
+      "verdict": "green",
+      "required": true
+    },
+    {
+      "name": "false_alarms",
+      "value": null,
+      "min": null,
+      "max": 2.0,
+      "verdict": "skipped",
+      "required": false
+    },
+    {
+      "name": "golden_match",
+      "value": null,
+      "min": 1.0,
+      "max": null,
+      "verdict": "skipped",
+      "required": false
+    },
+    {
+      "name": "min_landing_charge",
+      "value": 0.214,
+      "min": 0.18,
+      "max": null,
+      "verdict": "green",
+      "required": true
+    },
+    {
+      "name": "model_latency_ms",
+      "value": null,
+      "min": null,
+      "max": 50.0,
+      "verdict": "skipped",
+      "required": false
+    },
+    {
+      "name": "return_cost_error",
+      "value": -0.0139,
+      "min": null,
+      "max": 0.025,
+      "verdict": "green",
+      "required": true
+    },
+    {
+      "name": "sector_age_p95",
+      "value": 913.9,
+      "min": null,
+      "max": 1800.0,
+      "verdict": "green",
+      "required": true
+    }
+  ],
+  "devices": [
+    {
+      "device": "d1",
+      "generation": 2,
+      "desired_release": "c242847b00eb83f0",
+      "desired_model": null,
+      "actual_release": "c242847b00eb83f0",
+      "actual_model": null,
+      "state": "converged",
+      "reason": null,
+      "last_seen": 1797727762.292752,
+      "fetched_from": "hub-beach",
+      "held": null
+    },
+    {
+      "device": "d2",
+      "generation": 2,
+      "desired_release": "c242847b00eb83f0",
+      "desired_model": null,
+      "actual_release": "c242847b00eb83f0",
+      "actual_model": null,
+      "state": "converged",
+      "reason": null,
+      "last_seen": 1797727763.156142,
+      "fetched_from": "hub-beach",
+      "held": null
+    },
+    {
+      "device": "d3",
+      "generation": 2,
+      "desired_release": "c242847b00eb83f0",
+      "desired_model": null,
+      "actual_release": "c242847b00eb83f0",
+      "actual_model": null,
+      "state": "converged",
+      "reason": null,
+      "last_seen": 1797727762.623093,
+      "fetched_from": "hub-hill",
+      "held": null
+    },
+    {
+      "device": "d4",
+      "generation": 2,
+      "desired_release": "c242847b00eb83f0",
+      "desired_model": null,
+      "actual_release": "c242847b00eb83f0",
+      "actual_model": null,
+      "state": "converged",
+      "reason": null,
+      "last_seen": 1797727763.131009,
+      "fetched_from": "hub-hill",
+      "held": null
+    }
+  ],
+  "sortie_timeout_seconds": 150,
+  "install_timeout_seconds": null,
+  "dock_timeout_seconds": 90
+}
