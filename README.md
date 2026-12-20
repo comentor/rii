@@ -28,17 +28,17 @@ pixi run demo-three down # stops the agents
 pixi run ui --fresh      # the same kind of fleet on a map, with a replay of a twin run
 ```
 
-The first run compiles the Rust workspace (several minutes; network needed). `demo-three` then takes 7 to 8 minutes: 433 s
-in the latest run, 411 to 504 s in four earlier ones (`docs/brain.md`, "What the seven rollouts of demo-three gave"). It
-prints a table of the verdict each rollout got against the one expected, and exits 1 if any differs. In the latest run all
-seven matched. The records of five of them are in [`docs/evidence/demo-three/`](docs/evidence/demo-three); the other two and
-the run's log hold a home directory path and are not published.
+The first run compiles the Rust workspace (several minutes; network needed). `demo-three` then takes 8 to 9 minutes: 472, 520 and 513 s
+in three runs of the current tree on a Mac (logs not in the repo). It prints a table of the verdict each rollout got against
+the one expected, and exits 1 if any differs; in all three runs all seven matched. Records of five rollouts of an earlier run
+(433 s, before the model packages: a model file instead of a package) are in [`docs/evidence/demo-three/`](docs/evidence/demo-three);
+the other two and the logs hold a home directory path and are not published.
 
 What is real and what is not:
 
 | Part | Real software | Simulated world | Stand-in | Measured | Not run |
 |---|---|---|---|---|---|
-| Fleet manager: CLI, agents, hubs, pull rollouts, rollback | real processes, HTTP, `pixi install --locked` | | | `pixi run test`: 280 passed in 924 s, one run on a Mac (log not in the repo) | any device that is not a laptop |
+| Fleet manager: CLI, agents, hubs, pull rollouts, rollback | real processes, HTTP, `pixi install --locked` | | | `pixi run test`: 283 Rust tests passed in 904 s, one run on a Mac (log not in the repo) | any device that is not a laptop |
 | The brain: auctions, energy rule, Zenoh | one process per drone | kinematic body; battery and wind are the twin's | | three drones in PX4 SITL for 15 min, once (`docs/brain.md`, "What the box runs showed") | longer runs, more than three drones |
 | Pre-flight | the twin, own code | wind, boats, mail loss | its boat detector draws from measured rates | `the_stress_scenario_catches_v3_and_passes_v2_and_v1` | |
 | Boat detector network (1.86 M parameters) | trained from scratch | Gazebo frames only | | [`docs/evidence/detector/`](docs/evidence/detector) | any real camera |
@@ -77,19 +77,22 @@ Side explorations (each works on its own):
 
 This section is the only place in the README that describes them. `demo-three` ships:
 
-- **Model layer.** `boat-good` (rolled out, green) and `boat-evening-blind` (rolled back by the canary's health gate: its
-  evening false-alarm rate is over the bound). A model file (`payloads/models/*.toml`) holds the measured rates; the canary's
-  brain flies those rates over the twin's boats. The ONNX network is not what the canary flies. No pre-flight; rollback is a
-  swap back to the previous model.
-- **Environment layer.** Three `perception-ort*` releases, each with its own `pixi.lock`: onnxruntime 1.31 and 1.32 go green;
-  a bad lock (1.20, which cannot load the model's opset) fails to start and is rolled back. The model inside is a 3 KB ONNX
-  stand-in with random weights: it tests the environment update, not detection.
+- **Model layer.** `boat-good` (package 2.0.0, rolled out, green) and `boat-evening-blind` (package 1.0.0, rolled back by the
+  canary's health gate: `false_alarms` 24, 22 and 22 in three runs, the bound is 2). Each is a conda package
+  (`boat-detector-model`, built by `scripts/model-packages.sh`) holding the real ONNX network and a `model.toml` of measured
+  rates. A drone installs it with pixi and checks the network's SHA-256, but does not run it in flight: the alarms a brain
+  raises are still drawn from the rates in `model.toml`. This is the one stand-in left in the model layer. No pre-flight;
+  rollback is a swap back to the previous model.
+- **Environment layer.** Three `perception-ort*` releases, each with its own `pixi.lock`, run the real detector network on four
+  golden frames: onnxruntime 1.31 and 1.32 go green (`model_latency_ms` p95 15.5 to 39.6 ms in three runs, one 70.5 ms, against
+  a bound of 100); `perception-ort111` (onnxruntime 1.11, from 2022, does not know the network's
+  opset 17) does not start ("the new payload is not running (exit status: 1)") and is rolled back.
 
 All three layers of a rollout:
 
 | Layer | What is shipped | How it is applied | Rollback |
 |---|---|---|---|
-| **Model** | A model file with its own history (`payloads/models/*.toml`). The code release does not change. | No pre-flight. The canary's brain flies it over the twin's boats, in the light the policy names (evening). | The drone swaps back to the previous model. |
+| **Model** | A model package (`scripts/model-packages.sh`) or a detector config (`payloads/models/*.toml`), with its own history. The code release does not change. | No pre-flight. The canary's brain flies it over the twin's boats, in the light the policy names (evening). | The drone swaps back to the previous model. |
 | **Brain code** | A release whose `brain.toml` has `logic = "v1"`, `"v2"` or `"v3"`. | A pre-flight in the twin: a canary layout, and the whole fleet under 8 wind headings. A red seed stops the rollout before any drone is touched. Then waves. | The drone restarts the previous release folder. |
 | **Environment** | A release with a `pixi.lock`. | `pixi install --locked --no-ref-links` into the release's own folder while the old payload keeps running, then a switch. A lock that does not match the manifest is refused. | The previous folder restarts with its saved activation. No pixi call, no network. |
 
@@ -100,11 +103,11 @@ Requirements: [pixi](https://pixi.sh) 0.84.2 or newer; a network on the first ru
 Windows use WSL2 (the repository uses symlinks). `pixi task list` describes every task.
 
 ```
-pixi run test            # whole workspace: 924 s, 280 passed in the latest run; 833 and 840 s in two earlier ones
+pixi run test            # whole workspace: 904 s, 283 Rust tests passed in the latest run (about 660 s of it `story.rs`)
 pixi run test-payloads   # health reports of the perception payloads, the detector scripts that need no torch (seconds)
 pixi run start           # 2 hubs, 4 drones, real brains over Zenoh, mission control on http://127.0.0.1:7800 (`start down` stops)
 pixi run demo-local      # the longer tour of rollouts
-pixi run rii rollout payloads/brain-v2 --model payloads/models/boat-good.toml --waves 1,3
+pixi run rii rollout payloads/brain-v2 --model out/model-packages/channel/noarch/boat-detector-model-2.0.0-0.conda --waves 1,3   # after bash scripts/model-packages.sh
 pixi run rii preflight payloads/brain-v3 --seeds 1-20     # the pre-flight alone, no fleet
 pixi run twin --fleet v2,v2,v2,v2 --wind -4,-3 --gust 1.5 --minutes 30 --out out/twin
 ```
