@@ -194,7 +194,7 @@ async fn main() {
 
 /// The pre-flight of a project, seed by seed: what a rollout of it would decide, and why.
 fn preflight_table(project: &std::path::Path, seeds: Option<String>, drones: usize, twin: Option<PathBuf>, site: PathBuf) -> Result<()> {
-    let m = read_project(project)?;
+    let m = rii::read_release(project)?;
     let pf = m.preflight.clone().ok_or_else(|| anyhow!("{} has no [preflight]", project.display()))?;
     let seeds = match seeds {
         Some(s) => parse_seeds(&s)?,

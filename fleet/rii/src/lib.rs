@@ -645,6 +645,26 @@ pub struct SceneResult {
     pub red: Option<String>,
 }
 
+/// The project as `rii_proto::read_project` reads it, plus ONE source for the twin logic the pre-flight flies: the
+/// `logic` of the release's own `brain.toml`, which is what the drones run. A `candidate` in `[tool.rii.preflight]`
+/// is redundant; if it is there and differs from `logic`, the release is refused, naming both, before anything is
+/// flown or installed. A project without a `brain.toml` keeps the `candidate` it names (a twin run of a logic that
+/// is not shipped as a brain is the pre-flight's own business).
+pub fn read_release(dir: &std::path::Path) -> Result<rii_proto::Manifest> {
+    let mut m = read_project(dir)?;
+    let path = dir.join("brain.toml");
+    let Ok(text) = std::fs::read_to_string(&path) else { return Ok(m) };
+    let brain: toml::Value = toml::from_str(&text).with_context(|| format!("{} is not valid TOML", path.display()))?;
+    let Some(logic) = brain.get("logic").and_then(|v| v.as_str()) else { return Ok(m) };
+    if let Some(pf) = m.preflight.as_mut() {
+        if let Some(c) = pf.candidate.as_deref().filter(|c| *c != logic) {
+            bail!("{}: [tool.rii.preflight] candidate = \"{c}\", but {} says logic = \"{logic}\": the pre-flight must fly the logic the drones run; remove `candidate` (it is taken from brain.toml) or make them equal", dir.join("pixi.toml").display(), path.display());
+        }
+        pf.candidate = Some(logic.to_string());
+    }
+    Ok(m)
+}
+
 /// The pre-flight's runs for these seeds: on each, the canary layout (the candidate as drone
 /// `canary`, the baseline on the rest, in the pre-flight's wind), and — with `[preflight.stress]` —
 /// the whole fleet on the candidate under a steady wind from every stress compass point, every drone
@@ -945,7 +965,7 @@ pub async fn rollout(fleet: &Fleet, opts: &RolloutOpts) -> Result<Record> {
 async fn rollout_run(run: &mut Run<'_>, opts: &RolloutOpts) -> Result<()> {
     let fleet = run.fleet;
     let n = run.rec.n;
-    let mut cfg = read_project(&opts.payload)?;
+    let mut cfg = read_release(&opts.payload)?;
     let drones = fleet.drones();
     if drones.is_empty() {
         bail!("the fleet has no drones");

@@ -23,7 +23,7 @@ require = ["min_landing_charge", "return_cost_error", "airborne_min", "auction_c
 [tool.rii.files]
 include = ["brain.toml"]
 
-# The pre-flight in the twin: the candidate flies as the canary, the baseline on the rest.
+# The pre-flight in the twin. The candidate is the `logic` of brain.toml (what the drones run); it flies as the
+# canary, `baseline` on the rest. A `candidate` key here would be redundant, and refused if it differed.
 [tool.rii.preflight]
-candidate = "v1"
 baseline = "v1"

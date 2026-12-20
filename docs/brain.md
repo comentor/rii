@@ -212,7 +212,7 @@ over the three runs. Wall time is from the first line of the rollout to its end,
 Rows 3 to 7 are from the tree before the model packages (a toml model; a 3 KB network in the perception releases; `perception-ort120`
 as the bad one). On the current tree (four runs, `pixi run demo-three`, all seven verdicts as wanted, 472, 520, 513 and 536 s): rows 3 and 4 roll the
 packages 2.0.0 and 1.0.0, the blind model's `false_alarms` are 24, 22, 22 and 18; rows 5 and 6 run the real network on four golden frames,
-`golden_match` 1, `model_latency_ms` p95 15.5 to 39.6 ms in most reads, 70.5 and 69.6 ms once each in two runs (bound 2000; CI machines read 103 to 559 ms); row 7 is `perception-ort111`
+`golden_match` 1, `model_latency_ms` p95 15.5 to 39.6 ms in most reads, 70.5 and 69.6 ms once each in two runs (the bound is in `payloads/fleet-policy.toml`; CI machines read 103 to 559 ms); row 7 is `perception-ort111`
 (onnxruntime 1.11, which does not know opset 17), "the new payload is not running (exit status: 1)". The logs are not in the repo.
 
 The whole demo took 504, 443 and 444 s (with the stand-in `brain-stub`, the same demo took 128 s at the commit before the switch).
@@ -221,7 +221,7 @@ A fourth run, made on the final tree after the payload comments were corrected, 
 What the real brain changes in the numbers, not in the verdicts:
 
 - `boat-evening-blind` raised 22 to 24 false alarms per sortie here (28 and 31 in the two runs of `story.rs`); the stand-in's number
-  was 13.3, from the twin. All of them are far over the bound of 2; only the reason, the name `false_alarms`, is asserted.
+  was 13.3, from the twin. All of them are far over the `false_alarms` bound of the policy; only the reason, the name `false_alarms`, is asserted.
 - The canary's `sector_age_p95` of `boat-good` is 1636–1689, near the ceiling of 1800 that the rolling window sets. `brain-v2`
   reads about 910 after one sortie. The bound `sector_age_p95 ≤ 1800` cannot fail (`payloads/fleet-policy.toml`, "HONEST NOTE").
 - A sortie that ends within 600 sim s of the process start reports no `sector_age_p95`. Over runs 2 to 5 that happened once per run: drone 4's first sortie under
