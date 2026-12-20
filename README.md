@@ -45,7 +45,7 @@ What is real and what is not:
 | Part | Real software | Simulated world | Stand-in | Measured | Not run |
 |---|---|---|---|---|---|
 | Fleet manager: CLI, agents, hubs, pull rollouts, rollback | real processes, HTTP, `pixi install --locked` | | | `pixi run test`: 284 Rust tests passed in 962 s, one run on a Mac (log not in the repo) | any device that is not a laptop |
-| The brain: auctions, energy rule, Zenoh | one process per drone | kinematic body; battery and wind are the twin's | | three drones in PX4 SITL for 15 min, once (`docs/brain.md`, "What the box runs showed") | longer runs, more than three drones |
+| The brain: auctions, energy rule, Zenoh | one process per drone | kinematic body; battery and wind are the twin's | | three drones in PX4 SITL for 15 min, once (`docs/brain.md`, "What the box runs showed"); a rollout over three PX4 SIH drones every night (`docs/brain.md`, "The nightly flight on PX4 SIH") | longer runs, more than three drones |
 | Pre-flight | the twin, own code | the canary layout (the release as one drone, the old logic on the rest) in the policy's wind and gusts, and the whole fleet on the release under a steady wind from each of 8 compass points | | `the_stress_scenario_catches_v3_and_passes_v2_and_v1` | boats (a code release flies none), lost or delayed mail, a killed drone |
 | Boat detector network (1.86 M parameters) | trained from scratch | Gazebo frames only | | [`docs/evidence/detector/`](docs/evidence/detector) | any real camera |
 | Aircraft, camera, flight controller | | PX4 SITL and Gazebo, optional, on a Linux GPU machine | | | any real one |
@@ -73,7 +73,7 @@ Side explorations (each works on its own):
 
 | Exploration | What exists | How far it went | Evidence | Weak |
 |---|---|---|---|---|
-| The real brain | `fleet/brain`: Zenoh peers, auctions, a kinematic or a PX4 body | flies in the demo (kinematic); three drones in PX4 SITL, 15 min, once | `fleet/brain/tests`, `docs/brain.md` | a dead drone's sector is not always retaken |
+| The real brain | `fleet/brain`: Zenoh peers, auctions, a kinematic or a PX4 body | flies in the demo (kinematic); three drones in PX4 SITL, 15 min, once; a nightly rollout over three PX4 SIH drones (`.github/workflows/nightly-sitl.yml`) | `fleet/brain/tests`, `docs/brain.md` | a dead drone's sector is not always retaken |
 | Training the boat detector | `detector/`: capture, label, train, evaluate, export | two models, one recipe, tested on held-out synthetic scenes | [`docs/evidence/detector/`](docs/evidence/detector), `docs/detector.md` | the same coast in train and test; intervals too narrow |
 | PX4 and Gazebo flights | `sim/`, `scripts/swarm-box.sh`, `scripts/fleet-box.sh` | a handful of runs on a Linux GPU machine | `docs/multi-drone-sim.md`, `docs/rii.md` ("On the box") | not a test suite; no wind in Gazebo |
 | Site and patrol design | `patrol/site-bc/`, `sim/world/` | the Nanaimo world from open data | `docs/bc-site.md`, `docs/patrol-design.md` | one site |

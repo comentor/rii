@@ -500,6 +500,70 @@ the agent's `RII_ROOT`; for a conda package, the package's own `model.toml` read
 twin's seeded world. An ONNX detector on camera frames implements the same trait; the drone loop does not
 change. An alarm makes the drone circle over it for 60 s while it is on duty, as in the twin.
 
+## The nightly flight on PX4 SIH
+
+`.github/workflows/nightly-sitl.yml` runs `scripts/sitl-nightly.sh` every night (`schedule`) and on request (`workflow_dispatch`).
+The script flies the real brain on PX4's own physics (SIH, headless, no Gazebo) through a real rollout. Green runs: GREEN_RUNS.
+
+What it does, in order:
+
+1. PX4 v1.17.0 (`sim/sih/PX4_TAG`) is built by `scripts/sitl-px4-build.sh` in the pixi environment `px4` (`pixi run -e px4 sitl-build`).
+   SIH is part of the default `px4_sitl_default` target. Build time, first build with no cache: 175 s (run 50634770796, the
+   `PX4 build` notice). With the ccache cache only: 63 s and 35 s to 39 s in later runs. The cache of the finished build (`out/px4`)
+   is keyed by the tag, the build script and `pixi.lock`; its hit case is CACHE_HIT.
+2. Three PX4 instances start (`px4 -i N`, model `sihsim_quadx`). Drone N is instance N-1, `MAV_SYS_ID` N, the brain listens on UDP
+   14540+N-1 and PX4 sends from 14580+N-1. Each instance starts at the pad slot of its drone in the world file the brain loads
+   (`sim/sih/homes.py`, checked against the world file by `sim/sih/test_homes.py`).
+3. Five `rii-agent` processes and two Zenoh hubs start, then `rii run` installs `payloads/brain-px4-sih` on drones 2 to 4.
+   Every drone's brain is the release's `run.sh` with `--backend px4`.
+4. `rii rollout payloads/brain-px4-sih-high --skip-preflight --wind=0,0 --gust 0` must end green (exit 0). The script then reads the
+   canary's own files: a report of the new release that is not a stub, and the phases takeoff, patrol, return, land, charging in order.
+5. `rii rollout payloads/brain-px4-sih-bad` must end rolled back (exit 4) and the canary must be back on the good release.
+   (The bad release is the brain at a logic version that exits at start; it tests the rollback path, not a PX4 failure.)
+6. The drones are stood down, must be docked, and everything is stopped. On a failure the logs are kept
+   (artifact `sitl-logs`, 14 days) and the key lines are printed as `::error title=...::` annotations; the flight's numbers
+   (PX4 parameters, the phases of each sortie, the rollout verdict) as notices.
+
+What it shows: the brain's PX4 backend takes off, patrols, returns and lands on its pad on a second flight model, and a rollout
+of it ends as it should. What it does not show: nothing in SIH looks at a camera (no detector), nothing blows (no wind in SIH, so
+the runs use `--wind=0,0 --gust 0`), SIH's physics are simple (a flat ground at the home altitude; the brain re-references its height at
+each landing on a pad), the clock is real (the brain refuses `--time-scale` other than 1 on PX4), and the home position is a 32-bit
+float inside PX4, so a drone starts up to about half a metre from the pad centre. The pre-flight is skipped (`--skip-preflight`), as
+for every PX4 release. No other drones than three were flown; the Mac was not flown end to end (see "Run it locally").
+
+### The energy numbers on SIH
+
+The two health numbers that read the brain's energy model, `min_landing_charge` and `return_cost_error`, are not gates of the nightly.
+Cause, found from the code and from runs:
+
+- The charge the brain reports is its own model: it drains with the time spent in the air and the metres climbed
+  (`energy_used` in `fleet/patrol-core/src/lib.rs`). It reads PX4's `BATTERY_STATUS` only with `--px4-battery`, which `app/run.sh`
+  does not pass. PX4's own battery simulator therefore does not matter here. For the record, `px4-param show` in the three instances
+  (notice `PX4 N params` of the run) printed `SIM_BAT_ENABLE 1`, `SIM_BAT_DRAIN 60`, `SIM_BAT_MIN_PCT 50`: PX4's simulated battery
+  empties to half in 60 s, which no model of this brain could match, and it is unused.
+- So the landing charge on SIH is the model's charge after the time PX4 took to fly the sortie. The numbers measure how PX4's timing
+  (climb, a landing slower than the forecast's descent speed) differs from the model, not a battery. The runs show that: with the
+  same 60 m and 75 m releases as the Gazebo demo, `min_landing_charge` fell between 0.176 and 0.224 and the way-home
+  error between 0.0126 and 0.0231, both on the wrong side of their bounds in `payloads/fleet-policy.toml` on some sorties; three rollouts of the good release were red on one drone with 0.176 to 0.178
+  (runs 50637660880, 50639687398 and the run of commit 9390711), one was green (run 50634770796). A gate that flips on the run
+  is no gate. The PX4 descent speed was not measured separately; the phases notice (`sortie phases (s)`) prints it per sortie.
+- The bounds were not changed and the altitudes are those of the Gazebo demo releases. `payloads/fleet-policy-sih.toml` is
+  `payloads/fleet-policy.toml` without those two bounds, and `sim/sih/test_policy.py` fails when anything else differs. The numbers
+  are still reported by the brain and printed.
+
+### Run it locally
+
+With the PX4 tools through pixi (needs a C++ toolchain on the machine; the first build takes a few minutes):
+
+```
+pixi run -e px4 sitl-build                                   # out/px4
+pixi run cargo build --locked --release --manifest-path fleet/Cargo.toml -p brain -p rii-agent -p rii -p twin
+SITL_PORT_BASE=18700 pixi run bash scripts/sitl-nightly.sh   # about 20 minutes; `... down` stops leftovers
+```
+
+`SITL_PORT_BASE` (default 7700) moves all ten ports, which is needed when a fleet already runs on the default ports. Logs: `out/sitl/`.
+The PX4 build was run on macOS (arm64) and on Linux. A full flight was run only in CI.
+
 ## Known gaps
 
 - **px4 backend: flown only on SITL, 15 min, 3 drones** (results and the «not verified» list above). Open: how a

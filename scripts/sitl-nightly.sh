@@ -204,7 +204,7 @@ rc=$?
 tail -n 12 "$OUT/rii-rollout-B.txt"
 [ "$rc" = 0 ] || fail "the rollout of $REL_B was not green (rii exit $rc): $(grep -E '^rollout [0-9]+ → ' "$OUT/rii-rollout-B.txt" | tail -n 1)"
 log "rollout of B: GREEN"
-for n in $DRONES; do notice "d$n phases" "$(python3 "$ROOT/sim/sih/phases.py" "$ST/d$n/work/state.jsonl" | tr '\n' '|')"; done
+notice "sortie phases (s)" "$(for n in $DRONES; do echo "d$n: $(python3 "$ROOT/sim/sih/phases.py" "$ST/d$n/work/state.jsonl" 2> /dev/null | tr '\n' ';')"; done | tr '\n' '|')"
 notice "rollout B" "$(grep -E '^rollout [0-9]+ → ' "$OUT/rii-rollout-B.txt" | tail -n 1) ; d2 phases: $(phases_of 2)"
 
 # the canary flew a real sortie on PX4 and landed on its pad: the proof is in its own files, not in rii's verdict alone

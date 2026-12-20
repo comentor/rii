@@ -15,8 +15,8 @@ waves = [1, 2]
 # must cover waiting for a drone in the air to land AND the sortie that proves the release (rollout 2 of 2026-11-20 ran into 1200 s).
 sortie-timeout-seconds = 900
 dock-timeout-seconds = 900
-policy = "../fleet-policy.toml"
-require = ["min_landing_charge", "return_cost_error", "auction_conflicts"]
+policy = "../fleet-policy-sih.toml"
+require = ["auction_conflicts"]
 
 [tool.rii.files]
 include = ["brain.toml", "app/run.sh", "app/bin", "app/bc.json"]
