@@ -53,6 +53,22 @@ down() {
 evidence() {
   local f n
   echo "::group::the logs of this run ($OUT)"
+  # what each PX4 itself says about its health at this moment (`commander check` lists the failing pre-arm checks)
+  for d in $DRONES; do
+    i=$((d - 1))
+    c=$( (cd "$OUT/px4/$i" 2> /dev/null && "$PX4_BUILD/bin/px4-commander" --instance "$i" check 2>&1 | tr -d '\r' | grep -v '^$' | tail -n 12) 2> /dev/null)
+    [ -n "$c" ] && { echo "--- px4 instance $i: commander check"; echo "$c"; echo "$c" | grep -q FAILED && annotate "px4-$i commander check" "FAILED"; }
+    # an instance that fails its pre-arm check: which flags are set, what the estimator says, and what commander says
+    if echo "$c" | grep -q FAILED; then
+      px() { (cd "$OUT/px4/$i" && "$PX4_BUILD/bin/px4-$1" --instance "$i" "${@:2}" 2>&1 | tr -d '\r') 2> /dev/null; }
+      for m in health_report estimator_status_flags; do
+        x=$(px listener $m | grep -vE 'timestamp|^$|TOPIC|^ *[a-z_]+: 0$|: 0$|: False$' | tr '\n' ' ' | tr -s ' ' | cut -c1-500)
+        echo "--- px4 instance $i: listener $m (nonzero)"; echo "$x"; annotate "px4-$i $m" "$x"
+      done
+      x=$(px commander status | tr '\n' '|' | tr -s ' ' | cut -c1-500); echo "--- px4 instance $i: commander status"; echo "$x"; annotate "px4-$i commander status" "$x"
+      x=$(px ekf2 status | tr '\n' '|' | tr -s ' ' | cut -c1-500); echo "--- px4 instance $i: ekf2 status"; echo "$x"; annotate "px4-$i ekf2 status" "$x"
+    fi
+  done
   for f in "$OUT"/px4-*.log "$OUT"/zhub-*.log "$ST"/*.log "$OUT"/rii-*.txt; do
     [ -f "$f" ] || continue
     n=$(basename "$f")
@@ -60,12 +76,6 @@ evidence() {
     tail -n 25 "$f" | cut -c1-240
     # each distinct line once (a PX4 that refuses to arm repeats one line every second and would hide the cause behind it)
     grep -iE 'panic|error|refus|failsafe|denied|not running|timed out|rolled back|red under|fail|timeout|lost|health' "$f" 2> /dev/null | grep -viE 'rolled out|0 errors' | awk '!seen[$0]++' | tail -n 2 | cut -c1-230 | while IFS= read -r l; do annotate "$n" "$l"; done
-  done
-  # what each PX4 itself says about its health at this moment (`commander check` lists the failing pre-arm checks)
-  for d in $DRONES; do
-    i=$((d - 1))
-    c=$( (cd "$OUT/px4/$i" 2> /dev/null && "$PX4_BUILD/bin/px4-commander" --instance "$i" check 2>&1 | tr -d '\r' | grep -v '^$' | tail -n 12) 2> /dev/null)
-    [ -n "$c" ] && { echo "--- px4 instance $i: commander check"; echo "$c"; annotate "px4-$i commander check" "$(echo "$c" | tr '\n' '|' | cut -c1-600)"; }
   done
   for d in $DRONES; do
     f=$ST/d$d/work/state.jsonl
