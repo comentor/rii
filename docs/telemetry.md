@@ -38,6 +38,7 @@ that *shows* it (the mission-control UI, Rerun bridge). Transport: Zenoh, JSON p
   is `human.*`, not this.
 - `detect.alarm*` carries `data.x`, `data.y` (site frame, m) and, when the publisher knows the truth (the twin),
   `data.boat` (bool); the UI draws it as an alarm mark.
+- Events about trust (`command.refused`, `release.desired_refused`, `release.expired`) carry the reason as the message and never a key or a signature.
 - The rii agents serve these events over HTTP too (`GET /events`, SSE); every interface: docs/interfaces.md.
 
 ## `rii/site` — retained, once

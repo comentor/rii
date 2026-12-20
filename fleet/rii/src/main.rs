@@ -16,7 +16,54 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum PkiCmd {
+    /// Make a new CA in CA_DIR (`ca.crt` and `ca.key`, mode 0600; the key never leaves the operator's machine). Refuses to replace one.
+    Init {
+        ca_dir: PathBuf,
+        /// How long the CA is good for, days
+        #[arg(long, default_value_t = 3650)]
+        days: u32,
+    },
+    /// Make `NAME.crt` and `NAME.key` (and a copy of `ca.crt`) in OUT for each NAME, signed by the CA of CA_DIR.
+    Issue {
+        ca_dir: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        /// A host name or address the device answers to (repeat it); `localhost`, `127.0.0.1` and the name itself are always in
+        #[arg(long = "host")]
+        hosts: Vec<String>,
+        /// How long the certificate is good for, days
+        #[arg(long, default_value_t = 365)]
+        days: u32,
+        #[arg(required = true)]
+        names: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
 enum Cmd {
+    /// Make the operator's key pair: OUT (mode 0600, never in git) signs releases and orders, OUT.pub is what the agents are
+    /// started with (`--operator-keys`). Refuses to write over a key.
+    Keygen {
+        /// Where the private key goes, e.g. out/rii/operator.key
+        out: PathBuf,
+    },
+    /// The fleet's certificates (mutual TLS): `rii pki init CA` makes the CA, `rii pki issue CA --out DIR NAME…` a certificate per
+    /// name (a device's name, or `operator` / `ui`). Run on the machine that holds the CA, which is the operator's.
+    Pki {
+        #[command(subcommand)]
+        cmd: PkiCmd,
+    },
+    /// Write a device's public key into the fleet file, so that its reports are accepted (only from that key). With no
+    /// `--pubkey` the device is asked for its key over the network: compare the fingerprint with the one its agent printed
+    /// when it started; the answer of a network you do not trust proves nothing.
+    Enroll {
+        /// The device name in the fleet file
+        device: String,
+        /// The device's public key (hex), as `rii-agent identity <root>` prints it
+        #[arg(long)]
+        pubkey: Option<String>,
+    },
     /// The fleet at a glance: desired against actual per drone, read through the hubs (a drone is
     /// not asked); `--direct` asks every device itself
     Status {
@@ -378,13 +425,55 @@ fn print_system(r: &rii_proto::system::SystemReport, packages: bool, diff: bool)
 
 async fn real_main() -> Result<()> {
     let cli = Cli::parse();
-    // The pre-flight alone needs no fleet and no token.
+    // The pre-flight alone needs no fleet and no certificate.
     if let Cmd::Preflight { project, seeds, drones, twin, site } = cli.cmd {
         return preflight_table(&project, seeds, drones, twin, site);
     }
+    if let Cmd::Pki { cmd } = &cli.cmd {
+        match cmd {
+            PkiCmd::Init { ca_dir, days } => {
+                rii_tls::Ca::create(ca_dir, *days)?;
+                println!("CA made in {} (ca.crt is public; ca.key stays here)", ca_dir.display());
+            }
+            PkiCmd::Issue { ca_dir, out, hosts, days, names } => {
+                let ca = rii_tls::Ca::load(ca_dir)?;
+                for n in names {
+                    ca.issue(out, n, &rii_tls::Issue { hosts: hosts.clone(), window: None, days: *days })?;
+                    println!("{n}: {}/{n}.crt, {n}.key", out.display());
+                }
+            }
+        }
+        return Ok(());
+    }
+    if let Cmd::Keygen { out } = &cli.cmd {
+        let key = rii_proto::trust::KeyPair::create(out)?;
+        let public = key.public_hex();
+        let pub_path = PathBuf::from(format!("{}.pub", out.display()));
+        std::fs::write(&pub_path, format!("ed25519:{public}\n"))?;
+        println!("operator key {} (fingerprint {}); public half in {}", out.display(), rii_proto::trust::fingerprint(&public), pub_path.display());
+        println!("agents: --operator-keys {} · this shell: export RII_OPERATOR_KEY={}", pub_path.display(), out.display());
+        return Ok(());
+    }
+    if let Cmd::Enroll { device, pubkey } = &cli.cmd {
+        let pubkey = match pubkey {
+            Some(k) => k.to_ascii_lowercase(),
+            None => {
+                let fleet = Fleet::load(&cli.fleet)?;
+                let d = fleet.device(device)?;
+                let id = fleet.identity(d).await?;
+                println!("{device} says its key is {} (fingerprint {}); compare with the line its agent printed at start", id, rii_proto::trust::fingerprint(&id));
+                id
+            }
+        };
+        let text = std::fs::read_to_string(&cli.fleet)?;
+        let new = rii::enroll_text(&text, device, &pubkey)?;
+        std::fs::write(&cli.fleet, new)?;
+        println!("{device}: enrolled in {} (fingerprint {})", cli.fleet.display(), rii_proto::trust::fingerprint(&pubkey));
+        return Ok(());
+    }
     let fleet = Fleet::load(&cli.fleet)?;
     match cli.cmd {
-        Cmd::Preflight { .. } => unreachable!(),
+        Cmd::Preflight { .. } | Cmd::Keygen { .. } | Cmd::Enroll { .. } | Cmd::Pki { .. } => unreachable!(),
         Cmd::Status { direct } if !direct && !fleet.hubs().is_empty() => print_pull_status(&fleet).await,
         Cmd::Status { .. } => {
             println!("{:<12} {:<6} {:<8} {:<17} {:<34} {:<7} {:<17} {}", "DEVICE", "KIND", "STATE", "RELEASE", "MODEL", "PAD", "PAYLOAD", "ENVIRONMENT · LIBRARIES (as the payload reports them)");

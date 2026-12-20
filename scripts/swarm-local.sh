@@ -17,6 +17,10 @@ set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 SW="$ROOT/out/swarm"
 BASE="${SWARM_PORT_BASE:-7740}"
+# Every Zenoh link of the swarm is mutual TLS: each brain has the certificate named like its device (hub-beach, hub-hill, d1..d4), and
+# `take`/`release` the operator's. They are the local fleet's own (`$STATE/tls`, when it was started: `pixi run start`), else the
+# swarm makes a CA of its own under out/swarm/.
+tls_root() { if [ -d "$STATE/tls/d1" ] && [ -d "$STATE/tls/operator" ]; then echo "$STATE/tls"; else echo "$SW/tls"; fi; }
 
 down() {
   if [ -f "$SW/pids" ]; then
@@ -34,7 +38,7 @@ while [ $# -gt 0 ]; do
     take|release)
       [ -n "${2:-}" ] || { echo "which drone? swarm-local.sh $1 N" >&2; exit 2; }
       HUMAN=false; [ "$1" = take ] && HUMAN=true
-      exec "$BIN/brain" --role control --id "$2" --human "$HUMAN" --site "$RII_SITE" --mesh-base "$BASE" ;;
+      RII_TLS_DIR="$(tls_root)/operator" exec "$BIN/brain" --role control --id "$2" --human "$HUMAN" --site "$RII_SITE" --mesh-base "$BASE" ;;
     --speed) SPEED="$2"; shift 2 ;;
     --minutes) MINUTES="$2"; shift 2 ;;
     --logic) LOGIC="$2"; shift 2 ;;
@@ -52,7 +56,7 @@ while [ $# -gt 0 ]; do
 done
 
 if command -v cargo > /dev/null; then
-  cargo build --quiet --release --manifest-path "$ROOT/fleet/Cargo.toml" -p brain || exit 1
+  cargo build --quiet --release --manifest-path "$ROOT/fleet/Cargo.toml" -p brain -p rii || exit 1
 elif [ ! -x "$BIN/brain" ]; then
   echo "the brain is not built and cargo is not on PATH — run this through pixi: pixi run swarm-local" >&2
   exit 1
@@ -61,6 +65,12 @@ fi
 down
 rm -rf "$SW"
 mkdir -p "$SW"
+if [ ! -d "$STATE/tls/d1" ] || [ ! -d "$STATE/tls/operator" ]; then
+  "$BIN/rii" pki init "$SW/ca" > /dev/null || exit 1
+  "$BIN/rii" pki issue "$SW/ca" --out "$SW/tls/operator" operator ui > /dev/null || exit 1
+  for n in hub-beach hub-hill d1 d2 d3 d4; do "$BIN/rii" pki issue "$SW/ca" --out "$SW/tls/$n" "$n" > /dev/null || exit 1; done
+fi
+TLS="$(tls_root)"
 EPOCH="$(date +%s)"
 IFS=, read -r -a LOGICS <<< "$LOGIC"
 COMMON=(--site "$RII_SITE" --mesh-base "$BASE" --epoch "$EPOCH" --time-scale "$SPEED" --net-loss "$LOSS" --net-delay "$DELAY" --seed "$SEED")
@@ -69,12 +79,12 @@ DETECT=()
 [ "$LIGHT" != none ] && DETECT+=(--light "$LIGHT")
 
 for hub in beach hill; do
-  "$BIN/brain" --role hub --hub "$hub" "${COMMON[@]}" < /dev/null > "$SW/hub-$hub.log" 2>&1 &
+  RII_TLS_DIR="$TLS/hub-$hub" "$BIN/brain" --role hub --hub "$hub" "${COMMON[@]}" < /dev/null > "$SW/hub-$hub.log" 2>&1 &
   echo $! >> "$SW/pids"
 done
 for i in 1 2 3 4; do
   l="${LOGICS[$((i - 1))]:-${LOGICS[0]}}"
-  "$BIN/brain" --role drone --id "$i" --logic "$l" --work "$SW/d$i" --fresh --wind "$WIND" --gust "$GUST" \
+  RII_TLS_DIR="$TLS/d$i" "$BIN/brain" --role drone --id "$i" --logic "$l" --work "$SW/d$i" --fresh --wind "$WIND" --gust "$GUST" \
     ${DETECT[@]+"${DETECT[@]}"} "${COMMON[@]}" < /dev/null > "$SW/d$i.log" 2>&1 &
   echo $! >> "$SW/pids"
 done

@@ -61,7 +61,7 @@ Code: `fleet/rii`, `fleet/rii-agent`, `fleet/rii-proto`, `fleet/twin` (the pre-f
 Depth: `pixi run demo-three` gives all seven verdicts ([`docs/evidence/demo-three/`](docs/evidence/demo-three));
 `fleet/rii/tests/story.rs` flies the same story, and the other tests in `fleet/rii/tests` cover hubs, the gate and failures.
 Weak: the pre-flight scenes were fitted to the one defect they catch (the seeds it judges on are held out; a good release is stopped on 1 of 40 held-out seeds); the twin and the kinematic brain share one body model;
-one shared token, no signing (`docs/limits.md`, the first three items). Design: [`docs/rii.md`](docs/rii.md).
+keys are files and the laptop holds them all (`docs/limits.md` the first three items, `docs/security.md`). Design: [`docs/rii.md`](docs/rii.md).
 
 **Main 2: delivering a model as a package through the hub.** A model is a conda package (`boat-detector-model`, two versions)
 or a toml file; the agent checks it, swaps it and can swap back. `bash scripts/model-delivery.sh` (about 8 s) builds the
@@ -190,9 +190,9 @@ The full list is in [`docs/limits.md`](docs/limits.md). The ones that matter mos
 - **All simulated.** No real aircraft, camera or footage. One world, one site, and the detector's test split shares its stretch
   of coast with training.
 - **The pre-flight's scenario was fitted to the defect it catches.** Its winds and bounds were chosen by looking at `brain-v1`, `-v2` and `-v3` on the same seeds a test then flies, so "v3 red, v2 green" shows the mechanism, not that the gate catches defects nobody planted (`docs/limits.md`).
-- **Trust.** One shared bearer token for the whole fleet. No per-device identity, no signing of releases or records, no TLS;
-  a private network is the only transport security. Mission control has no login and listens on `127.0.0.1`. Zenoh traffic
-  is not authenticated either: whoever can reach a brain's port can read the telemetry and send take-over messages.
+- **Trust.** Mutual TLS with one certificate per device, signed orders and records, and an access control on Zenoh
+  ([`docs/security.md`](docs/security.md)). The keys are files, the operator's laptop holds the CA key and the operator key,
+  there is no revocation list and no outside review. Mission control has no login and listens on `127.0.0.1`.
 - **On a laptop the rollouts judge the twin and a kinematic brain, not a flight.** The drones fly the real brain on a body that
   shares the twin's battery and wind model. Real-brain releases were rolled over three SITL drones a handful of times. More
   drones, longer runs, and a person taking over a simulated drone (tested only with a stand-in script sending the same MAVLink

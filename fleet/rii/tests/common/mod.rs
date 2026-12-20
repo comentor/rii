@@ -16,3 +16,58 @@ static WORLDS: Semaphore = Semaphore::const_new(2);
 pub async fn a_slot_for_one_world() -> SemaphorePermit<'static> {
     WORLDS.acquire().await.expect("the semaphore of the worlds is never closed")
 }
+
+// ───────────────────────── trust: the operator's key and the devices' keys, for the test worlds ─────────────────────────
+
+use rii_proto::trust::{Enrolment, KeyPair};
+use std::sync::OnceLock;
+
+/// The fleet's name in the test worlds.
+pub const FLEET: &str = "fleet";
+
+fn operator_file() -> &'static std::path::PathBuf {
+    static F: OnceLock<std::path::PathBuf> = OnceLock::new();
+    F.get_or_init(|| {
+        let p = std::env::temp_dir().join(format!("rii-test-operator-{}.key", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        KeyPair::create(&p).expect("a key for the tests");
+        p
+    })
+}
+
+/// One operator key for the whole test process.
+pub fn operator() -> KeyPair {
+    KeyPair::load(operator_file()).unwrap()
+}
+pub fn operator_keys() -> Vec<String> {
+    vec![operator().public_hex()]
+}
+/// The devices' keys of one world, as they are enrolled: the agents of the folder `root`'s parent share one set (a name like
+/// `d1` is in every world, with another key in each).
+pub fn enrolment_of(root: &std::path::Path) -> Enrolment {
+    static E: OnceLock<std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, Enrolment>>> = OnceLock::new();
+    let key = root.parent().unwrap_or(root).to_path_buf();
+    E.get_or_init(Default::default).lock().unwrap().entry(key).or_insert_with(Enrolment::shared).clone()
+}
+/// The device's key (made under its root when there is none), enrolled; the value goes into the CLI's `Device`.
+pub fn enrol(name: &str, root: &std::path::Path) -> Option<String> {
+    let k = rii_agent::ensure_identity(root).unwrap();
+    enrolment_of(root).enrol(name, &k);
+    Some(k)
+}
+/// A fleet as the operator's rii sees it: it calls with the certificate named `operator`.
+pub fn fleet(dir: std::path::PathBuf, devices: Vec<rii::Device>) -> rii::Fleet {
+    rii::Fleet::new(dir, devices, rii_tls::testing::tls(rii_tls::OPERATOR)).with_fleet_name(FLEET).with_operator(operator())
+}
+
+/// A client with the operator's certificate, for tests that talk to an agent by hand.
+pub fn http() -> reqwest::Client {
+    rii_tls::testing::tls(rii_tls::OPERATOR).http(std::time::Duration::from_secs(5))
+}
+
+/// Serves `app` over mutual TLS (a certificate of the test fleet is demanded) as a stand-in for an agent: a recording proxy, a
+/// hub that lies, a hub that is slow.
+pub async fn serve_https(l: tokio::net::TcpListener, app: axum::Router) {
+    let l = rii_agent::TlsListener::new(l, &rii_tls::testing::tls("fixture")).unwrap();
+    axum::serve(l, app).await.unwrap()
+}

@@ -1,8 +1,11 @@
 //! Pull: desired state on the hubs, a drone that reconciles to it.
 //!
-//! A hub stores two kinds of small records, one file per device, and nothing else:
-//!   `desired/<device>.json`  what the operator wants the device to run (`rii_proto::Desired`)
-//!   `reports/<device>.json`  what the device says it runs and how its health is (`rii_proto::Report`)
+//! A hub stores two kinds of small records, one file per device, and nothing else. Each is a signed envelope
+//! (`rii_proto::trust::Signed`) that the hub keeps and serves as it got it:
+//!   `desired/<device>.json`  what the operator wants the device to run (`rii_proto::Desired`), signed by the operator
+//!   `reports/<device>.json`  what the device says it runs and how its health is (`rii_proto::Report`), signed by the device
+//! A hub is not trusted: it checks what it is given (so garbage is not stored), but a drone checks the operator's
+//! signature itself, after every read and after read repair, and acts on nothing else.
 //! `PUT /desired/<device>` keeps the record only if it beats the stored one (`Desired::wins_over`: higher
 //! generation, ties broken the same way on every hub) and answers with the winner. `PUT /reports/<device>`
 //! keeps the newest by `at`. `GET /desired`, `GET /reports` list every record, `GET .../<device>` one.
@@ -21,6 +24,7 @@
 //! The step's progress is kept in `reconcile.json` so a restart does not forget what was handled.
 
 use super::*;
+use rii_proto::trust::{self, Signed};
 
 const RSTATE: &str = "reconcile.json";
 
@@ -150,25 +154,32 @@ fn hub_only(app: &App, device: Option<&str>) -> Result<(), Fail> {
     Ok(())
 }
 
-async fn put_desired(State(app): State<App>, axum::extract::Path(device): axum::extract::Path<String>, Json(d): Json<Desired>) -> Result<Json<Desired>, Fail> {
+/// The record inside an envelope that this hub holds, read only for its order (the hub does not trust it; drones check).
+fn desired_inside(s: &Signed) -> Result<Desired, String> {
+    serde_json::from_str(&s.payload).map_err(|e| format!("not a desired record ({e})"))
+}
+
+async fn put_desired(State(app): State<App>, axum::extract::Path(device): axum::extract::Path<String>, Json(env): Json<Signed>) -> Result<Json<Signed>, Fail> {
     hub_only(&app, Some(&device))?;
-    if d.device != device {
-        return Err(fail(StatusCode::BAD_REQUEST, format!("the record is for {}, the path says {device}", d.device)));
+    // A record of a later protocol is not stored: a hub would keep only the part it knows and send that on.
+    if let Some(proto) = serde_json::from_str::<serde_json::Value>(&env.payload).ok().and_then(|v| v.get("proto").and_then(|p| p.as_u64())) {
+        rii_proto::check_record_proto("desired record", proto).map_err(|e| fail(StatusCode::BAD_REQUEST, e))?;
     }
-    d.check_proto().map_err(|e| fail(StatusCode::BAD_REQUEST, e))?;
+    // A hub keeps no record that the operator did not sign for this device: what it would serve could only be refused.
+    let d = trust::open_desired(&env, &app.cfg.operator_keys, &device, &app.cfg.fleet).map_err(|e| fail(StatusCode::FORBIDDEN, format!("this hub stores only what the operator signed for {device}: {e}")))?;
     let kept = {
         let _one = app.store_lock.lock().unwrap();
-        match app.store_get::<Desired>("desired", &device) {
+        match app.store_get::<Signed>("desired", &device).and_then(|c| c.map(|c| desired_inside(&c).map(|d| (c, d))).transpose()) {
             Err(e) => Err(e),
-            Ok(Some(c)) if !d.wins_over(&c) => Ok((c, false)),
+            Ok(Some((c, cd))) if !d.wins_over(&cd) => Ok((c, cd, false)),
             Ok(_) => {
-                app.store_put("desired", &device, &serde_json::to_string_pretty(&d).unwrap()).map_err(oops)?;
-                Ok((d, true))
+                app.store_put("desired", &device, &serde_json::to_string_pretty(&env).unwrap()).map_err(oops)?;
+                Ok((env, d, true))
             }
         }
     };
     // What is stored but cannot be read is something the operator wrote: it is not written over.
-    let (winner, stored) = match kept {
+    let (winner_env, winner, stored) = match kept {
         Ok(k) => k,
         Err(e) => {
             app.store_broken(&e).await;
@@ -183,12 +194,12 @@ async fn put_desired(State(app): State<App>, axum::extract::Path(device): axum::
             serde_json::json!({"device": device, "generation": winner.generation, "release": winner.release, "model": winner.model, "rollout": winner.rollout, "wave": winner.wave}),
         );
     }
-    Ok(Json(winner))
+    Ok(Json(winner_env))
 }
 
-async fn get_desired(State(app): State<App>, axum::extract::Path(device): axum::extract::Path<String>) -> Result<Json<Desired>, Fail> {
+async fn get_desired(State(app): State<App>, axum::extract::Path(device): axum::extract::Path<String>) -> Result<Json<Signed>, Fail> {
     hub_only(&app, Some(&device))?;
-    match app.store_get::<Desired>("desired", &device) {
+    match app.store_get::<Signed>("desired", &device) {
         Ok(Some(d)) => Ok(Json(d)),
         Ok(None) => Err(fail(StatusCode::NOT_FOUND, format!("no desired state for {device}"))),
         Err(e) => {
@@ -200,34 +211,33 @@ async fn get_desired(State(app): State<App>, axum::extract::Path(device): axum::
 
 /// Every record that can be read. One file that cannot be must not hide the others from the operator, so it is
 /// left out of the list, and said (log, event) every time it is a new problem.
-async fn list_desired(State(app): State<App>) -> Result<Json<Vec<Desired>>, Fail> {
+async fn list_desired(State(app): State<App>) -> Result<Json<Vec<Signed>>, Fail> {
     hub_only(&app, None)?;
-    let (records, broken) = app.store_all::<Desired>("desired");
+    let (records, broken) = app.store_all::<Signed>("desired");
     for e in &broken {
         app.store_broken(&format!("{e}; left out of the list")).await;
     }
     Ok(Json(records))
 }
 
-async fn put_report(State(app): State<App>, axum::extract::Path(device): axum::extract::Path<String>, Json(r): Json<Report>) -> Result<Json<Report>, Fail> {
+async fn put_report(State(app): State<App>, axum::extract::Path(device): axum::extract::Path<String>, Json(env): Json<Signed>) -> Result<Json<Signed>, Fail> {
     hub_only(&app, Some(&device))?;
-    if r.device != device {
-        return Err(fail(StatusCode::BAD_REQUEST, format!("the report is from {}, the path says {device}", r.device)));
-    }
-    r.check_proto().map_err(|e| fail(StatusCode::BAD_REQUEST, e))?;
+    // Only the key enrolled for this device name speaks for it: not another device, not a hub, not the token alone.
+    let r = trust::open_report(&env, &device, app.cfg.enrolled.get(&device).as_deref()).map_err(|e| fail(StatusCode::FORBIDDEN, format!("this hub keeps only reports signed by the device itself: {e}")))?;
     // A report is what the device says now, and it says it again every few seconds: unlike a desired record
     // nobody wrote it by hand, so a broken one is replaced by the next (and said, so it is not silent).
     let (winner, was_broken) = {
         let _one = app.store_lock.lock().unwrap();
-        let (cur, was_broken) = match app.store_get::<Report>("reports", &device) {
+        let (cur, was_broken) = match app.store_get::<Signed>("reports", &device) {
             Ok(c) => (c, None),
             Err(e) => (None, Some(e)),
         };
-        match cur {
-            Some(c) if c.at > r.at => (c, was_broken),
-            _ => {
-                app.store_put("reports", &device, &serde_json::to_string_pretty(&r).unwrap()).map_err(oops)?;
-                (r, was_broken)
+        // The stored one is judged by its own text; a stored report that is not a good one (a hub's disk was written to) never wins.
+        match cur.filter(|c| trust::open_report(c, &device, app.cfg.enrolled.get(&device).as_deref()).is_ok_and(|cr| cr.at > r.at)) {
+            Some(c) => (c, was_broken),
+            None => {
+                app.store_put("reports", &device, &serde_json::to_string_pretty(&env).unwrap()).map_err(oops)?;
+                (env, was_broken)
             }
         }
     };
@@ -237,9 +247,9 @@ async fn put_report(State(app): State<App>, axum::extract::Path(device): axum::e
     Ok(Json(winner))
 }
 
-async fn get_report(State(app): State<App>, axum::extract::Path(device): axum::extract::Path<String>) -> Result<Json<Report>, Fail> {
+async fn get_report(State(app): State<App>, axum::extract::Path(device): axum::extract::Path<String>) -> Result<Json<Signed>, Fail> {
     hub_only(&app, Some(&device))?;
-    match app.store_get::<Report>("reports", &device) {
+    match app.store_get::<Signed>("reports", &device) {
         Ok(Some(r)) => Ok(Json(r)),
         Ok(None) => Err(fail(StatusCode::NOT_FOUND, format!("no report from {device}"))),
         Err(e) => {
@@ -249,9 +259,9 @@ async fn get_report(State(app): State<App>, axum::extract::Path(device): axum::e
     }
 }
 
-async fn list_reports(State(app): State<App>) -> Result<Json<Vec<Report>>, Fail> {
+async fn list_reports(State(app): State<App>) -> Result<Json<Vec<Signed>>, Fail> {
     hub_only(&app, None)?;
-    let (records, broken) = app.store_all::<Report>("reports");
+    let (records, broken) = app.store_all::<Signed>("reports");
     for e in &broken {
         app.store_broken(&format!("{e}; left out of the list")).await;
     }
@@ -277,32 +287,47 @@ impl App {
     }
 
     /// The newest desired record any hub holds for this device, asked home hub first. A hub that
-    /// answered with an older record, or with none, is sent the winner (read repair).
+    /// answered with an older record, or with none, is sent the winner (read repair). A record counts only when an operator
+    /// key signed it for this device and fleet: what a hub (or the network) made up is said once and left out, whatever
+    /// generation it carries. The envelope of the winner goes back to the hubs as it came.
     async fn poll_desired(&self) -> Option<Desired> {
-        let mut answers: Vec<(&HubRef, Option<Desired>)> = Vec::new();
+        let mut answers: Vec<(&HubRef, Option<(Signed, Desired)>)> = Vec::new();
         let mut unreadable: Option<String> = None;
         for hub in &self.cfg.hubs {
-            let r = self.http.get(format!("{}/desired/{}", hub.url, self.cfg.name)).bearer_auth(&self.cfg.token).timeout(Duration::from_secs(3)).send().await;
+            let r = self.http.get(format!("{}/desired/{}", hub.url, self.cfg.name)).timeout(Duration::from_secs(3)).send().await;
             match r {
                 Ok(r) if r.status().is_success() => {
                     // A record that is not read is never dropped without a word: the operator wrote it, and the drone
                     // would sit on its old release looking as if nothing was asked of it.
-                    let v = match r.json::<serde_json::Value>().await {
+                    let text = r.text().await.unwrap_or_default();
+                    let env = match serde_json::from_str::<Signed>(&text) {
                         Ok(v) => v,
                         Err(e) => {
-                            unreadable = Some(format!("hub {} holds a record this agent cannot read: the answer is not JSON ({})", hub.name, e.without_url()));
+                            let what = if serde_json::from_str::<serde_json::Value>(&text).is_err() { "the answer is not JSON" } else { "the answer is not a signed record" };
+                            unreadable = Some(format!("hub {} holds a record this agent cannot read: {what} ({e})", hub.name));
                             continue;
                         }
                     };
-                    // The version first: a record of a later protocol may not have the shape this agent knows, and is
-                    // not acted on even where it happens to parse.
-                    if let Err(e) = rii_proto::check_record_proto("desired record", v.get("proto").and_then(|p| p.as_u64()).unwrap_or(0)) {
+                    // The signature first: nothing of a record is read as the operator's before it is checked. The version
+                    // after it: a record of a later protocol may not have the shape this agent knows, and is not acted on
+                    // even where it happens to parse.
+                    let proto = serde_json::from_str::<serde_json::Value>(&env.payload).ok().and_then(|v| v.get("proto").and_then(|p| p.as_u64())).unwrap_or(0);
+                    if let Err(e) = env.verify(trust::PURPOSE_DESIRED, &self.cfg.operator_keys) {
+                        unreadable = Some(format!("hub {} holds a record this device REFUSES: {e}", hub.name));
+                        continue;
+                    }
+                    if let Err(e) = rii_proto::check_record_proto("desired record", proto) {
                         unreadable = Some(format!("hub {} holds a record this agent cannot read: {e}", hub.name));
                         continue;
                     }
-                    match serde_json::from_value::<Desired>(v) {
-                        Ok(d) => answers.push((hub, Some(d))),
-                        Err(e) => unreadable = Some(format!("hub {} holds a record this agent cannot read: it is not a desired state ({e})", hub.name)),
+                    // A signed text that is not a record of this agent's shape is the operator's, and unreadable (not refused).
+                    if let Err(e) = serde_json::from_str::<Desired>(&env.payload) {
+                        unreadable = Some(format!("hub {} holds a record this agent cannot read: {e}", hub.name));
+                        continue;
+                    }
+                    match trust::open_desired(&env, &self.cfg.operator_keys, &self.cfg.name, &self.cfg.fleet) {
+                        Ok(d) => answers.push((hub, Some((env, d)))),
+                        Err(e) => unreadable = Some(format!("hub {} holds a record this device REFUSES: {e}", hub.name)),
                     }
                 }
                 Ok(r) if r.status() == StatusCode::NOT_FOUND => answers.push((hub, None)),
@@ -319,16 +344,18 @@ impl App {
         if let Some(why) = &unreadable {
             if self.fetch_said.lock().unwrap().insert(format!("proto|{why}")) {
                 self.say(format!("[agent] {why}")).await;
-                self.event("warn", "release.desired_unreadable", why.clone(), serde_json::json!({"why": why}));
+                let (kind, level) = if why.contains("REFUSES") { ("release.desired_refused", "error") } else { ("release.desired_unreadable", "warn") };
+                self.event(level, kind, why.clone(), serde_json::json!({"why": why}));
             }
         }
         *self.unreadable.lock().unwrap() = unreadable;
-        let winner = Desired::newest(answers.iter().filter_map(|(_, d)| d.clone()))?;
+        let (_, winner) = answers.iter().filter_map(|(_, d)| d.clone()).reduce(|a, b| if b.1.wins_over(&a.1) { b } else { a })?;
+        let winner_env = answers.iter().filter_map(|(_, d)| d.as_ref()).find(|(_, d)| *d == winner).map(|(e, _)| e.clone())?;
         for (hub, d) in &answers {
-            if d.as_ref().is_none_or(|d| winner.wins_over(d)) {
-                let put = self.http.put(format!("{}/desired/{}", hub.url, self.cfg.name)).bearer_auth(&self.cfg.token).json(&winner).timeout(Duration::from_secs(3)).send().await;
+            if d.as_ref().is_none_or(|(_, d)| winner.wins_over(d)) {
+                let put = self.http.put(format!("{}/desired/{}", hub.url, self.cfg.name)).json(&winner_env).timeout(Duration::from_secs(3)).send().await;
                 if put.is_ok_and(|r| r.status().is_success()) {
-                    self.say(format!("[agent] desired generation {} carried to {} (it had {})", winner.generation, hub.name, d.as_ref().map(|d| d.generation.to_string()).unwrap_or_else(|| "none".into()))).await;
+                    self.say(format!("[agent] desired generation {} carried to {} (it had {})", winner.generation, hub.name, d.as_ref().map(|(_, d)| d.generation.to_string()).unwrap_or_else(|| "none".into()))).await;
                     self.event("info", "release.desired_carried", format!("desired generation {} carried to hub {}", winner.generation, hub.name), serde_json::json!({"hub": hub.name, "generation": winner.generation}));
                 }
             }
@@ -412,6 +439,8 @@ async fn make_report(app: &App) -> Report {
         generation: rs.handled,
         seen_generation: seen_gen,
         health: app.current_health(st.release.as_ref(), 0.0),
+        release_sha256: st.release.as_ref().and_then(|r| app.recorded_sha("releases", r)),
+        model_sha256: st.model.as_ref().and_then(|m| app.recorded_sha("models", m)),
         release: st.release,
         model: st.model,
         state,
@@ -424,9 +453,9 @@ async fn make_report(app: &App) -> Report {
 }
 
 async fn push_report(app: &App) {
-    let r = make_report(app).await;
+    let r = trust::sign_report(&make_report(app).await, &app.identity);
     for hub in &app.cfg.hubs {
-        let _ = app.http.put(format!("{}/reports/{}", hub.url, app.cfg.name)).bearer_auth(&app.cfg.token).json(&r).timeout(Duration::from_secs(3)).send().await;
+        let _ = app.http.put(format!("{}/reports/{}", hub.url, app.cfg.name)).json(&r).timeout(Duration::from_secs(3)).send().await;
     }
 }
 
@@ -475,13 +504,48 @@ pub(super) async fn reconcile_tick(app: &App) {
     if d.generation <= rs.handled {
         return;
     }
+    // An order that is no longer good in time is not carried out late (a switch already under way is finished).
+    if !rs.switching {
+        if let Some(why) = trust::expired(&d, now()) {
+            rs.handled = d.generation;
+            rs.phase = "refused".into();
+            rs.reason = Some(why.clone());
+            app.say(format!("[agent] generation {}: refused, {why}", d.generation)).await;
+            app.event("warn", "release.expired", format!("generation {}: refused, {why}", d.generation), serde_json::json!({"generation": d.generation, "why": why}));
+            let _ = app.save_rstate(&rs);
+            return;
+        }
+    }
     apply(app, &mut rs, &d, &st).await;
     let _ = app.save_rstate(&rs);
 }
 
 /// Makes desired record `d` so.
 async fn apply(app: &App, rs: &mut RState, d: &Desired, st: &DeviceState) {
-    let want_release = d.release.clone().filter(|r| st.release.as_ref() != Some(r));
+    // The release that runs is the one the record means only when the whole hash agrees: two archives can share the 16
+    // characters of an id, and the folder on the disk is named by those.
+    let want_release = d.release.clone().filter(|r| st.release.as_ref() != Some(r) || app.recorded_sha("releases", r) != d.release_sha256);
+    let mut collision: Option<String> = None;
+    if let (Some(r), Some(sha)) = (&want_release, &d.release_sha256) {
+        if app.cfg.root.join("releases").join(r).exists() {
+            if let Err(f) = app.check_release_sha(r, sha) {
+                collision = Some(f.1);
+            }
+        }
+    }
+    if let (Some(m), Some(sha)) = (&d.model, &d.model_sha256) {
+        if app.recorded_sha("models", m).is_some_and(|h| h != *sha) {
+            collision = Some(format!("REFUSED: model {m} on this device is another file than the one the record names (they share the 16 characters of the id)"));
+        }
+    }
+    if let Some(why) = collision {
+        rs.handled = d.generation;
+        rs.phase = "refused".into();
+        rs.reason = Some(why.clone());
+        app.say(format!("[agent] generation {}: {why}", d.generation)).await;
+        app.event("error", "release.reconcile", format!("generation {}: refused — {why}", d.generation), serde_json::json!({"generation": d.generation, "result": "refused", "why": why}));
+        return;
+    }
     // The compatibility gate, on the device: a record that asks for a release this device cannot run is
     // refused before anything is fetched or written, whatever the CLI checked (docs/rii.md).
     if let (Some(req), Some(_)) = (&d.requires, &want_release) {
@@ -569,13 +633,13 @@ async fn apply(app: &App, rs: &mut RState, d: &Desired, st: &DeviceState) {
     let mut result: Result<(), Fail> = Ok(());
     if let Some(r) = want_release {
         let h = app.history("history.json").unwrap_or_default();
-        result = if h.contains(&r) && app.cfg.root.join("releases").join(&r).join("pixi.toml").exists() { do_rollback(app, Some(r), true).await } else { do_install(app, "releases", r).await };
+        result = if h.contains(&r) && app.cfg.root.join("releases").join(&r).join("pixi.toml").exists() { do_rollback(app, Some(r), true).await } else { do_install(app, "releases", r, d.release_sha256.as_deref().unwrap_or_default()).await };
     }
     if let (Ok(()), Some(m)) = (&result, want_model) {
         let h = app.history("model-history.json").unwrap_or_default();
         result = if m == rii_proto::NO_MODEL {
             do_models_clear(app).await
-        } else if h.contains(&m) { do_models_rollback(app, Some(m)).await } else { do_install(app, "models", m).await };
+        } else if h.contains(&m) { do_models_rollback(app, Some(m)).await } else { do_install(app, "models", m, d.model_sha256.as_deref().unwrap_or_default()).await };
     }
     match result {
         Ok(()) => {

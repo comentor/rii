@@ -2,7 +2,7 @@
 # rii mission control: the local web page (fleet/rii-ui) on http://127.0.0.1:7800 (docs/interfaces.md § 6–8).
 #
 #   pixi run ui                 the local fleet (started if it is not running) + a replay of a twin run
-#   pixi run ui --fresh         a clean local fleet first: no releases, no rollouts, a new token
+#   pixi run ui --fresh         a clean local fleet first: no releases, no rollouts, new certificates
 #   pixi run ui --replay DIR    replay another twin run (a folder with trace.jsonl)
 #   pixi run ui --no-replay     no flight plane
 #   pixi run ui --zenoh         the live flight plane over Zenoh instead of a replay (builds the feature)
@@ -57,12 +57,11 @@ for a in ${EXTRA[@]+"${EXTRA[@]}"}; do if [ "$a" = --no-fleet ]; then NO_FLEET=1
 if [ "$NO_FLEET" = 1 ]; then
   build
 elif [ "$FRESH" = 1 ] || ! running; then
-  up # builds, starts 2 hubs + 4 drones, makes out/rii/token
+  up # builds, starts 2 hubs + 4 drones, makes the CA and the certificates under out/rii
 else
   build
   echo "the local fleet is running (pixi run ui --fresh for a clean one)"
 fi
-[ "$NO_FLEET" = 1 ] || export RII_TOKEN="$(cat "$STATE/token")"
 # The two model packages that the page's model buttons roll out (built once, reused while the models are unchanged).
 [ "$NO_FLEET" = 1 ] || bash "$ROOT/scripts/model-packages.sh" > /dev/null || echo "the model packages could not be built: the model buttons of the page will fail (scripts/model-packages.sh says why)" >&2
 

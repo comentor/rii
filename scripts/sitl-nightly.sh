@@ -158,30 +158,40 @@ for n in $DRONES; do
 done
 
 # ── the fleet: two Zenoh hubs of the brain, two hub agents, three drone agents ────────────────────────────
-TOKEN=$(head -c 24 /dev/urandom | base64 | tr -d '/+=\n')
-export RII_TOKEN=$TOKEN
-printf 'token_env = "RII_TOKEN"\npresence_window_seconds = 30\n' > "$OUT/fleet.toml"
+# Mutual TLS, as on the Gazebo machine (docs/security.md): the fleet's CA, one certificate per device, the operator's certificate and
+# signing key, and the registry with every device's public key. All of it under $OUT, none of it in git.
+TLS=$OUT/tls
+rm -rf "$OUT/ca" "$TLS"
+RII() { "$BIN/rii" "$@"; }
+RII pki init "$OUT/ca" > /dev/null || fail "rii pki init"
+RII pki issue "$OUT/ca" --out "$TLS/operator" operator > /dev/null || fail "rii pki issue operator"
+for dev in hub-beach hub-hill d2 d3 d4; do RII pki issue "$OUT/ca" --out "$TLS/$dev" "$dev" > /dev/null || fail "rii pki issue $dev"; done
+RII keygen "$OUT/operator" > /dev/null || fail "rii keygen"
+printf 'fleet = "sitl"\ntls_dir_env = "RII_TLS"\npresence_window_seconds = 30\n' > "$OUT/fleet.toml"
 for h in "hub-beach hub 0 $((B + 1))" "hub-hill hub 0 $((B + 2))" "d2 drone 2 $((B + 12))" "d3 drone 3 $((B + 13))" "d4 drone 4 $((B + 14))"; do
   set -- $h
+  mkdir -p "$ST/$1"
   printf '\n[[device]]\nname = "%s"\nkind = "%s"\n' "$1" "$2" >> "$OUT/fleet.toml"
   [ "$2" = drone ] && printf 'index = %s\n' "$3" >> "$OUT/fleet.toml"
-  printf 'url = "http://127.0.0.1:%s"\n' "$4" >> "$OUT/fleet.toml"
+  printf 'url = "https://127.0.0.1:%s"\npubkey = "%s"\n' "$4" "$("$BIN/rii-agent" identity "$ST/$1")" >> "$OUT/fleet.toml"
 done
+export RII_TLS=$TLS/operator RII_OPERATOR_KEY=$OUT/operator RII_OPERATOR_KEYS=$OUT/operator.pub
 export RII_FLEET=$OUT/fleet.toml RII_SITE=$SITE RII_TWIN=$BIN/twin RII_PIXI=$PIXI
 spawn() { # name -- command…: detached, its output in $ST/<name>.log, its pid in the pids file
   local name=$1; shift
-  if command -v setsid > /dev/null; then setsid nohup "$@" < /dev/null > "$ST/$name.log" 2>&1 & else nohup "$@" < /dev/null > "$ST/$name.log" 2>&1 & fi
+  local tdir=$TLS/$name; case "$name" in zhub-*) tdir=$TLS/hub-${name#zhub-} ;; esac  # an agent hands its own certificate on to its payload
+  if command -v setsid > /dev/null; then RII_TLS_DIR="$tdir" setsid nohup "$@" < /dev/null > "$ST/$name.log" 2>&1 & else RII_TLS_DIR="$tdir" nohup "$@" < /dev/null > "$ST/$name.log" 2>&1 & fi
   echo "$name $!" >> "$PIDS"
 }
 # the drones stand down on their pads until `resume`: the brain reads the file `standby` before its first step
 for n in $DRONES; do mkdir -p "$ST/d$n/work"; : > "$ST/d$n/work/standby"; echo "$B" > "$ST/d$n/mesh-base"; done
 EPOCH=$(date +%s)
 for h in beach:$((B + 41)) hill:$((B + 42)); do
-  spawn "zhub-${h%%:*}" "$BIN/brain" --role hub --hub "${h%%:*}" --site "$SITE" --epoch "$EPOCH" --time-scale 1 \
-    --listen "tcp/127.0.0.1:${h##*:}" --connect "tcp/127.0.0.1:$((B + 52)),tcp/127.0.0.1:$((B + 53)),tcp/127.0.0.1:$((B + 54))"
+  spawn "zhub-${h%%:*}" "$BIN/brain" --role hub --hub "${h%%:*}" --site "$SITE" --epoch "$EPOCH" --time-scale 1 --tls-dir "$TLS/hub-${h%%:*}" \
+    --listen "tls/127.0.0.1:${h##*:}" --connect "tls/127.0.0.1:$((B + 52)),tls/127.0.0.1:$((B + 53)),tls/127.0.0.1:$((B + 54))"
 done
-HUBS="--hub hub-beach=http://127.0.0.1:$((B + 1)) --hub hub-hill=http://127.0.0.1:$((B + 2))"
-HUBS_R="--hub hub-hill=http://127.0.0.1:$((B + 2)) --hub hub-beach=http://127.0.0.1:$((B + 1))"
+HUBS="--hub hub-beach=https://127.0.0.1:$((B + 1)) --hub hub-hill=https://127.0.0.1:$((B + 2))"
+HUBS_R="--hub hub-hill=https://127.0.0.1:$((B + 2)) --hub hub-beach=https://127.0.0.1:$((B + 1))"
 spawn hub-beach "$BIN/rii-agent" --name hub-beach --kind hub --index 0 --listen "127.0.0.1:$((B + 1))" --root "$ST/hub-beach"
 spawn hub-hill "$BIN/rii-agent" --name hub-hill --kind hub --index 0 --listen "127.0.0.1:$((B + 2))" --root "$ST/hub-hill"
 # shellcheck disable=SC2086
@@ -191,7 +201,6 @@ spawn hub-hill "$BIN/rii-agent" --name hub-hill --kind hub --index 0 --listen "1
   spawn d4 "$BIN/rii-agent" --name d4 --kind drone --index 4 --listen "127.0.0.1:$((B + 14))" --root "$ST/d4" $HUBS_R
 }
 sleep 3
-RII() { "$BIN/rii" "$@"; }
 for _ in $(seq 1 20); do RII status > "$OUT/rii-status.txt" 2>&1 && break; sleep 1; done
 RII status > "$OUT/rii-status.txt" 2>&1 || fail "rii status: the agents do not answer"
 log "fleet is up: $(grep -c . "$OUT/rii-status.txt") lines of rii status"

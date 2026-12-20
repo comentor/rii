@@ -609,10 +609,10 @@ pub struct TermCfg {
     /// elsewhere, like out/box-fleet, where the fleet file and the rollout records are).
     pub root: PathBuf,
     pub profile: Profile,
-    /// RII_FLEET, RII_SITE, RII_TWIN for the child; the token comes from this process's environment.
+    /// RII_FLEET, RII_SITE, RII_TWIN for the child; the certificates folder (RII_TLS) and the operator key come from this process's environment.
     pub env: Vec<(String, String)>,
     pub nodes: Vec<String>,
-    /// scripts/fleet-box.sh, which the flight commands run (from `root`; it needs RII_TOKEN and the fleet env of this process).
+    /// scripts/fleet-box.sh, which the flight commands run (from `root`; it needs RII_TLS and the fleet env of this process).
     /// A field, not a constant, so that the tests can point it at a stand-in: nothing in a test may reach the box.
     pub box_script: PathBuf,
     /// The ssh program of the live row and of the reachability probe (a field so that a test can put a stand-in here).

@@ -10,7 +10,7 @@ A release is a pixi manifest + lock + entrypoint; the schema here (`[tool.rii]` 
 - **It is:** the agent `rii-agent` (one per device: a drone or a hub), the CLI `rii`, and the shared types
   `rii-proto`. All in Rust, in `fleet/`. Today six agents run on localhost on the laptop.
 - **It is not:** a replacement for a real fleet manager. There are no OS images, no firmware, no PX4 parameters,
-  no release signing, no encryption (a private network is assumed), and no dashboard for a remote operator: mission
+  no encryption (a private network is assumed; releases, orders and reports are signed, see "Keys" below), and no dashboard for a remote operator: mission
   control (`pixi run ui`, `fleet/rii-ui`) is one page on `127.0.0.1` with no login. A device that has lost
   contact catches up to the desired state by itself when it docks (section "Pull").
 - **A simulated brain.** On the laptop the drones run the real `brain` (`fleet/brain`), one process per drone, on a kinematic
@@ -193,7 +193,7 @@ What the agent does when a release has a `pixi.lock` (`fleet/rii-agent/src/lib.r
 4. Only now does it stop the old load and start the `entrypoint` from `[tool.rii]` **directly**
    (`.../releases/<id>/.pixi/envs/default/bin/python -u app/infer.py`) with the activation, a few device
    variables (`HOME`, `USER`, `LANG`, `TMPDIR`, `TZ`, `LC_*`, `RII_TWIN`, `RII_SITE`) and `RII_*`.
-   No load receives `RII_TOKEN`.
+   A load gets `RII_TLS_DIR`, the folder of the agent's own certificate (`docs/security.md`), so a brain speaks Zenoh as that device.
 5. If the install fails, the answer is 422 with the tail of pixi's stderr; **the old load keeps running, the
    history has not moved**, and the half-installed `.pixi` is removed. `rii` counts this as red and stops the
    rollout. The same holds when a later step fails (`pixi shell-hook` does not give the activation, the new load
@@ -239,12 +239,21 @@ the cache this is about 0.5 GB. The price: a load that writes into its own envir
 cache. On a real device the cache and the releases must be on the same filesystem, otherwise there are no hard
 links.
 
+## Keys: who may order what
+
+Two kinds of key, both ed25519, both files of hex that only their owner may read (mode 0600; a key that other users can read is refused).
+
+- **The operator's key** signs every release order, every desired record and every direct command. `rii keygen <out>` makes it (`<out>` and `<out>.pub`); `rii` finds it by the variable `RII_OPERATOR_KEY` (the path). Never put it in git. Agents are started with `--operator-keys <file>`, a list of public keys; to change the key, list the old and the new one, restart the agents, then drop the old one.
+- **A device's key** is made by the agent on its first start under its root (`device.key`) and signs the device's reports. `rii-agent identity <root>` prints the public half; `rii enroll <device> [--pubkey HEX]` writes it into `fleet.toml` (`pubkey = "…"`). A hub and the CLI believe a report only from the key enrolled for that device name; a device with no enrolled key has no report that is believed.
+
+A record names its fleet (`fleet = "…"` in `fleet.toml`), its device, the generation, the whole SHA-256 of the release and of the model, and its time (`record_ttl_seconds`, 1 hour by default, at most 7 days). A drone carries out a record only when all of that fits it, and checks the whole hash of what it fetches against the record. The local scripts make all keys under `out/rii` at every start. What this does not cover: `docs/limits.md`, "Trust".
+
 ## On the device's disk (`--root`)
 
 `releases/<id>/` (old ones stay for rollback; after a switch the agent removes the oldest ones in `history.json`
 beyond the last `--keep`, never the current release or the one before it; a release that is not in the history,
 as on a hub, is never removed: see "Known limits"); in it `.pixi/` and `.rii-env.json`
-if the release had a `pixi.lock`; `history.json`, `payload.pid.json`, `models/`, `model-history.json`,
+if the release had a `pixi.lock`; `device.key` (the device's own key, mode 0600), `trust/` (the whole hash of every release and model that was unpacked, for the check that two archives with one short id are not mixed), `history.json`, `payload.pid.json`, `models/`, `model-history.json`,
 `work/` (`health.json`, `docked`, `scenario.json`, `run.log`). State files are written atomically (tmp + fsync + rename + fsync of the folder; a temp file a crash left behind is removed when the agent starts); a `history.json` that cannot be read is an error state (`error` in `/state`, all changes are rejected with 409), not an "empty device". After a restart the agent brings up the
 current release itself (with its recorded environment); on SIGTERM it stops the load. The agent looks for pixi
 in this order: `--pixi` / `RII_PIXI`, then `PIXI_EXE`, `pixi` in `PATH`, `~/.pixi/bin/pixi`.
@@ -273,7 +282,7 @@ What the code does not do, so that nobody finds it out in the field. Each is a c
   or a model on a drone this is fine; a multi-gigabyte model needs a streaming body.
 - **A release that reaches a drone by `POST /runs` is not held to the pad**; it is the operator's command, like
   `POST /rollback`. Only the pull path (`/install`, the reconcile loop) waits for the pad.
-- **A payload with no `pixi.lock` inherits the agent's environment** (all but `RII_TOKEN`); see
+- **A payload with no `pixi.lock` inherits the agent's environment** (including `RII_TLS_DIR`); see
   `docs/interfaces.md` §4. With a lock it gets only its own environment and the allow-listed variables.
 
 ## What is real and what is stubbed
@@ -301,7 +310,7 @@ Stubbed or weak:
 - The absolute `model_latency_ms` bound is a loose bound for the real network (16 to 20 ms alone on the Mac's CPU, 27 to 39 ms with four
   devices measuring at once, about 70 ms twice when the Mac was busy; 103 to 180 ms on the linux-64 CI machines and 103 to
   559 ms on the osx-arm64 ones). Every device here is a process on one shared machine, so the number measures that machine's
-  load as much as the release: the absolute bound catches only an environment several times slower than the slowest machine it ran on. So the policy also holds the canary to a multiple (`[relative]`) of what the drones still on the old release read in the same rollout, on the same machine. In the demo's one rollout with such a baseline (onnxruntime 1.32 over 1.31, `out/` of 2026-12-20, not in the repository) the old drones read 37.9 to 48.9 ms and the canary 37.7 ms. The multiple is not applied when no drone of the old release reports a timing above `min_baseline` (the emulated detector reports 0.001 ms), and the record says "no baseline: the relative bound was not applied".
+  load as much as the release: the absolute bound catches only an environment several times slower than the slowest machine it ran on. So the policy also holds the canary to a multiple (`[relative]`) of what the drones still on the old release read in the same rollout, on the same machine. In the demo's one rollout with such a baseline (onnxruntime 1.32 over 1.31, `out/` of 2026-12-20, not in the repository) the old drones read 37.9 to 48.9 ms and the canary 37.7 ms. The multiple is not applied when the drones of the old release report a timing only below `min_baseline` (the emulated detector reports 0.001 ms), and the record says "no baseline: the relative bound was not applied". If no drone of the old release reports any health within 15 s, the rollout is refused before the first wave ("no baseline for the relative bound"): a bound that cannot be made is not skipped. A drone that is late is waited for, and one that is still silent is named as left out of the baseline.
   It was 50 for the stand-in network; the first demo run with the real one went red on it (55 and 63 ms; then, with 2 threads,
   72 ms). It was 100 and then 500 until CI runs, where both good releases went red on it.
 - There is no run of a model in the twin before the canary: the model goes straight to the canary.
@@ -309,7 +318,7 @@ Stubbed or weak:
   is caught by the stress scenario (`docs/patrol-design.md`).
 - Code is judged without boats: with boats the trajectories differ, and on the canary layout v3 on seed 1 would
   have landed with 0.19–0.21 and passed.
-- One token for the whole fleet (a hub accepts a drone's token). A drone now catches up to the desired state by
+- A drone now catches up to the desired state by
   itself (section "Pull"), but the orchestrator of the waves still lives in the operator's CLI: details in the
   English section below.
 - If the agent is killed with `kill -9`, the load is left unsupervised until the agent restarts; it then finds
@@ -419,7 +428,7 @@ turn the latency red for a reason that is not the release's.
 
 **What this still is not.**
 
-- No per-device auth: one fleet token, accepted by hubs from any drone, and the hub store is writable with it.
+- (Older note, kept for the history: before the trust work there was one fleet token and no per-device auth; now see `docs/security.md`.)
 - No signing of releases or desired records; no TLS (the private network is the transport security).
 - The wave orchestrator lives in the operator's CLI. If the laptop dies mid-rollout, the fleet stays where
   the hubs' desired state says (drones already written converge, drones not yet written stay where they
@@ -535,8 +544,8 @@ started here (`sim/box/scripts/up.sh` owns them).
 
 ```
 fleet-box.sh stage                  # rsync to the box, build brain + rii-agent THERE (linux-64), fetch the brain binary (needed once per checkout)
-RII_TOKEN=... fleet-box.sh up       # token goes over ssh stdin, never into a file; the drones stand down until `resume` (--fly: no hold)
-export RII_FLEET=out/box-fleet/fleet.toml RII_TOKEN=...      # then, on the laptop:
+fleet-box.sh up                     # makes the CA and the certificates on the laptop, ships each device its own, starts everything; the drones stand down until `resume` (--fly: no hold)
+export RII_FLEET=out/box-fleet/fleet.toml RII_TLS=out/box-fleet/tls/operator      # then, on the laptop:
 pixi run rii status
 pixi run rii run payloads/brain-px4 --node d2 --node d3 --node d4   # the first release (the pull path needs one to start from)
 pixi run rii rollout payloads/brain-px4-high --skip-preflight --wind=0,0 --gust 0
@@ -678,7 +687,6 @@ scripts/fleet-box.sh stage          # ONCE per checkout, and again after any cha
                                     # rsync to the box, build brain + rii-agent there (linux-64), fetch the brain into
                                     # payloads/brain-px4-common/bin, check all brain-px4* payloads are complete, and build
                                     # the laptop's rii + twin if they are missing
-export RII_TOKEN=...                # the fleet token, in this shell only, never in a file
 scripts/fleet-box.sh up             # hubs + agents + brains; the drones STAND DOWN on their pads (up --fly: they fly at once)
 export RII_FLEET=<the "fleet file:" path that up printed> RII_SITE=$PWD/patrol/site-bc RII_TWIN=$PWD/fleet/target/release/twin
 R=fleet/target/release/rii
@@ -709,7 +717,7 @@ can bind the onboard link of instance 0.
 ## What is left for the box
 
 - Start the agents with the address on the private network: `--listen 100.x.y.z:77xx` (the agent listens only on it).
-- A copy of `fleet.toml` with `url = "http://box:77xx"`; the token goes in the variable `RII_TOKEN` on both machines.
+- A copy of `fleet.toml` with `url = "https://box:77xx"`; the certificates come from `rii pki` (`docs/security.md`) and the operator's folder goes in `RII_TLS` on the laptop.
 - `brain` and `twin` must lie next to the agent (a payload without a lock finds `brain` through the agent's own folder), and `RII_SITE` must point at `patrol/site-bc` (the default; the name is kept by one file, `patrol/DEFAULT_SITE`).
 - The box needs pixi (`--pixi`), and its cache must be on the same filesystem as `--root`.
   The first perception release on linux-64 will pull packages from the network (the lock already has linux-64).

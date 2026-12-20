@@ -5,7 +5,8 @@
 #
 #   fleet-box.sh stage            sync the repo to box:~/rii-fleet/src, build brain + rii-agent THERE (linux-64),
 #                                 fetch the brain binary into payloads/brain-px4-common/bin (what a release carries)
-#   RII_TOKEN=... fleet-box.sh up [--fly]   start the two Zenoh hubs of the brain and the five agents (token over stdin, never a file);
+#   fleet-box.sh up [--fly]       make the CA and the certificates here (out/box-fleet/ca, the CA key stays on this laptop), ship each device only its own
+#                                 to box:~/rii-fleet/tls/<name>, start the two Zenoh hubs of the brain and the five agents over mutual TLS;
 #                                 the drones STAND DOWN (stay on their pads) until `resume`; --fly: the last release flies at once
 #   fleet-box.sh status           processes, per drone: release, docked, last state line
 #   fleet-box.sh home [--no-wait]  call every drone home: it leaves its sector, lands on its pad and STAYS there (no
@@ -16,14 +17,16 @@
 #   fleet-box.sh take 1            the person has drone 1 at once (the brain stops commanding; PX4 goes to Position mode)
 #   fleet-box.sh down [--now]     `home`, then stop the agents once every drone sits on its pad (a brain is never killed
 #                                 in the air); --now stops at once (a drone in the air then falls back on PX4's offboard-loss failsafe)
-#   fleet-box.sh env              write out/box-fleet/fleet.toml and print what the laptop CLI and the UI need
+#   fleet-box.sh env              fetch the box's fleet.toml (with the devices' public keys) to out/box-fleet/ and print what the laptop CLI and the UI need
 #   fleet-box.sh ui [run]         build mission control of the box (rii-ui with zenoh) and print its command; `ui run` starts it
-#                                 (RII_TOKEN in this shell; page on http://127.0.0.1:${RII_UI_PORT:-7810}, the box's own buttons)
+#                                 (RII_TLS = the `ui` certificate for the page's own fleet links; page on http://127.0.0.1:${RII_UI_PORT:-7810}, the box's own buttons)
 #
 # NOT started here: Gazebo and PX4 (sim/box/scripts/up.sh owns them). Drone 1 (PX4 instance 0) is a person's: no agent,
-# no brain, never touched. Drone N = PX4 instance N-1, UDP 14540+N-1, Zenoh tcp/0.0.0.0:775N (hubs 7741 beach, 7742 hill).
-# That bind is on purpose (the laptop dials the box's tailnet address, the box's own peers 127.0.0.1); the Zenoh plane has no
-# authentication, so run this only on a private network.
+# no brain, never touched. Drone N = PX4 instance N-1, UDP 14540+N-1, Zenoh tls/0.0.0.0:775N (hubs 7741 beach, 7742 hill).
+# That bind is on purpose (the laptop dials the box's tailnet address, the box's own peers 127.0.0.1). Agent HTTP and
+# Zenoh are both mutual TLS with one certificate per device (docs/security.md); there is no shared token any more.
+# NOT RUN: this script needs a Linux box with Gazebo and PX4, which the development machine does not have. Its TLS part
+# is written to the same commands that scripts/local-fleet.sh runs (and the tests cover), but it has not been executed.
 # Agents: hub-beach 7701, hub-hill 7702, d2..d4 7712..7714, all on the box's tailnet address.
 # Optional, "with the simulator" path (a Linux machine running Gazebo + PX4 over ssh).
 # Env: BOX (required: ssh host or alias)  F_DIR (rii-fleet)  BOX_IP (the box address the agents bind and the laptop dials;
@@ -81,9 +84,10 @@ if [ "${1:-}" = "--on-box" ]; then
       "$PIXI" run --frozen cargo build --release -j8 --manifest-path fleet/Cargo.toml -p brain -p rii-agent ;;
     up)
       need_ip
-      read -r RII_TOKEN || true
-      [ "${#RII_TOKEN}" -ge 8 ] || { echo "RII_TOKEN (8+ characters) must come on stdin" >&2; exit 1; }
-      export RII_TOKEN
+      read -r OPKEY || true   # the operator's PUBLIC key: the agents obey what it signed, nothing else
+      [ -n "$OPKEY" ] || { echo "the operator's public key must come on stdin (fleet-box.sh up sends it)" >&2; exit 1; }
+      TLS=$F/tls   # one directory per device (ca.crt, <name>.crt, <name>.key), put there by the laptop's `up`
+      for n in hub-beach hub-hill d1 d2 d3 d4; do [ -f "$TLS/$n/$n.key" ] || { echo "no certificate for $n in $TLS (fleet-box.sh up ships them)" >&2; exit 1; }; done
       FRESH=; HOLD=1
       for a in "$@"; do case "$a" in --fresh) FRESH=--fresh ;; --fly) HOLD= ;; *) echo "up [--fresh] [--fly]" >&2; exit 2 ;; esac; done
       [ -z "$(alive)" ] || { echo "already running (fleet-box.sh status); down first" >&2; exit 1; }
@@ -97,6 +101,7 @@ if [ "${1:-}" = "--on-box" ]; then
       for p in 7701 7702 7712 7713 7714 7741 7742 7752 7753 7754; do ss -ltn | grep -q ":$p " && { echo "port $p is in use" >&2; exit 1; }; done
       [ "$FRESH" = --fresh ] && rm -rf "$ST"
       mkdir -p "$ST"
+      printf '%s\n' "$OPKEY" > "$ST/operator.pub"
       # A show starts on purpose: `up` leaves the drones standing down (the brains read the file at start and stay on
       # their pads); `resume` starts the patrol. --fly: no hold, the agents' last release flies at once.
       if [ -n "$HOLD" ]; then
@@ -109,14 +114,25 @@ if [ "${1:-}" = "--on-box" ]; then
       for h in beach:7741 hill:7742; do
         name=${h%%:*}; port=${h##*:}
         setsid nohup "$BIN/brain" --role hub --hub "$name" --site patrol/site-bc --epoch "$EPOCH" --time-scale 1 \
-          --listen "tcp/0.0.0.0:$port" --connect tcp/127.0.0.1:7752,tcp/127.0.0.1:7753,tcp/127.0.0.1:7754 > "$ST/zhub-$name.log" 2>&1 < /dev/null &
+          --tls-dir "$TLS/hub-$name" --listen "tls/0.0.0.0:$port" --connect tls/127.0.0.1:7752,tls/127.0.0.1:7753,tls/127.0.0.1:7754 > "$ST/zhub-$name.log" 2>&1 < /dev/null &
         echo "zhub-$name $!" >> "$ST/pids"
       done
-      HUBS="--hub hub-beach=http://$IP:7701 --hub hub-hill=http://$IP:7702"
-      HUBS_R="--hub hub-hill=http://$IP:7702 --hub hub-beach=http://$IP:7701"
+      # The registry the agents read: the fleet's name and every device's public key (made here, under its root, when it has none).
+      {
+        printf 'fleet = "box"\ntls_dir_env = "RII_TLS"\npresence_window_seconds = 30\n'
+        for entry in "hub-beach hub 0" "hub-hill hub 0" "d2 drone 2" "d3 drone 3" "d4 drone 4"; do
+          set -- $entry
+          printf '\n[[device]]\nname = "%s"\nkind = "%s"\n' "$1" "$2"
+          if [ "$2" = drone ]; then printf 'index = %d\n' "$3"; fi
+          printf 'url = "https://%s:%s"\npubkey = "%s"\n' "$IP" "$(agent_port "$1")" "$("$BIN/rii-agent" identity "$ST/$1")"
+        done
+      } > "$ST/fleet.toml"
+      export RII_OPERATOR_KEYS="$ST/operator.pub" RII_FLEET="$ST/fleet.toml"
+      HUBS="--hub hub-beach=https://$IP:7701 --hub hub-hill=https://$IP:7702"
+      HUBS_R="--hub hub-hill=https://$IP:7702 --hub hub-beach=https://$IP:7701"
       start() { # name kind index [hub args…]
         local name=$1 kind=$2 index=$3; shift 3
-        setsid nohup "$BIN/rii-agent" --name "$name" --kind "$kind" --index "$index" --listen "$IP:$(agent_port "$name")" --root "$ST/$name" "$@" \
+        RII_TLS_DIR="$TLS/$name" setsid nohup "$BIN/rii-agent" --name "$name" --kind "$kind" --index "$index" --listen "$IP:$(agent_port "$name")" --root "$ST/$name" "$@" \
           > "$ST/$name.log" 2>&1 < /dev/null &
         echo "$name $!" >> "$ST/pids"
       }
@@ -128,6 +144,7 @@ if [ "${1:-}" = "--on-box" ]; then
       start d4 drone 4 $HUBS_R
       sleep 2
       echo "started on $IP: $(alive | wc -l) processes (zenoh hubs beach hill; agents hub-beach hub-hill d2 d3 d4); state in $ST$([ -n "$HOLD" ] && echo '; STANDING DOWN: fleet-box.sh resume starts the patrol')" ;;
+    fleet) cat "$ST/fleet.toml" ;;
     home|resume)
       # Stand-down = a file `standby` in each drone's work folder: the brain polls it every second, calls the drone
       # home, and keeps it on its pad for as long as the file exists (it survives a restart of the brain / a release switch).
@@ -188,7 +205,7 @@ if [ "${1:-}" = "--on-box" ]; then
           export RII_SITE=$SRC/patrol/site-bc
           cd "$ST/d1"
           setsid nohup "$SRC/fleet/target/release/brain" --role drone --id 1 --backend px4 --bay "$SRC/sim/world/bc/bc.json" --time-scale 1 \
-            --work "$ST/d1/work" --listen tcp/0.0.0.0:7751 --connect tcp/127.0.0.1:7741,tcp/127.0.0.1:7742,tcp/127.0.0.1:7752,tcp/127.0.0.1:7753,tcp/127.0.0.1:7754 \
+            --work "$ST/d1/work" --tls-dir "$F/tls/d1" --listen tls/0.0.0.0:7751 --connect tls/127.0.0.1:7741,tls/127.0.0.1:7742,tls/127.0.0.1:7752,tls/127.0.0.1:7753,tls/127.0.0.1:7754 \
             > "$ST/d1.log" 2>&1 < /dev/null &
           echo "d1 $!" >> "$ST/pids"
           sleep 3
@@ -258,8 +275,18 @@ case "$cmd" in
       (cd "$HERE" && pixi run --frozen cargo build --release --manifest-path fleet/Cargo.toml -p rii -p twin)
     fi ;;
   up)
-    : "${RII_TOKEN:?RII_TOKEN must be set in this shell (it is sent over ssh stdin, never written to a file)}"
-    printf '%s\n' "$RII_TOKEN" | on_box up "$@"
+    # The operator's key pair lives on this machine (out/box-fleet/operator, mode 0600, never in git); the box gets the public half.
+    # The CA is here too (out/box-fleet/ca): its key never leaves this laptop. Each device gets only its own certificate and key.
+    mkdir -p "$OUT"
+    RII=$HERE/fleet/target/release/rii
+    [ -f "$OUT/operator" ] || "$RII" keygen "$OUT/operator"
+    [ -f "$OUT/ca/ca.key" ] || "$RII" pki init "$OUT/ca"
+    IP=$(box_ip)
+    rm -rf "$OUT/tls"; mkdir -p "$OUT/tls"
+    "$RII" pki issue "$OUT/ca" --out "$OUT/tls" --host "$IP" hub-beach hub-hill d1 d2 d3 d4 operator ui
+    ssh "$BOX" "rm -rf $F_DIR/tls && mkdir -p $F_DIR/tls"
+    (cd "$OUT/tls" && tar -cf - hub-beach hub-hill d1 d2 d3 d4) | ssh "$BOX" "tar -C $F_DIR/tls -xf - && chmod -R go-rwx $F_DIR/tls"
+    cat "$OUT/operator.pub" | on_box up "$@"
     "$0" env ;;
   down) on_box down "$@" ;;
   home) on_box home "$@" ;;
@@ -271,16 +298,12 @@ case "$cmd" in
   env)
     IP=$(box_ip)
     mkdir -p "$OUT"
-    {
-      printf 'token_env = "RII_TOKEN"\npresence_window_seconds = 30\n'
-      printf '\n[[device]]\nname = "hub-beach"\nkind = "hub"\nurl = "http://%s:7701"\n' "$IP"
-      printf '\n[[device]]\nname = "hub-hill"\nkind = "hub"\nurl = "http://%s:7702"\n' "$IP"
-      for i in 2 3 4; do printf '\n[[device]]\nname = "d%d"\nkind = "drone"\nindex = %d\nurl = "http://%s:771%d"\n' "$i" "$i" "$IP" "$i"; done
-    } > "$OUT/fleet.toml"
+    # The registry is the one the agents read: it holds the devices' public keys, which the box made when it started.
+    on_box fleet > "$OUT/fleet.toml"
     cat <<EOF
 fleet file: $OUT/fleet.toml  (tailnet address of the box: $IP)
-In the shell that runs rii (the same RII_TOKEN as for 'up'):
-  export RII_FLEET=$OUT/fleet.toml RII_SITE=$HERE/patrol/site-bc RII_TWIN=$HERE/fleet/target/release/twin
+In the shell that runs rii (the operator certificate that 'up' made):
+  export RII_TLS=$OUT/tls/operator RII_FLEET=$OUT/fleet.toml RII_OPERATOR_KEY=$OUT/operator RII_SITE=$HERE/patrol/site-bc RII_TWIN=$HERE/fleet/target/release/twin
   fleet/target/release/rii status
   fleet/target/release/rii run payloads/brain-px4-demo --node d2 --node d3 --node d4      # set A (the drones are standing down: docked, switched at once)
   scripts/fleet-box.sh resume                                                              # start the patrol on purpose
@@ -299,14 +322,14 @@ EOF
     if command -v cargo > /dev/null; then CARGO=(cargo); else CARGO=("${PIXI:-$HOME/.pixi/bin/pixi}" run --frozen cargo); fi
     "${CARGO[@]}" build --quiet --release --locked --manifest-path "$HERE/fleet/Cargo.toml" -p rii -p rii-ui --features rii-ui/zenoh
     UI=("$HERE/fleet/target/release/rii-ui" --profile box --root "$OUT" --repo "$HERE" --listen "127.0.0.1:${RII_UI_PORT:-7810}" --zenoh)
-    for p in 7752 7753 7754 7741 7742; do UI+=(--zenoh-connect "tcp/$IP:$p"); done
+    for p in 7752 7753 7754 7741 7742; do UI+=(--zenoh-connect "tls/$IP:$p"); done
     if [ "${1:-}" = run ]; then
-      : "${RII_TOKEN:?RII_TOKEN must be set in this shell (the same as for 'up')}"
-      export RII_FLEET=$OUT/fleet.toml RII_SITE=$HERE/patrol/site-bc
+      [ -f "$OUT/tls/ui/ui.key" ] || { echo "no certificate in $OUT/tls (fleet-box.sh up makes it)" >&2; exit 1; }
+      export RII_TLS=$OUT/tls/ui RII_FLEET=$OUT/fleet.toml RII_OPERATOR_KEY=$OUT/operator RII_SITE=$HERE/patrol/site-bc
       export RII_BOX=$BOX   # the same host for the page's ssh and for this script
       exec "${UI[@]}"
     fi
-    echo "RII_TOKEN=... RII_BOX=$BOX RII_FLEET=$OUT/fleet.toml RII_SITE=$HERE/patrol/site-bc \\"
+    echo "RII_TLS=$OUT/tls/ui RII_BOX=$BOX RII_FLEET=$OUT/fleet.toml RII_OPERATOR_KEY=$OUT/operator RII_SITE=$HERE/patrol/site-bc \\"
     echo "  ${UI[*]}"
     ;;
   *) usage; exit 2 ;;

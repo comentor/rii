@@ -3,9 +3,11 @@
 
 mod gate;
 use anyhow::{anyhow, bail, Context, Result};
+use rii_proto::trust::{self, KeyPair, Signed};
 use rii_proto::{evaluate, hash_id, pack, read_project, twin_numbers, Bound, Check, Desired, DeviceState, Gate, Health, Kind, Preflight, Report, Scenario, Verdict};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -16,12 +18,22 @@ pub struct Device {
     pub kind: Kind,
     #[serde(default)]
     pub index: u32,
+    /// The device's public key (hex ed25519), written by `rii enroll`: a report counts only when this key signed it.
+    #[serde(default)]
+    pub pubkey: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
 struct FleetFile {
-    /// Name of the environment variable that holds the bearer token.
-    token_env: Option<String>,
+    /// The name of the fleet: what the operator's signatures say they are for.
+    fleet: Option<String>,
+    /// Name of the environment variable that holds the PATH of the folder with the fleet's certificates (default `RII_TLS`):
+    /// `ca.crt`, and the certificate and key of the caller (`operator.crt`, `operator.key`).
+    tls_dir_env: Option<String>,
+    /// Name of the environment variable that holds the PATH of the operator's key file (default `RII_OPERATOR_KEY`).
+    operator_key_env: Option<String>,
+    /// How long a desired record is good for, in seconds (default one hour): a drone does not act on a late one.
+    record_ttl_seconds: Option<u64>,
     presence_window_seconds: Option<u64>,
     #[serde(default)]
     device: Vec<Device>,
@@ -79,13 +91,41 @@ fn clean_devices(mut devices: Vec<Device>) -> Result<Vec<Device>> {
     Ok(devices)
 }
 
+/// The text of a fleet file with `pubkey` set for `device` (a line after its `name`; the rest of the file, comments
+/// included, stays as it is).
+pub fn enroll_text(text: &str, device: &str, pubkey: &str) -> Result<String> {
+    if pubkey.len() != 64 || rii_proto::trust::from_hex(pubkey).is_err() {
+        bail!("a public key is 64 hexadecimal characters");
+    }
+    let mut lines: Vec<String> = text.lines().map(String::from).collect();
+    let name_line = format!("name = \"{device}\"");
+    let Some(at) = lines.iter().position(|l| l.trim() == name_line) else { bail!("no device '{device}' in the fleet file") };
+    // The device's block ends at the next table header.
+    let end = lines.iter().enumerate().skip(at + 1).find(|(_, l)| l.trim_start().starts_with('[')).map(|(i, _)| i).unwrap_or(lines.len());
+    match (at + 1..end).find(|&i| lines[i].trim_start().starts_with("pubkey")) {
+        Some(i) => lines[i] = format!("pubkey = \"{pubkey}\""),
+        None => lines.insert(at + 1, format!("pubkey = \"{pubkey}\"")),
+    }
+    Ok(lines.join("\n") + "\n")
+}
+
 pub struct Fleet {
     /// Where fleet.toml lives; rollouts/ and the last-seen file are kept beside it.
     pub dir: PathBuf,
     pub devices: Vec<Device>,
     pub presence_window: u64,
-    token: String,
     http: reqwest::Client,
+    /// The name of the fleet that every record and command is signed for.
+    pub fleet_name: String,
+    /// The operator's key: it signs what changes a device. `None`: this rii can only look.
+    operator: Option<Arc<KeyPair>>,
+    /// The public keys a desired record is accepted under when read (the operator's own, and the others of a rotation).
+    operator_keys: Vec<String>,
+    /// How long a record that is written is good for, in seconds.
+    pub record_ttl: f64,
+    /// Which full SHA-256 an artifact id stands for, for the artifacts this CLI knows: the one being rolled out and what the
+    /// drones run now (the way back). An id that is asked for with another hash is refused.
+    pins: std::sync::Mutex<BTreeMap<String, String>>,
 }
 
 fn now() -> f64 {
@@ -93,20 +133,90 @@ fn now() -> f64 {
 }
 
 impl Fleet {
-    pub fn new(dir: PathBuf, devices: Vec<Device>, token: String) -> Fleet {
-        let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(3)).build().expect("http client");
-        Fleet { dir, devices, presence_window: 30, token, http }
+    /// `tls`: this caller's certificate (`operator` for the CLI). Every request this fleet makes goes through the one client it builds.
+    pub fn new(dir: PathBuf, devices: Vec<Device>, tls: rii_tls::Tls) -> Fleet {
+        let http = tls.http(Duration::from_secs(3));
+        Fleet { dir, devices, presence_window: 30, http, fleet_name: trust::DEFAULT_FLEET.into(), operator: None, operator_keys: vec![], record_ttl: 3600.0, pins: Default::default() }
+    }
+
+    /// With the operator's key: this rii may sign. Its public key is trusted for reading records too.
+    pub fn with_operator(mut self, key: KeyPair) -> Fleet {
+        let public = key.public_hex();
+        if !self.operator_keys.contains(&public) {
+            self.operator_keys.push(public);
+        }
+        self.operator = Some(Arc::new(key));
+        self
+    }
+    /// With these public keys trusted for reading records (a rii that only looks, mission control).
+    pub fn with_operator_keys(mut self, keys: Vec<String>) -> Fleet {
+        for k in keys {
+            if !self.operator_keys.contains(&k) {
+                self.operator_keys.push(k);
+            }
+        }
+        self
+    }
+    pub fn with_fleet_name(mut self, name: &str) -> Fleet {
+        self.fleet_name = name.into();
+        self
+    }
+
+    /// The trust a CLI or a page takes from its environment: `RII_OPERATOR_KEY` (the path of the operator's key file; the
+    /// name of the variable is `operator_key_env` of the fleet file) signs, `RII_OPERATOR_KEYS` (a file of public keys) is
+    /// what records are read under. A path that is set and cannot be read is an error, not a rii that silently only looks.
+    pub fn with_trust_from_env(mut self, key_env: &str) -> Result<Fleet> {
+        if let Ok(path) = std::env::var(key_env) {
+            let key = KeyPair::load(Path::new(&path)).with_context(|| format!("the operator key named by {key_env}"))?;
+            self = self.with_operator(key);
+        }
+        if let Ok(path) = std::env::var("RII_OPERATOR_KEYS") {
+            self = self.with_operator_keys(trust::read_public_keys(Path::new(&path))?);
+        }
+        Ok(self)
+    }
+
+    /// Says that artifact `id` is the one with this full hash. `Err` when the id is already pinned to another hash: two
+    /// archives of one id (the id is 16 characters of the hash) are never mixed up.
+    pub fn pin(&self, id: &str, sha256: &str) -> Result<()> {
+        let mut pins = self.pins.lock().unwrap();
+        match pins.get(id) {
+            Some(have) if have != sha256 => bail!("two different archives have the id {id} (SHA-256 {have} and {sha256}): the id is only the first 16 characters of the hash, and this rii will not mix them up"),
+            _ => {
+                pins.insert(id.to_string(), sha256.to_string());
+                Ok(())
+            }
+        }
+    }
+    /// A model's id is the first 16 characters of its SHA-256, a dash and its file name; the whole hash is pinned to it.
+    fn pin_model(&self, bytes: &[u8], name: &str) -> Result<()> {
+        let sha = rii_proto::sha256_hex(bytes);
+        self.pin(&format!("{}-{name}", &sha[..16]), &sha)
+    }
+    pub fn pinned(&self, id: &str) -> Option<String> {
+        self.pins.lock().unwrap().get(id).cloned()
+    }
+    fn operator(&self) -> Result<&KeyPair> {
+        self.operator.as_deref().ok_or_else(|| anyhow!("this needs the operator's key: make one with `rii keygen` and set RII_OPERATOR_KEY to its path"))
+    }
+    /// The request, signed by the operator for this device: a hub or the network cannot send it, whatever certificate it holds.
+    fn signed(&self, d: &Device, r: reqwest::RequestBuilder, body: &[u8]) -> Result<reqwest::RequestBuilder> {
+        let req = r.try_clone().ok_or_else(|| anyhow!("a request with a body that cannot be repeated"))?.build()?;
+        let query: Vec<(String, String)> = req.url().query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
+        let q: Vec<(&str, &str)> = query.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let c = trust::Command::new(&self.fleet_name, &d.name, req.method().as_str(), req.url().path(), &q, body, now());
+        Ok(r.header(trust::COMMAND_HEADER, c.sign_header(self.operator()?)))
     }
 
     pub fn load(path: &Path) -> Result<Fleet> {
         let text = std::fs::read_to_string(path).with_context(|| format!("cannot read the fleet registry {}", path.display()))?;
         let f: FleetFile = toml::from_str(&text).with_context(|| format!("{} is not a valid fleet registry", path.display()))?;
         let devices = clean_devices(f.device).with_context(|| format!("{}", path.display()))?;
-        let var = f.token_env.unwrap_or_else(|| "RII_TOKEN".into());
-        let token = std::env::var(&var).map_err(|_| anyhow!("the token is not set: export {var}=…"))?;
+        let tls = rii_tls::Tls::from_env(f.tls_dir_env.as_deref().unwrap_or("RII_TLS"), rii_tls::OPERATOR)?;
         let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")).to_path_buf();
-        let mut fleet = Fleet::new(dir, devices, token);
+        let mut fleet = Fleet::new(dir, devices, tls).with_fleet_name(f.fleet.as_deref().unwrap_or(trust::DEFAULT_FLEET)).with_trust_from_env(f.operator_key_env.as_deref().unwrap_or("RII_OPERATOR_KEY"))?;
         fleet.presence_window = f.presence_window_seconds.unwrap_or(30);
+        fleet.record_ttl = f.record_ttl_seconds.map(|t| t as f64).unwrap_or(3600.0);
         Ok(fleet)
     }
 
@@ -121,7 +231,7 @@ impl Fleet {
     }
 
     async fn done(&self, d: &Device, r: reqwest::RequestBuilder) -> Result<reqwest::Response> {
-        let resp = r.bearer_auth(&self.token).send().await.with_context(|| format!("{}: no answer from {}", d.name, d.url))?;
+        let resp = r.send().await.with_context(|| format!("{}: no answer from {}", d.name, d.url))?;
         if !resp.status().is_success() {
             let code = resp.status();
             bail!("{}: {} — {}", d.name, code, resp.text().await.unwrap_or_default());
@@ -143,7 +253,7 @@ impl Fleet {
 
     /// The last health report, or None when the payload has not written one.
     pub async fn health(&self, d: &Device) -> Result<Option<Health>> {
-        let r = self.http.get(format!("{}/health", d.url)).bearer_auth(&self.token).timeout(Duration::from_secs(5)).send().await?;
+        let r = self.http.get(format!("{}/health", d.url)).timeout(Duration::from_secs(5)).send().await?;
         if r.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
         }
@@ -161,35 +271,42 @@ impl Fleet {
     /// called `yolo+v2.onnx` or `a&b` reaches the agent as the name it has, never as a different one.
     pub async fn post_q(&self, d: &Device, path: &str, query: &[(&str, &str)]) -> Result<DeviceState> {
         let r = self.http.post(format!("{}{path}", d.url)).query(query).timeout(Duration::from_secs(120));
-        Ok(self.done(d, r).await?.json().await?)
+        Ok(self.done(d, self.signed(d, r, &[])?).await?.json().await?)
     }
 
     /// Sends a code release. `start = false` only stores it on the device (a hub's cache).
     pub async fn send_release(&self, d: &Device, bytes: &[u8], id: &str, start: bool) -> Result<DeviceState> {
+        // What is sent is what the id is pinned to from now on: this rii will not name another archive by it.
+        self.pin(id, &rii_proto::sha256_hex(bytes))?;
         let r = self.http.post(format!("{}/runs", d.url)).query(&[("hash", id), ("start", if start { "true" } else { "false" })]).body(bytes.to_vec()).timeout(Duration::from_secs(900));
-        Ok(self.done(d, r).await?.json().await?)
+        Ok(self.done(d, self.signed(d, r, bytes)?).await?.json().await?)
     }
 
     pub async fn send_model(&self, d: &Device, bytes: &[u8], name: &str) -> Result<DeviceState> {
+        self.pin_model(bytes, name)?;
         let r = self.http.post(format!("{}/models", d.url)).query(&[("name", name)]).body(bytes.to_vec()).timeout(Duration::from_secs(900));
-        Ok(self.done(d, r).await?.json().await?)
+        Ok(self.done(d, self.signed(d, r, bytes)?).await?.json().await?)
     }
 
     /// A hub only keeps a model file for the drones (it does not make it current).
     pub async fn cache_model(&self, d: &Device, bytes: &[u8], name: &str) -> Result<DeviceState> {
+        self.pin_model(bytes, name)?;
         let r = self.http.post(format!("{}/models", d.url)).query(&[("name", name), ("start", "false")]).body(bytes.to_vec()).timeout(Duration::from_secs(900));
-        Ok(self.done(d, r).await?.json().await?)
+        Ok(self.done(d, self.signed(d, r, bytes)?).await?.json().await?)
     }
 
     /// The small command: install this artifact, fetching its bytes from the hubs. No bytes go to `d`.
     pub async fn install(&self, d: &Device, is_model: bool, id: &str) -> Result<DeviceState> {
         let what = if is_model { "model" } else { "release" };
-        let r = self.http.post(format!("{}/install", d.url)).query(&[(what, id)]).timeout(Duration::from_secs(900));
-        Ok(self.done(d, r).await?.json().await?)
+        let sha = self.pinned(id).ok_or_else(|| anyhow!("{} {id}: this rii does not know its whole SHA-256, so it will not ask a device to install it", what))?;
+        let r = self.http.post(format!("{}/install", d.url)).query(&[(what, id), ("sha256", sha.as_str())]).timeout(Duration::from_secs(900));
+        Ok(self.done(d, self.signed(d, r, &[])?).await?.json().await?)
     }
 
     pub async fn put_scenario(&self, d: &Device, s: &Scenario) -> Result<()> {
-        self.done(d, self.http.put(format!("{}/scenario", d.url)).json(s).timeout(Duration::from_secs(5))).await.map(|_| ())
+        let body = serde_json::to_vec(s)?;
+        let r = self.http.put(format!("{}/scenario", d.url)).header("content-type", "application/json").body(body.clone()).timeout(Duration::from_secs(5));
+        self.done(d, self.signed(d, r, &body)?).await.map(|_| ())
     }
 
     /// Prints the device's log; with `follow` it stays on the live stream.
@@ -210,13 +327,20 @@ impl Fleet {
         Ok(())
     }
 
+    /// The public key a device says is its own (`GET /identity`). Proof of nothing on a network that is not trusted.
+    pub async fn identity(&self, d: &Device) -> Result<String> {
+        let r = self.http.get(format!("{}/identity", d.url)).timeout(Duration::from_secs(5));
+        let v: serde_json::Value = self.done(d, r).await?.json().await?;
+        v.get("pubkey").and_then(|k| k.as_str()).map(String::from).ok_or_else(|| anyhow!("{}: no key in its answer", d.name))
+    }
+
     pub fn hubs(&self) -> Vec<&Device> {
         self.devices.iter().filter(|d| d.kind == Kind::Hub).collect()
     }
 
     /// `GET path` on a hub: None for a 404 (the hub has no such record).
     async fn hub_get<T: serde::de::DeserializeOwned>(&self, hub: &Device, path: &str) -> Result<Option<T>> {
-        let r = self.http.get(format!("{}{path}", hub.url)).bearer_auth(&self.token).timeout(Duration::from_secs(5)).send().await.with_context(|| format!("{}: no answer from {}", hub.name, hub.url))?;
+        let r = self.http.get(format!("{}{path}", hub.url)).timeout(Duration::from_secs(5)).send().await.with_context(|| format!("{}: no answer from {}", hub.name, hub.url))?;
         if r.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
         }
@@ -226,34 +350,54 @@ impl Fleet {
         Ok(Some(r.json().await?))
     }
 
-    /// The newest desired record for a device over every hub that answers. A hub that is behind gets
-    /// the winner (read repair); the second value says which hubs did not answer.
+    /// The desired record in an envelope, when an operator key this rii trusts signed it for the device it names.
+    fn read_desired(&self, env: &Signed) -> Result<Desired, String> {
+        let device = serde_json::from_str::<serde_json::Value>(&env.payload).ok().and_then(|v| v.get("device").and_then(|d| d.as_str().map(String::from))).ok_or("not a desired record")?;
+        trust::open_desired(env, &self.operator_keys, &device, &self.fleet_name)
+    }
+
+    /// The newest desired record for a device over every hub that answers. A record counts only when the operator signed
+    /// it: what a hub made up is left out. A hub that is behind gets the winner (read repair); the second value says which
+    /// hubs did not answer.
     pub async fn desired_of(&self, device: &str) -> (Option<Desired>, Vec<String>) {
-        let mut answers: Vec<(&Device, Option<Desired>)> = Vec::new();
+        let (winner, silent) = self.signed_desired_of(device).await;
+        (winner.map(|(_, d)| d), silent)
+    }
+
+    async fn signed_desired_of(&self, device: &str) -> (Option<(Signed, Desired)>, Vec<String>) {
+        let mut answers: Vec<(&Device, Option<(Signed, Desired)>)> = Vec::new();
         let mut silent = Vec::new();
         for hub in self.hubs() {
-            match self.hub_get::<Desired>(hub, &format!("/desired/{device}")).await {
-                Ok(d) => answers.push((hub, d)),
+            match self.hub_get::<Signed>(hub, &format!("/desired/{device}")).await {
+                Ok(Some(env)) => match self.read_desired(&env) {
+                    Ok(d) if d.device == device => answers.push((hub, Some((env, d)))),
+                    // A record this rii cannot trust is not a record: the hub counts as having none.
+                    _ => answers.push((hub, None)),
+                },
+                Ok(None) => answers.push((hub, None)),
                 Err(_) => silent.push(hub.name.clone()),
             }
         }
-        let winner = Desired::newest(answers.iter().filter_map(|(_, d)| d.clone()));
-        if let Some(w) = &winner {
+        let winner = answers.iter().filter_map(|(_, d)| d.clone()).reduce(|a, b| if b.1.wins_over(&a.1) { b } else { a });
+        if let Some((env, w)) = &winner {
             for (hub, d) in &answers {
-                if d.as_ref().is_none_or(|d| w.wins_over(d)) {
-                    let _ = self.http.put(format!("{}/desired/{device}", hub.url)).bearer_auth(&self.token).json(w).timeout(Duration::from_secs(5)).send().await;
+                if d.as_ref().is_none_or(|(_, d)| w.wins_over(d)) {
+                    let _ = self.http.put(format!("{}/desired/{device}", hub.url)).json(env).timeout(Duration::from_secs(5)).send().await;
                 }
             }
         }
         (winner, silent)
     }
 
-    /// Writes a desired record for `d` to every hub that answers: generation = 1 + the highest any
+    /// Writes a desired record for `d` to every hub that answers, signed by the operator: generation = 1 + the highest any
     /// hub shows, or the drone itself reports (its report names the highest generation it has seen: hubs
     /// that were replaced or wiped have forgotten the records, the drone has not, and it ignores any
     /// generation that is not above what it handled). Fails when no hub took it, or when a hub holds a
     /// newer record than the one just written (somebody else is writing: two rollouts at once). The
     /// second value: hubs that did not take it.
+    ///
+    /// The record carries the fleet, an expiry (`record_ttl`) and the whole SHA-256 of the release and of the model: from
+    /// `d` when it names them, else from what this rii knows ([`Fleet::pin`]); an id whose hash is not known is not written.
     ///
     /// The hubs are written one after another, so an error that comes after the first one took the record
     /// leaves the hubs with different records: the drones that read the hub that took it act on it, whatever
@@ -261,6 +405,7 @@ impl Fleet {
     /// an error is a [`MayBeWritten`], and a caller that watches drones must count the device as touched. A hub that did not answer in
     /// time is counted among those that may hold the record: it may have stored it and lost the answer.
     pub async fn write_desired(&self, mut d: Desired) -> Result<(Desired, Vec<String>)> {
+        let key = self.operator()?;
         let (cur, _) = self.desired_of(&d.device).await;
         // A record of a later protocol is not written over by a CLI that cannot read it.
         if let Some(c) = &cur {
@@ -269,19 +414,28 @@ impl Fleet {
         let reported = self.report_of(&d.device).await.map(|r| r.seen_generation.max(r.generation)).unwrap_or(0);
         d.generation = cur.map(|c| c.generation).unwrap_or(0).max(reported) + 1;
         d.set_at = now();
+        d.expires_at = d.set_at + self.record_ttl;
+        d.fleet = self.fleet_name.clone();
         d.proto = rii_proto::RECORD_PROTO;
+        if d.release_sha256.is_none() {
+            d.release_sha256 = d.release.as_ref().map(|r| self.pinned(r).ok_or_else(|| anyhow!("{}: release {r}: its whole SHA-256 is not known to this rii, so it is not written into a record", d.device))).transpose()?;
+        }
+        if d.model_sha256.is_none() {
+            d.model_sha256 = d.model.as_ref().filter(|m| m.as_str() != rii_proto::NO_MODEL).map(|m| self.pinned(m).ok_or_else(|| anyhow!("{}: model {m}: its whole SHA-256 is not known to this rii, so it is not written into a record", d.device))).transpose()?;
+        }
+        let env = trust::sign_desired(&d, key);
         let mut failed = Vec::new();
         let mut taken: Vec<String> = Vec::new();
         // Hubs that did not answer in time: they may have stored the record and lost the answer.
         let mut unsure: Vec<String> = Vec::new();
         for hub in self.hubs() {
-            let r = self.http.put(format!("{}/desired/{}", hub.url, d.device)).bearer_auth(&self.token).json(&d).timeout(Duration::from_secs(5)).send().await;
+            let r = self.http.put(format!("{}/desired/{}", hub.url, d.device)).json(&env).timeout(Duration::from_secs(5)).send().await;
             match r {
                 Ok(r) if r.status().is_success() => {
-                    let won: Desired = match r.json().await {
+                    let won: Desired = match r.json::<Signed>().await.map_err(|e| e.without_url().to_string()).and_then(|e| self.read_desired(&e)) {
                         Ok(w) => w,
-                        // The hub said yes, and what it said cannot be read: it has the record.
-                        Err(e) => return Err(maybe_written(may_hold(&taken, &unsure, Some(&hub.name)), format!("{}: hub {} answered, but not with a desired record ({})", d.device, hub.name, e.without_url()))),
+                        // The hub said yes, and what it said cannot be read, or is not the operator's: it has the record.
+                        Err(e) => return Err(maybe_written(may_hold(&taken, &unsure, Some(&hub.name)), format!("{}: hub {} answered, but not with a desired record signed by the operator ({e})", d.device, hub.name))),
                     };
                     if won != d {
                         // The same record, in another shape: not a second writer. A hub (or a drone that carried the record
@@ -330,29 +484,41 @@ impl Fleet {
         Ok((d, failed))
     }
 
-    /// The newest report of a device over every hub that answers.
+    /// The report in an envelope, when the key enrolled for the device signed it.
+    fn read_report(&self, env: &Signed) -> Result<Report, String> {
+        let device = serde_json::from_str::<serde_json::Value>(&env.payload).ok().and_then(|v| v.get("device").and_then(|d| d.as_str().map(String::from))).ok_or("not a report")?;
+        let enrolled = self.devices.iter().find(|x| x.name == device).and_then(|x| x.pubkey.clone());
+        trust::open_report(env, &device, enrolled.as_deref())
+    }
+
+    /// The newest report of a device over every hub that answers. A report counts only when the device's own key, the one
+    /// enrolled in the fleet file, signed it.
     pub async fn report_of(&self, device: &str) -> Option<Report> {
         let mut best: Option<Report> = None;
         for hub in self.hubs() {
-            if let Ok(Some(r)) = self.hub_get::<Report>(hub, &format!("/reports/{device}")).await {
-                if best.as_ref().is_none_or(|b| r.at > b.at) {
-                    best = Some(r);
+            if let Ok(Some(env)) = self.hub_get::<Signed>(hub, &format!("/reports/{device}")).await {
+                if let Ok(r) = self.read_report(&env).and_then(|r| if r.device == device { Ok(r) } else { Err("another device's".into()) }) {
+                    if best.as_ref().is_none_or(|b| r.at > b.at) {
+                        best = Some(r);
+                    }
                 }
             }
         }
         best
     }
 
-    /// Every device's newest desired record and report, read from the hubs only.
+    /// Every device's newest desired record and report, read from the hubs only; what is not signed by the right key is left out.
     pub async fn pull_view(&self) -> (BTreeMap<String, Desired>, BTreeMap<String, Report>) {
         let (mut desired, mut reports): (BTreeMap<String, Desired>, BTreeMap<String, Report>) = Default::default();
         for hub in self.hubs() {
-            for d in self.hub_get::<Vec<Desired>>(hub, "/desired").await.ok().flatten().unwrap_or_default() {
+            for env in self.hub_get::<Vec<Signed>>(hub, "/desired").await.ok().flatten().unwrap_or_default() {
+                let Ok(d) = self.read_desired(&env) else { continue };
                 if desired.get(&d.device).is_none_or(|c| d.wins_over(c)) {
                     desired.insert(d.device.clone(), d);
                 }
             }
-            for r in self.hub_get::<Vec<Report>>(hub, "/reports").await.ok().flatten().unwrap_or_default() {
+            for env in self.hub_get::<Vec<Signed>>(hub, "/reports").await.ok().flatten().unwrap_or_default() {
+                let Ok(r) = self.read_report(&env) else { continue };
                 if reports.get(&r.device).is_none_or(|c| r.at > c.at) {
                     reports.insert(r.device.clone(), r);
                 }
@@ -1102,6 +1268,8 @@ async fn rollout_run(run: &mut Run<'_>, opts: &RolloutOpts) -> Result<()> {
             (b, id, String::new())
         }
     };
+    // The id is the first 16 characters of the hash; what is signed and fetched is the whole hash.
+    fleet.pin(&id, &rii_proto::sha256_hex(&bytes))?;
     let waves = plan_waves(opts.waves.as_deref(), cfg.waves.as_deref(), drones.len())?;
     run.rec.artifact = id.clone();
     run.rec.waves = waves.clone();
@@ -1254,7 +1422,13 @@ async fn waves_inner<'a>(run: &mut Run<'_>, drones: &[&'a Device], cfg: &rii_pro
         gate::Outcome::Go(e) => e,
     };
     let drones: &[&'a Device] = &eligible;
-    let resolved = resolve_relative(run, cfg, drones, is_model, id).await;
+    let mut has_old = false;
+    for d in drones {
+        if let Ok(st) = run.fleet.state(d).await {
+            has_old |= if is_model { st.model.is_some() } else { st.release.is_some() };
+        }
+    }
+    let resolved = resolve_relative(run, cfg, drones, is_model, id, has_old).await?;
     let cfg = &resolved;
 
     store_artifact(run, is_model, bytes, id, model_name).await?;
@@ -1438,6 +1612,20 @@ async fn baseline_of(fleet: &Fleet, d: &Device) -> Result<(Option<String>, Optio
         let release = des.as_ref().and_then(|x| x.release.clone()).or_else(|| rep.as_ref().and_then(|r| r.release.clone()));
         if release.is_some() {
             let model = des.as_ref().and_then(|x| x.model.clone()).or_else(|| rep.as_ref().and_then(|r| r.model.clone()));
+            // The way back is written with the whole hash of what the drone runs: from the operator's record or the
+            // device's own report. An id that the rollout's own artifact shares with another archive stops it here.
+            let sha_of = |id: &Option<String>, d_id: Option<&String>, d_sha: Option<&String>, r_id: Option<&String>, r_sha: Option<&String>| -> Option<String> {
+                let id = id.as_ref()?;
+                if d_id == Some(id) { d_sha.cloned() } else if r_id == Some(id) { r_sha.cloned() } else { None }
+            };
+            let rs = sha_of(&release, des.as_ref().and_then(|x| x.release.as_ref()), des.as_ref().and_then(|x| x.release_sha256.as_ref()), rep.as_ref().and_then(|r| r.release.as_ref()), rep.as_ref().and_then(|r| r.release_sha256.as_ref()));
+            if let (Some(id), Some(sha)) = (&release, rs) {
+                fleet.pin(id, &sha).with_context(|| format!("{}: the release it runs", d.name))?;
+            }
+            let ms = sha_of(&model, des.as_ref().and_then(|x| x.model.as_ref()), des.as_ref().and_then(|x| x.model_sha256.as_ref()), rep.as_ref().and_then(|r| r.model.as_ref()), rep.as_ref().and_then(|r| r.model_sha256.as_ref()));
+            if let (Some(id), Some(sha)) = (&model, ms) {
+                fleet.pin(id, &sha).with_context(|| format!("{}: the model it runs", d.name))?;
+            }
             return Ok((release, model));
         }
         if Instant::now() > until {
@@ -1460,7 +1648,10 @@ async fn already_runs(fleet: &Fleet, d: &Device, is_model: bool, id: &str, befor
     let Some(r) = fleet.report_of(&d.name).await else { return false };
     let fresh = now() - r.at <= fleet.presence_window as f64;
     let artifact = if is_model { &before.1 } else { &before.0 };
-    fresh && matches!(r.state.as_str(), "converged" | "idle") && r.release == before.0 && r.model == before.1 && artifact.as_deref() == Some(id)
+    // The whole hash too: another archive with the same 16 characters is not the same release.
+    let sha = if is_model { &r.model_sha256 } else { &r.release_sha256 };
+    let same = fleet.pinned(id).is_none_or(|p| sha.as_ref() == Some(&p));
+    fresh && matches!(r.state.as_str(), "converged" | "idle") && r.release == before.0 && r.model == before.1 && artifact.as_deref() == Some(id) && same
 }
 
 /// The canary of a code rollout through the hubs, before anything is written: the first drone that does not
@@ -1491,25 +1682,54 @@ fn measures_latency(cfg: &rii_proto::Manifest) -> bool {
 /// stricter of it and the bound's own `max` is what the canary and the drones' own gate are held to. With no reading
 /// (the old release does not report the number, as when the fleet ran a brain before the first perception release)
 /// there is nothing to be relative to: only the bound's own `max` applies, and the record says so.
-async fn resolve_relative(run: &mut Run<'_>, cfg: &rii_proto::Manifest, old: &[&Device], is_model: bool, id: &str) -> rii_proto::Manifest {
+async fn resolve_relative(run: &mut Run<'_>, cfg: &rii_proto::Manifest, old: &[&Device], is_model: bool, id: &str, has_old: bool) -> Result<rii_proto::Manifest> {
     let mut out = cfg.clone();
-    if cfg.relative.is_empty() {
-        return out;
+    if cfg.relative.iter().all(|(n, _)| !cfg.require.contains(n)) {
+        return Ok(out);
     }
-    let mut seen: Vec<(String, Health)> = vec![];
-    if run.direct {
-        for d in old {
-            if let Ok(Some(h)) = run.fleet.health(d).await {
-                seen.push((d.name.clone(), h));
+    // A first install has no old release to be relative to: the bound does not apply, and the record says so.
+    if !has_old {
+        for (name, _) in cfg.relative.iter().filter(|(n, _)| cfg.require.contains(n)) {
+            run.step("", "health.relative", format!("{name}: no old release on the drones (a first install): the relative bound does not apply; only the bound's own max applies"));
+        }
+        return Ok(out);
+    }
+    // A drone's health reaches the hubs (or answers a direct GET) a moment after it is up, and on a loaded machine that moment
+    // is long: a reading taken once would miss a drone that is simply late, and the median would silently rest on fewer
+    // drones (or on none, "no baseline"). So the readings are collected until every drone that is about to be updated has
+    // reported its health, for at most WAIT; a drone that has not by then is left out, as before.
+    const WAIT: Duration = Duration::from_secs(15);
+    let until = Instant::now() + WAIT;
+    let mut seen: Vec<(String, Health)>;
+    loop {
+        seen = vec![];
+        if run.direct {
+            for d in old {
+                if let Ok(Some(h)) = run.fleet.health(d).await {
+                    seen.push((d.name.clone(), h));
+                }
+            }
+        } else {
+            let (_, reports) = run.fleet.pull_view().await;
+            for d in old {
+                if let Some(h) = reports.get(&d.name).and_then(|r| r.health.clone()) {
+                    seen.push((d.name.clone(), h));
+                }
             }
         }
-    } else {
-        let (_, reports) = run.fleet.pull_view().await;
-        for d in old {
-            if let Some(h) = reports.get(&d.name).and_then(|r| r.health.clone()) {
-                seen.push((d.name.clone(), h));
-            }
+        if seen.len() >= old.len() || Instant::now() >= until {
+            break;
         }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    // Fail closed: the old release is there, and not one drone gave a reading of it within the wait. The relative bound
+    // cannot be made, and a gate that is silently not applied is not a gate: the rollout stops before the first wave.
+    if seen.is_empty() && !old.is_empty() {
+        bail!("no baseline for the relative bound: the drones run an old release, but none of {} reported its health within {} s, so the relative limit could not be made; nothing was changed", old.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(", "), WAIT.as_secs());
+    }
+    let left_out: Vec<&str> = old.iter().filter(|d| !seen.iter().any(|(n, _)| *n == d.name)).map(|d| d.name.as_str()).collect();
+    if !left_out.is_empty() {
+        run.step("", "health.relative", format!("left out of the baseline (no health within {} s): {}", WAIT.as_secs(), left_out.join(", ")));
     }
     for (name, rel) in cfg.relative.iter().filter(|(n, _)| cfg.require.contains(n)) {
         let mut v: Vec<(String, f64)> = seen
@@ -1529,7 +1749,7 @@ async fn resolve_relative(run: &mut Run<'_>, cfg: &rii_proto::Manifest, old: &[&
         let who: Vec<String> = v.iter().map(|(d, x)| format!("{d} {x}")).collect();
         run.step("", "health.relative", format!("{name}: the old release reads {} (median {median}); at most {}x that = {limit:.4} is allowed{}", who.join(", "), rel.max_ratio, if b.max != Some(limit) { format!(", the bound's own max {} is stricter", b.max.unwrap_or(limit)) } else { String::new() }));
     }
-    out
+    Ok(out)
 }
 
 /// The record of what the hubs say about each drone, at the end of a rollout.
@@ -1626,7 +1846,8 @@ async fn waves_pull<'a>(run: &mut Run<'_>, all_drones: &[&'a Device], cfg: &rii_
     }
     let nothing_to_do = todo.is_empty() && !drones.is_empty();
     let drones: &[&'a Device] = &todo;
-    let resolved = resolve_relative(run, cfg, drones, is_model, id).await;
+    let has_old = drones.iter().any(|d| if is_model { before[&d.name].1.is_some() } else { before[&d.name].0.is_some() });
+    let resolved = resolve_relative(run, cfg, drones, is_model, id, has_old).await?;
     let cfg = &resolved;
     let gate = Gate { bounds: cfg.health.clone(), require: cfg.require.clone(), settle_seconds: Some(sortie_timeout.saturating_mul(2)) };
     let mut deferred: Vec<String> = Vec::new();
@@ -1931,7 +2152,7 @@ mod tests {
     #[test]
     fn a_rollout_record_that_cannot_be_read_is_listed_as_such_and_keeps_its_number() {
         let tmp = tempfile::TempDir::new().unwrap();
-        let fleet = Fleet::new(tmp.path().to_path_buf(), vec![], "test-token-123".into());
+        let fleet = Fleet::new(tmp.path().to_path_buf(), vec![], rii_tls::testing::tls("operator"));
         assert_eq!(list_rollouts(&fleet).unwrap().next_n(), 1, "no folder, no rollouts yet");
         let dir = tmp.path().join("rollouts");
         std::fs::create_dir_all(&dir).unwrap();
@@ -1951,7 +2172,7 @@ mod tests {
     #[test]
     fn a_rollouts_folder_that_cannot_be_listed_is_an_error_not_an_empty_history() {
         let tmp = tempfile::TempDir::new().unwrap();
-        let fleet = Fleet::new(tmp.path().to_path_buf(), vec![], "test-token-123".into());
+        let fleet = Fleet::new(tmp.path().to_path_buf(), vec![], rii_tls::testing::tls("operator"));
         std::fs::write(tmp.path().join("rollouts"), "a file where the folder should be").unwrap();
         let e = list_rollouts(&fleet).unwrap_err().to_string();
         assert!(e.contains("cannot read the rollouts folder"), "{e}");
@@ -1991,7 +2212,7 @@ mod tests {
     }
 
     fn dev(name: &str, url: &str) -> Device {
-        Device { name: name.into(), url: url.into(), kind: Kind::Drone, index: 1 }
+        Device { name: name.into(), url: url.into(), kind: Kind::Drone, index: 1, pubkey: None }
     }
 
     #[test]

@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 pub mod facts;
 pub mod system;
+pub mod trust;
 pub use facts::{Fact, Facts, Requires};
 
 pub const AGENT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -439,7 +440,8 @@ fn is_executable(_: &Path) -> bool {
     false
 }
 
-/// The first 16 hex characters of the SHA-256 of the bytes.
+/// The first 16 hex characters of the SHA-256 of the bytes: a name for display and for file names, never the identity of an
+/// archive (two archives can share it). What is signed, pinned and checked is the whole hash, `sha256_hex`.
 pub fn hash_id(bytes: &[u8]) -> String {
     sha256_hex(bytes)[..16].to_string()
 }
@@ -904,8 +906,21 @@ pub struct Desired {
     #[serde(default)]
     pub proto: u16,
     pub device: String,
+    /// The fleet this record is for (`fleet` in `fleet.toml`): a record signed for another fleet is not acted on.
+    #[serde(default)]
+    pub fleet: String,
     pub release: Option<String>,
     pub model: Option<String>,
+    /// The whole SHA-256 of the release archive (the `release` id is its first 16 characters, for display). The drone
+    /// compares it with the hash of what it fetched before it unpacks anything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_sha256: Option<String>,
+    /// The whole SHA-256 of the model file (the id of a model starts with the first 16 characters of it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_sha256: Option<String>,
+    /// Unix time after which a drone does not act on this record (a signed record without one is refused).
+    #[serde(default)]
+    pub expires_at: f64,
     /// Monotonic per device: the CLI writes 1 + the highest it can read from any hub.
     pub generation: u64,
     /// The rollout (its number in `rollouts/`) that wrote this record; 0 = by hand.
@@ -994,6 +1009,13 @@ pub struct Report {
     /// What it actually runs.
     pub release: Option<String>,
     pub model: Option<String>,
+    /// The whole SHA-256 of the archive the running release was made from (the id is its first 16 characters), as the
+    /// device wrote it down when it took the release; `None` for a release taken before it was written down.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_sha256: Option<String>,
+    /// The same for the current model file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_sha256: Option<String>,
     /// `idle` (nothing desired) · `pending` (a newer desired state, not yet made so) · `fetch-failed` ·
     /// `settling` (switched, waiting for its first report under the new release) · `converged` ·
     /// `refused` (the new environment was refused) · `held` (the device does not satisfy the release's requirements; nothing was fetched) · `self-rollback` (it went back on its own) ·

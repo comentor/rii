@@ -15,28 +15,28 @@ use std::time::Duration;
 
 #[derive(serde::Deserialize)]
 struct Registry {
-    token_env: Option<String>,
+    tls_dir_env: Option<String>,
     #[serde(default)]
     device: Vec<Device>,
 }
 
-/// The devices of fleet.toml and the name of the variable that holds the token.
+/// The devices of fleet.toml and the name of the variable that holds the folder of the fleet's certificates.
 pub fn read_registry(path: &Path) -> Result<(Vec<Device>, String)> {
     let text = std::fs::read_to_string(path).with_context(|| format!("cannot read the fleet registry {}", path.display()))?;
     let r: Registry = toml::from_str(&text).with_context(|| format!("{} is not a valid fleet registry", path.display()))?;
-    Ok((r.device, r.token_env.unwrap_or_else(|| "RII_TOKEN".into())))
+    Ok((r.device, r.tls_dir_env.unwrap_or_else(|| "RII_TLS".into())))
 }
 
-pub fn spawn(bus: Arc<Bus>, fleet: Arc<Fleet>, token: String, bounds: BTreeMap<String, Bound>) {
+pub fn spawn(bus: Arc<Bus>, fleet: Arc<Fleet>, tls: rii_tls::Tls, bounds: BTreeMap<String, Bound>) {
     // The two live streams never end by themselves: TCP keep-alive finds a dead peer, and `follow` gives up on a
     // stream that has been silent for `STREAM_IDLE` (the agent sends a keep-alive comment every 15 s).
-    let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(2)).tcp_keepalive(Duration::from_secs(15)).build().expect("http client");
+    let http = tls.client_builder().connect_timeout(Duration::from_secs(2)).tcp_keepalive(Duration::from_secs(15)).build().expect("http client");
     let bounds = Arc::new(bounds);
     for d in fleet.devices.clone() {
         tokio::spawn(poll(bus.clone(), fleet.clone(), d.clone(), bounds.clone()));
         tokio::spawn(system(bus.clone(), fleet.clone(), d.clone()));
-        tokio::spawn(events(bus.clone(), http.clone(), token.clone(), d.clone()));
-        tokio::spawn(payload_log(bus.clone(), http.clone(), token.clone(), d));
+        tokio::spawn(events(bus.clone(), http.clone(), d.clone()));
+        tokio::spawn(payload_log(bus.clone(), http.clone(), d));
     }
 }
 
@@ -97,12 +97,12 @@ async fn system(bus: Arc<Bus>, fleet: Arc<Fleet>, d: Device) {
 const STREAM_IDLE: Duration = Duration::from_secs(60);
 
 /// Follows one SSE stream of an agent and hands every `data:` line over. Returns when it ends or goes silent.
-async fn follow(http: &reqwest::Client, url: &str, token: &str, on: impl FnMut(&str)) -> Result<()> {
-    follow_idle(http, url, token, STREAM_IDLE, on).await
+async fn follow(http: &reqwest::Client, url: &str, on: impl FnMut(&str)) -> Result<()> {
+    follow_idle(http, url, STREAM_IDLE, on).await
 }
 
-async fn follow_idle(http: &reqwest::Client, url: &str, token: &str, idle: Duration, mut on: impl FnMut(&str)) -> Result<()> {
-    let r = http.get(url).bearer_auth(token).send().await?.error_for_status()?;
+async fn follow_idle(http: &reqwest::Client, url: &str, idle: Duration, mut on: impl FnMut(&str)) -> Result<()> {
+    let r = http.get(url).send().await?.error_for_status()?;
     let mut stream = r.bytes_stream();
     let mut buf: Vec<u8> = Vec::new();
     while let Some(chunk) = tokio::time::timeout(idle, stream.next()).await.map_err(|_| anyhow::anyhow!("the stream was silent for {idle:?}"))? {
@@ -146,11 +146,11 @@ pub fn event_entry(e: &FleetEvent) -> serde_json::Value {
     v
 }
 
-async fn events(bus: Arc<Bus>, http: reqwest::Client, token: String, d: Device) {
+async fn events(bus: Arc<Bus>, http: reqwest::Client, d: Device) {
     let mut seen = Seen { set: HashSet::new(), order: VecDeque::new() };
     let url = format!("{}/events?follow=true&tail=100", d.url);
     loop {
-        let _ = follow(&http, &url, &token, |line| match serde_json::from_str::<FleetEvent>(line) {
+        let _ = follow(&http, &url, |line| match serde_json::from_str::<FleetEvent>(line) {
             Ok(e) if seen.first_time(e.t, &e.kind) => bus.log(event_entry(&e)),
             Ok(_) => {}
             Err(_) => bus.log(entry(now(), &d.name, "warn", "agent.event", format!("an event that is not of the contract: {line}"), "ui")),
@@ -172,11 +172,11 @@ pub fn guess_level(line: &str) -> &'static str {
     }
 }
 
-async fn payload_log(bus: Arc<Bus>, http: reqwest::Client, token: String, d: Device) {
+async fn payload_log(bus: Arc<Bus>, http: reqwest::Client, d: Device) {
     let mut tail = 30;
     loop {
         let url = format!("{}/logs?follow=true&tail={tail}", d.url);
-        let _ = follow(&http, &url, &token, |line| {
+        let _ = follow(&http, &url, |line| {
             if !line.trim().is_empty() {
                 bus.log(entry(now(), &d.name, guess_level(line), "payload.output", line.to_string(), "payload"));
             }
@@ -211,7 +211,7 @@ data: one
         });
         let mut got = Vec::new();
         let started = std::time::Instant::now();
-        let r = follow_idle(&reqwest::Client::builder().no_proxy().build().unwrap(), &url, "t", Duration::from_millis(300), |l| got.push(l.to_string())).await;
+        let r = follow_idle(&rii_tls::testing::tls("ui").client_builder().https_only(false).no_proxy().build().unwrap(), &url, Duration::from_millis(300), |l| got.push(l.to_string())).await;
         assert!(r.is_err(), "a silent stream ends with an error: {r:?}");
         assert_eq!(got, ["one"], "what came before is not lost");
         assert!(started.elapsed() < Duration::from_secs(10));
@@ -235,7 +235,7 @@ data: one
     #[test]
     fn the_registry_of_the_repo_has_two_hubs_and_four_drones() {
         let (d, var) = read_registry(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fleet.toml")).unwrap();
-        assert_eq!(var, "RII_TOKEN");
+        assert_eq!(var, "RII_TLS");
         assert_eq!(d.iter().filter(|d| d.kind == rii_proto::Kind::Hub).count(), 2);
         assert_eq!(d.iter().filter(|d| d.kind == rii_proto::Kind::Drone).count(), 4);
     }
