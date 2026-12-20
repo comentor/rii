@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Builds PX4 (the release tag in sim/sih/PX4_TAG) for software-in-the-loop into out/px4-src/build/px4_sitl_default.
+# Builds PX4 (the release tag in sim/sih/PX4_TAG) for software-in-the-loop into out/px4-src/build/px4_sitl_nolockstep (PX4's own target without
+# the lockstep scheduler: with it, three instances on a loaded machine lost their baro, compass and battery data at the first arm).
 # Run it inside the px4 pixi environment (`pixi run -e px4 sitl-build`): that environment holds the compiler, cmake,
 # ninja, ccache and the Python packages PX4's build scripts import. Needs git and the network for the first run (a
 # shallow clone of PX4 and of the dozen submodules a SITL build reads); a second run builds nothing.
@@ -32,8 +33,8 @@ JOBS=${PX4_JOBS:-$(getconf _NPROCESSORS_ONLN)}
 cd "$SRC"
 # a static libstdc++ keeps the cached binary independent of the compiler environment that built it
 [ "$(uname -s)" = Linux ] && export LDFLAGS="${LDFLAGS:-} -static-libstdc++ -static-libgcc"
-CI=true make px4_sitl_default -j"$JOBS" CMAKE_ARGS="-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_IGNORE_PREFIX_PATH=/opt/homebrew"
-B=$SRC/build/px4_sitl_default
+CI=true make px4_sitl_nolockstep -j"$JOBS" CMAKE_ARGS="-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_IGNORE_PREFIX_PATH=/opt/homebrew"
+B=$SRC/build/px4_sitl_nolockstep
 [ -x "$B/bin/px4" ] && [ -d "$B/etc/init.d-posix" ] || { echo "sitl-px4-build: no px4 binary in $B" >&2; exit 1; }
 # what a flight needs, and nothing else: the binary and PX4's startup scripts and parameters (the nightly job caches this folder)
 INSTALL=${PX4_INSTALL:-$HERE/out/px4}
