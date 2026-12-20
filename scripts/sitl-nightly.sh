@@ -233,7 +233,18 @@ notice "canary d2 on PX4" "$(tr '\n' '|' < "$OUT/canary-evidence.txt" | cut -c1-
 
 # ── release C: bad (logic v4: its way-home forecast leaves the landing out): expected ROLLED-BACK by an energy bound ──────────────────────────
 if [ "${SITL_SKIP_BAD:-}" != 1 ]; then
-  log "rii rollout $REL_C (expected rolled back)"
+  # Start the rollout with every drone on its pad: a brain swapped under a drone that is in the air did not report for 900 s in
+  # the run of commit f93da4f (the rollout was rolled back for that, not for the energy rule it is meant to test).
+  for n in $DRONES; do : > "$ST/d$n/work/standby"; done
+  for t in $(seq 1 "${SITL_HOME_WAIT:-300}"); do
+    air=0
+    for n in $DRONES; do docked "$n" || air=$((air + 1)); done
+    [ "$air" = 0 ] && break
+    sleep 1
+  done
+  [ "$air" = 0 ] || fail "$air drone(s) are not down on their pads before the rollout of $REL_C"
+  for n in $DRONES; do rm -f "$ST/d$n/work/standby"; done
+  log "rii rollout $REL_C (expected rolled back by an energy bound)"
   (cd "$ROOT" && RII rollout "$REL_C" --skip-preflight --wind=0,0 --gust 0) > "$OUT/rii-rollout-C.txt" 2>&1
   rc=$?
   tail -n 8 "$OUT/rii-rollout-C.txt"
