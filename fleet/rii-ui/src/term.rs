@@ -242,7 +242,7 @@ fn in_path(name: &str, root: &Path) -> Option<PathBuf> {
 enum V {
     /// A project folder inside the repository, with a pixi.toml.
     Project,
-    /// A model file (`.toml`) inside the repository.
+    /// A model file inside the repository: a detector config (`.toml`) or a model package (`.conda`).
     Model,
     Node,
     NodeOrAll,
@@ -354,8 +354,8 @@ fn check(v: V, s: &str, root: &Path, nodes: &[String]) -> Result<(), String> {
         }
         V::Model => {
             let p = inside(root, s)?;
-            if !p.is_file() || p.extension().is_none_or(|x| x != "toml") {
-                return Err(format!("'{s}' is not a model file (a .toml)"));
+            if !p.is_file() || p.extension().is_none_or(|x| x != "toml" && x != "conda") {
+                return Err(format!("'{s}' is not a model file (a .toml, or a .conda package)"));
             }
             true
         }
@@ -961,6 +961,17 @@ mod tests {
         std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap()
     }
 
+    /// The model buttons name the two model packages, which are files only once `scripts/model-packages.sh` has built them (the
+    /// script builds them once and reuses them, so this is a few ms after the first test run). A package that cannot be built
+    /// fails the test with the script's own words.
+    fn model_packages_built() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let out = std::process::Command::new("bash").arg(root().join("scripts/model-packages.sh")).output().expect("bash");
+            assert!(out.status.success(), "scripts/model-packages.sh failed: {}", String::from_utf8_lossy(&out.stderr));
+        });
+    }
+
     fn nodes() -> Vec<String> {
         ["hub-beach", "hub-hill", "d1", "d2", "d3", "d4"].iter().map(|s| s.to_string()).collect()
     }
@@ -975,6 +986,7 @@ mod tests {
 
     #[test]
     fn the_demo_commands_pass_as_they_are() {
+        model_packages_built();
         for p in PRESETS {
             let got = ok(p.line);
             assert_eq!(got.args.join(" "), p.line);
@@ -1008,6 +1020,7 @@ mod tests {
             // the local set never goes onto the box's drones, and the box's never onto a local fleet by this guard's absence
             assert!(PRESETS.iter().all(|l| l.id != p.id && l.line != p.line));
         }
+        model_packages_built();
         for l in PRESETS {
             let got = parse(l.line, &root(), &nodes()).unwrap();
             assert!(box_guard(Profile::Box, &got.args).is_err(), "{} must be refused on the box", l.id);
@@ -1345,6 +1358,8 @@ exec sleep 1
         assert!(refused("rollout ~/x").contains("inside the repository"));
         assert!(refused("rollout payloads/nope").contains("no such path"));
         assert!(refused("rollout payloads/models").contains("no pixi.toml"));
+        // A model is a detector config or a conda package, nothing else (the network alone is not a model the agent takes).
+        assert!(refused("rollout payloads/brain-v2 --model payloads/models/boat-good.onnx").contains("not a model file"));
         assert!(refused("rollout payloads/brain-v1 --model payloads/brain-v1").contains("model file"));
         assert!(refused("stop --node d9").contains("no device 'd9'"));
         assert!(refused("stop").contains("needs --node"));
