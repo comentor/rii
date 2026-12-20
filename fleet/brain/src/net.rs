@@ -436,6 +436,51 @@ mod tests {
         assert!(!h1.lock().unwrap().iter().any(|x| x.contains("forged-control")), "a device may not take another drone over");
     }
 
+    /// A TLS link whose peer stops while both ends are talking must not take the process down. With the unpatched
+    /// zenoh-link-tls (one TLS stream used by the reading and the writing task at once) a brain of the demo died of
+    /// SIGSEGV that way; see fleet/vendor/zenoh-link-tls/README.rii.md. A crash here kills the whole test binary. This is a
+    /// smoke test only: it was run 9 times with the patch removed (3 at 12 rounds, 6 in release at 60 rounds) and did NOT crash, so it does not prove the fix; the
+    /// evidence for the fix is the crash report and the reading of the upstream code.
+    #[test]
+    fn a_tls_link_that_breaks_while_both_ends_talk_does_not_crash_the_process() {
+        for round in 0..12 {
+            let p = free_port();
+            let d1 = session(&secure("d1", &rii_tls::testing::tls("d1"), Some(p), &[])).unwrap();
+            let d2 = Arc::new(session(&secure("d2", &rii_tls::testing::tls("d2"), None, &[p])).unwrap());
+            let (h, _s) = listen_on(&d1);
+            assert!(wait_for_link(&d2, &h, &d1), "round {round}: the link comes up");
+            let talk = std::thread::spawn({
+                let d2 = d2.clone();
+                move || {
+                    for i in 0..400 {
+                        let _ = d2.put("rii/swarm/d2", vec![b'x'; 2000 + i]).wait();
+                    }
+                }
+            });
+            for i in 0..200 {
+                let _ = d1.put("rii/swarm/d1", vec![b'y'; 1500 + i]).wait();
+                if i == 60 {
+                    d1.close().wait().ok();
+                    break;
+                }
+            }
+            talk.join().unwrap();
+        }
+    }
+
+    fn wait_for_link(d2: &Session, h: &Heard, d1: &Session) -> bool {
+        let end = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < end {
+            d2.put("rii/swarm/d2", "ping").wait().ok();
+            if h.lock().unwrap().iter().any(|x| x.ends_with("=ping")) {
+                return true;
+            }
+            let _ = d1;
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+
     #[test]
     fn a_zenoh_link_that_leaves_this_machine_is_tls_or_it_is_not_made() {
         let plain_wide = NetCfg { listen: vec!["tcp/0.0.0.0:7751".into()], ..NetCfg::default() };

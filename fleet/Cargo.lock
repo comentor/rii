@@ -4335,8 +4335,6 @@ dependencies = [
 [[package]]
 name = "zenoh-link-tls"
 version = "1.10.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c68bd5c4869ca5ff15e5e87602aa02b576b6317bfad9e047cecddac9da834b04"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4359,7 +4357,6 @@ dependencies = [
  "zenoh-link-commons",
  "zenoh-protocol",
  "zenoh-result",
- "zenoh-runtime",
 ]
 
 [[package]]

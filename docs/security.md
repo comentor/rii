@@ -95,6 +95,7 @@ this under `out/`: `scripts/local-fleet.sh up` keeps the CA in `out/rii/ca`, and
   withhold records or serve an old one that has not expired (`limits.md`).
 - **The page.** `rii-ui` has no login (`limits.md`), and whoever uses the `operator` certificate on that machine is the operator.
 - **No outside review.** No one but the author has looked at this; the rustls, rcgen and Zenoh code it relies on has not been audited here.
+- **A patched Zenoh TLS link.** `fleet/vendor/zenoh-link-tls` is zenoh-link-tls 1.10.2 with upstream's fix for a data race (eclipse-zenoh/zenoh#2557, fixed by #2910, not yet in a release) backported. Drop it when a zenoh release containing #2910 is out (`fleet/vendor/zenoh-link-tls/README.rii.md`).
 - **Clocks.** Certificate and record expiry use the device's clock.
 
 ## How to rotate a key

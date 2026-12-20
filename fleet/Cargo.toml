@@ -1,6 +1,12 @@
 [workspace]
 resolver = "2"
+exclude = ["vendor"]
 members = ["patrol-core", "twin", "rii-proto", "rii-tls", "rii-agent", "rii", "brain", "rii-ui"]
+
+# zenoh-link-tls 1.10.2 with one fix (fleet/vendor/zenoh-link-tls/README.rii.md): upstream let the read and the write task use one
+# TLS stream at the same time, which crashed a brain (SIGSEGV) when a link broke.
+[patch.crates-io]
+zenoh-link-tls = { path = "vendor/zenoh-link-tls" }
 
 [workspace.package]
 version = "0.1.0"
