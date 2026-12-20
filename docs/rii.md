@@ -24,13 +24,13 @@ A release is a pixi manifest + lock + entrypoint; the schema here (`[tool.rii]` 
 ## Try it
 
 ```
-pixi run demo-three            # the three update layers in a row, about 8 min; --step pauses (Enter) before every step
+pixi run demo-three            # the three update layers in a row, about 8 to 9 min (472, 520 and 513 s in three runs on a Mac, logs out/demo3..5.log of the model step); --step pauses (Enter) before every step
 pixi run demo-three down       # stop the six agents
 pixi run demo-local            # the older story: v1, v2 GREEN, v3 stopped, v3 past the pre-flight, boat-good, the blind model; exits 1 if a verdict is not the expected one
 ```
 
 The verdicts of the buttons on Nanaimo (v2 GREEN, v3 RED-PREFLIGHT, boat-good GREEN, boat-evening-blind ROLLED-BACK,
-onnxruntime 1.31 / 1.32 GREEN, 1.11 ROLLED-BACK) are guarded by the slow test `fleet/rii/tests/story.rs` (about 9 to 10 min: 539 s alone, 600 to 602 s inside `pixi run test`,
+onnxruntime 1.31 / 1.32 GREEN, 1.11 ROLLED-BACK) are guarded by the slow test `fleet/rii/tests/story.rs` (about 11 min: 660 s inside `pixi run test` with the model packages and the real network, 904 s for the whole task; it was 539 s alone and 600 s before this change,
 six real agents, the pull path; run it with `pixi run test`, or with a plain `cargo test`, which builds the workspace first so that the binaries it flies are not older than the source). A model rolled back on a fleet that had no model goes back
 to "no model": in the desired state that is `model = "none"` (`rii_proto::NO_MODEL`), while `model: null` means "leave
 the model alone".
