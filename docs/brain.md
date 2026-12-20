@@ -503,14 +503,14 @@ change. An alarm makes the drone circle over it for 60 s while it is on duty, as
 ## The nightly flight on PX4 SIH
 
 `.github/workflows/nightly-sitl.yml` runs `scripts/sitl-nightly.sh` every night (`schedule`) and on request (`workflow_dispatch`).
-The script flies the real brain on PX4's own physics (SIH, headless, no Gazebo) through a real rollout. Green runs of the flight, on the branch `ci/px4-sitl-nightly`: 50648074719 (commit 414137b) and 50653732964 (commit 56ec971), the second one with PX4 restored from the cache. The job has no `push` trigger: only the schedule and a manual start.
+The script flies the real brain on PX4's own physics (SIH, headless, no Gazebo) through a real rollout. Green runs of the flight with the landing forecast fix, on the branch `ci/px4-sitl-nightly`: 50668669967 (commit 435ae39: release B green, release C rolled back with `min_landing_charge` and `return_cost_error` named). Before the fix, runs 50648074719 and 50653732964 were green only with the energy bounds relaxed, which was later undone. Run 50664148483 (commit f93da4f) was red: the bad release was started while a canary was in the air and that drone never reported; the script now stands every drone down on its pad first. The job has no `push` trigger: only the schedule and a manual start.
 
 What it does, in order:
 
 1. PX4 v1.17.0 (`sim/sih/PX4_TAG`) is built by `scripts/sitl-px4-build.sh` in the pixi environment `px4` (`pixi run -e px4 sitl-build`).
    SIH is part of the default `px4_sitl_default` target. Build time, first build with no cache: 175 s (run 50634770796, the
    `PX4 build` notice). With the ccache cache only: 63 s and 35 s to 39 s in later runs. The cache of the finished build (`out/px4`)
-   is keyed by the tag, the build script and `pixi.lock`; its hit case was seen in run 50653732964 (`PX4 build` notice: restored from the cache, not built).
+   is keyed by the tag, the build script and `pixi.lock`; its hit case was seen in run 50668669967 (`PX4 build` notice: restored from the cache, not built).
 2. Three PX4 instances start (`px4 -i N`, model `sihsim_quadx`). Drone N is instance N-1, `MAV_SYS_ID` N, the brain listens on UDP
    14540+N-1 and PX4 sends from 14580+N-1. Each instance starts at the pad slot of its drone in the world file the brain loads
    (`sim/sih/homes.py`, checked against the world file by `sim/sih/test_homes.py`).
