@@ -3,7 +3,8 @@ name: Test
 # Every push and every pull request, on linux-64 and on macOS (osx-arm64): the whole Rust workspace (the brain,
 # the fleet manager, the twin, and the story tests that fly six real agents on localhost) and the Python payload
 # tests; the demo of the README (pixi run demo-three), which exits 0 only when every rollout gave the expected
-# verdict; and a secret scan. Nothing here needs a secret, and nothing here is deployed.
+# verdict; a secret scan; and a dependency policy check (cargo-deny: advisories, licences, bans, sources) with a bill
+# of materials (CycloneDX) of the Rust workspace, uploaded as an artifact. Nothing here needs a secret, and nothing here is deployed.
 on:
   push:
   pull_request:
@@ -90,6 +91,12 @@ jobs:
       - name: Stop the six agents
         if: always()
         run: pixi run demo-three down
+      # What the latency gate saw: the baseline and the limit of each relative bound, one notice per rollout, readable
+      # from the check-run annotations without a login.
+      - name: Latency readings of the demo
+        if: always()
+        run: |
+          grep -h -o '"what": *"model_latency_ms: [^"]*"' out/demo-state/rollouts/*.json out/rii/rollouts/*.json 2>/dev/null | while read -r l; do echo "::notice title=latency baseline::$l"; done || true
       # only when the demo failed: what the agents and the last rollout said
       - name: Logs of a failed demo
         if: failure()
@@ -114,3 +121,28 @@ jobs:
             -v "$PWD:/repo" \
             ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
             git /repo --no-banner --redact --verbose
+
+  supply:
+    name: Dependency policy and bill of materials
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # cargo-deny and cargo-cyclonedx come from the lock, in the `supply` environment of pixi.toml
+      - uses: prefix-dev/setup-pixi@9936258fee697aff89b3fed6ca1f80a382ef694e # v0.11.3
+        with:
+          pixi-version: v0.86.0
+          locked: true
+          environments: supply
+          cache: true
+      - name: cargo-deny (advisories, licences, bans, sources)
+        run: pixi run -e supply deny
+      - name: Bill of materials (CycloneDX)
+        run: pixi run -e supply sbom
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-rust-workspace
+          path: out/sbom/
+          if-no-files-found: error
