@@ -212,7 +212,7 @@ over the three runs. Wall time is from the first line of the rollout to its end,
 Rows 3 to 7 are from the tree before the model packages (a toml model; a 3 KB network in the perception releases; `perception-ort120`
 as the bad one). On the current tree (four runs, `pixi run demo-three`, all seven verdicts as wanted, 472, 520, 513 and 536 s): rows 3 and 4 roll the
 packages 2.0.0 and 1.0.0, the blind model's `false_alarms` are 24, 22, 22 and 18; rows 5 and 6 run the real network on four golden frames,
-`golden_match` 1, `model_latency_ms` p95 15.5 to 39.6 ms in most reads, 70.5 and 69.6 ms once each in two runs (bound 100); row 7 is `perception-ort111`
+`golden_match` 1, `model_latency_ms` p95 15.5 to 39.6 ms in most reads, 70.5 and 69.6 ms once each in two runs (bound 500; CI machines read 103 to 180 ms); row 7 is `perception-ort111`
 (onnxruntime 1.11, which does not know opset 17), "the new payload is not running (exit status: 1)". The logs are not in the repo.
 
 The whole demo took 504, 443 and 444 s (with the stand-in `brain-stub`, the same demo took 128 s at the commit before the switch).
