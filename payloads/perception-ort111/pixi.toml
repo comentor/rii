@@ -1,15 +1,22 @@
-# Perception release "old runtime" — an environment update that goes back to onnxruntime 1.20: the same code, network and
-# golden frames as perception-ort131/132 (app -> ../perception-boat/app), only the onnxruntime line and pixi.lock differ.
-# WHAT THE CANARY SAYS about it is whatever the real network does on that runtime: see docs/rii.md, "The environment wave".
+# Perception release "old runtime" — a BAD environment update, on purpose: the same code, network and golden frames as
+# perception-ort131/132 (app -> ../perception-boat/app), but an onnxruntime from 2022 (1.11, with the python and numpy that it
+# needs). The network is written in ONNX opset 17; onnxruntime 1.11 supports up to opset 16 and refuses to load it. Nothing is
+# faked: the process reports what onnxruntime itself says and the health check goes red on golden_match = 0.
+# (onnxruntime 1.20 was tried first: it loads the network and matches all 4 golden frames, so it is a GOOD update here.)
 [workspace]
 name = "perception"
 channels = ["conda-forge"]
 platforms = ["osx-arm64", "linux-64", "linux-aarch64"]
 
 [dependencies]
-python = "3.13.*"
-numpy = "*"
-onnxruntime = "1.20.*"
+python = "3.10.*"
+numpy = "<2"
+onnxruntime = "1.11.*"
+
+# onnxruntime 1.11 for macOS needs a symbol that libc++ 16 and later no longer export, so with a current libc++ the import fails
+# before the network is even read. This pin gives it a libc++ it can load with, so that the failure is the one above on every machine.
+[target.osx-arm64.dependencies]
+libcxx = "<16"
 
 # The release manifest: what the device runs, and how the operator rolls it out.
 # What counts as healthy and the pre-flight weather are the same for every project: ../fleet-policy.toml.
