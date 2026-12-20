@@ -40,7 +40,7 @@ state_is_ours() {
 # A clean start: no releases, no rollouts, a new CA and new certificates (kept in out/rii/, never in git).
 up() {
   if ! state_is_ours; then
-    echo "refusing to delete $STATE: it is not empty and holds neither a token nor a pids file of a local fleet." >&2
+    echo "refusing to delete $STATE: it is not empty and holds neither a CA nor a pids file of a local fleet." >&2
     echo "RII_STATE must be a folder of its own for the fleet's state (default out/rii); empty or remove it by hand to use it." >&2
     exit 1
   fi
