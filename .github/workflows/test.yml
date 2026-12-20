@@ -1,8 +1,9 @@
 name: Test
 
-# Every push and every pull request, on linux-64: the whole Rust workspace (the brain, the fleet manager, the
-# twin, and the story tests that fly six real agents on localhost), the Python payload tests, and a secret scan.
-# Nothing here needs a secret, and nothing here is deployed.
+# Every push and every pull request, on linux-64 and on macOS (osx-arm64): the whole Rust workspace (the brain,
+# the fleet manager, the twin, and the story tests that fly six real agents on localhost) and the Python payload
+# tests; the demo of the README (pixi run demo-three), which exits 0 only when every rollout gave the expected
+# verdict; and a secret scan. Nothing here needs a secret, and nothing here is deployed.
 on:
   push:
   pull_request:
@@ -17,9 +18,17 @@ concurrency:
 
 jobs:
   test:
-    name: pixi run test (linux-64)
-    runs-on: ubuntu-24.04
+    name: pixi run test (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux-64
+          - os: macos-15
+            platform: osx-arm64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,6 +53,49 @@ jobs:
         run: pixi run test
       - name: Payload tests
         run: pixi run test-payloads
+
+  demo:
+    name: pixi run demo-three (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux-64
+          - os: macos-15
+            platform: osx-arm64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: prefix-dev/setup-pixi@9936258fee697aff89b3fed6ca1f80a382ef694e # v0.11.3
+        with:
+          pixi-version: v0.86.0
+          locked: true
+          cache: true
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            fleet/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('fleet/Cargo.lock', 'pixi.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+      # six agents on localhost, seven rollouts in three layers; the script exits 1 when a verdict differs
+      - name: The demo of the README
+        run: pixi run demo-three
+      - name: Stop the six agents
+        if: always()
+        run: pixi run demo-three down
+      # only when the demo failed: what the agents and the last rollout said
+      - name: Logs of a failed demo
+        if: failure()
+        run: |
+          tail -n 60 out/rii/*.log || true
+          cat out/rii/last-rollout.txt || true
 
   secrets:
     name: Secret scan (gitleaks)
