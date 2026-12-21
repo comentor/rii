@@ -133,8 +133,7 @@ fn a_mavlink2_frame_reads_back_as_written() {
     let mut r = mavlink::MavlinkReader::new(&buf[..]);
     let (h2, m2) = r.read_any_message::<MavMessage>().unwrap();
     assert_eq!((h2.system_id, h2.component_id, h2.sequence), (1, 1, 7));
-    let mut heard = Heard::default();
-    heard.sysid = Some(1);
+    let mut heard = Heard { sysid: Some(1), ..Heard::default() };
     heard.feed(&h2, &m2, 0.0);
     let g = heard.global.unwrap();
     assert!((g[0] - 47.4021533).abs() < 1e-9 && (g[2] - 74.699).abs() < 1e-9 && (g[3] - 60.0).abs() < 1e-9);
@@ -864,8 +863,7 @@ fn a_live_change_of_the_parameters_changes_the_setpoint() {
     let (z0, here) = (f.bay_world(&sp0)[2], v.state().pos);
     let floor = corridor_max(&s, (here[0], here[1]), (hill.x, hill.y));
     assert!((z0 - (floor + 30.0)).abs() < 1e-3, "the default minimum is 30 m: {z0} vs {}", floor + 30.0);
-    let mut p = Params::default();
-    p.speed = 5.0;
+    let p = Params { speed: 5.0, ..Params::default() };
     v.set_params(&p, 90.0, 55.0);
     let (_, out) = step(&f, &mut v, &Command::Goto { x: hill.x, y: hill.y, agl: 5.0 });
     let sp1 = setpoints(&out)[0].clone();
@@ -879,7 +877,7 @@ fn a_live_change_of_the_parameters_changes_the_setpoint() {
 
 #[test]
 fn land_here_sends_nav_land_where_the_drone_is_and_asks_again_if_it_did_not_take() {
-    let (mut f, mut v) = in_the_air();
+    let (f, mut v) = in_the_air();
     let (_, out) = step(&f, &mut v, &Command::LandHere);
     let land = commands(&out).into_iter().filter(|(k, _)| *k == MavCmd::MAV_CMD_NAV_LAND).count();
     assert_eq!(land, 1);

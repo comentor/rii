@@ -37,7 +37,7 @@ fn payload(path: &Path, descr: &str, rows: usize, cols: usize, item: usize) -> R
 
 pub fn read_f32(path: &Path, rows: usize, cols: usize) -> Result<Vec<f32>, String> {
     let d = payload(path, "<f4", rows, cols, 4)?;
-    Ok(d.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect())
+    Ok(d.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect())
 }
 
 pub fn read_u8(path: &Path, rows: usize, cols: usize) -> Result<Vec<u8>, String> {

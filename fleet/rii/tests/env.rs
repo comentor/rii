@@ -62,7 +62,7 @@ fn calls(log: &Path) -> Vec<String> {
 async fn agent(dir: &Path, name: &str, kind: Kind, index: u32, pixi: &Path) -> Device {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("https://{}", listener.local_addr().unwrap());
-    let cfg = AgentCfg { name: name.into(), kind, root: dir.join(name), tls: rii_tls::testing::tls(&name), index, keep: 3, pixi: pixi.to_path_buf(), hubs: vec![], reconcile_ms: 0, operator_keys: common::operator_keys(), fleet: common::FLEET.into(), enrolled: common::enrolment_of(&dir.join(name)) };
+    let cfg = AgentCfg { name: name.into(), kind, root: dir.join(name), tls: rii_tls::testing::tls(name), index, keep: 3, pixi: pixi.to_path_buf(), hubs: vec![], reconcile_ms: 0, operator_keys: common::operator_keys(), fleet: common::FLEET.into(), enrolled: common::enrolment_of(&dir.join(name)) };
     tokio::spawn(async move { serve(listener, cfg).await.unwrap() });
     Device { name: name.into(), url, kind, index, pubkey: common::enrol(name, &dir.join(name)) }
 }
@@ -140,7 +140,7 @@ async fn locked_refuses_a_lock_that_does_not_match_the_manifest_and_the_old_payl
 
     // A dependency in the manifest that the lock does not have: pixi must not solve it on the device.
     let (c_bytes, c) = pack(&project(tmp.path(), "c", "0.25", "\n[dependencies]\npython = \"3.13.*\"\n")).unwrap();
-    let e = fleet.send_release(&d1, &c_bytes, &c, true).await.err().expect("the release must be refused").to_string();
+    let e = fleet.send_release(&d1, &c_bytes, &c, true).await.expect_err("the release must be refused").to_string();
     assert!(e.contains("422") && e.contains("not up-to-date"), "the refusal carries pixi's reason: {e}");
     assert!(calls(&log).iter().any(|l| l.starts_with("install --locked")), "it was pixi install --locked that refused");
 

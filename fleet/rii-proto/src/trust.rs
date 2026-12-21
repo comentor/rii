@@ -34,7 +34,7 @@ pub fn to_hex(bytes: &[u8]) -> String {
 }
 
 pub fn from_hex(s: &str) -> Result<Vec<u8>> {
-    if s.len() % 2 != 0 || !s.is_ascii() {
+    if !s.len().is_multiple_of(2) || !s.is_ascii() {
         bail!("not hexadecimal");
     }
     (0..s.len() / 2).map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).map_err(|_| anyhow!("not hexadecimal"))).collect()
@@ -202,8 +202,11 @@ pub struct Enrolment {
     fixed: BTreeMap<String, String>,
     file: Option<PathBuf>,
     live: Option<std::sync::Arc<std::sync::Mutex<BTreeMap<String, String>>>>,
-    cache: std::sync::Arc<std::sync::Mutex<Option<(std::time::SystemTime, BTreeMap<String, String>)>>>,
+    cache: std::sync::Arc<std::sync::Mutex<Option<FileRead>>>,
 }
+
+/// What was read from the enrolment file, and the file's modification time at that moment.
+type FileRead = (std::time::SystemTime, BTreeMap<String, String>);
 
 impl Enrolment {
     pub fn fixed(pairs: impl IntoIterator<Item = (String, String)>) -> Enrolment {

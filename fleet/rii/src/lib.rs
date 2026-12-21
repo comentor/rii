@@ -1335,7 +1335,8 @@ async fn rollout_run(run: &mut Run<'_>, opts: &RolloutOpts) -> Result<()> {
         }
     }
 
-    let outcome = waves_loop(run, &drones, &cfg, &waves, is_model, &bytes, &id, &mut scenario).await;
+    let plan = Plan { drones: &drones, cfg: &cfg, waves: &waves, is_model, bytes: &bytes, id: &id };
+    let outcome = waves_loop(run, &plan, &mut scenario).await;
     if let Err(e) = outcome {
         run.rec.verdict = "failed".into();
         run.rec.reason = Some(format!("{e:#}"));
@@ -1375,11 +1376,22 @@ struct Touched<'a> {
     model: Option<String>,
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn waves_loop(run: &mut Run<'_>, drones: &[&Device], cfg: &rii_proto::Manifest, waves: &[usize], is_model: bool, bytes: &[u8], id: &str, scenario: &mut Scenario) -> Result<()> {
+/// What a rollout sends and to whom, which `waves_loop` and the two functions it calls on need alike.
+#[derive(Clone, Copy)]
+struct Plan<'p, 'a> {
+    drones: &'p [&'a Device],
+    cfg: &'p rii_proto::Manifest,
+    waves: &'p [usize],
+    is_model: bool,
+    bytes: &'p [u8],
+    id: &'p str,
+}
+
+async fn waves_loop(run: &mut Run<'_>, plan: &Plan<'_, '_>, scenario: &mut Scenario) -> Result<()> {
+    let Plan { cfg, is_model, .. } = *plan;
     let sortie_timeout = cfg.sortie_timeout_seconds.unwrap_or(90);
     let mut touched: Vec<Touched> = Vec::new();
-    let done = if run.direct { waves_inner(run, drones, cfg, waves, is_model, bytes, id, scenario, &mut touched).await } else { waves_pull(run, drones, cfg, waves, is_model, bytes, id, scenario, &mut touched).await };
+    let done = if run.direct { waves_inner(run, plan, scenario, &mut touched).await } else { waves_pull(run, plan, scenario, &mut touched).await };
     let Err(e) = done else { return Ok(()) };
     // An error (a lost connection, a timeout, a refusal) in the middle of the waves must not leave a
     // mixed fleet behind: every drone the rollout may have changed goes back to what it ran before.
@@ -1433,8 +1445,8 @@ async fn store_artifact(run: &mut Run<'_>, is_model: bool, bytes: &[u8], id: &st
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn waves_inner<'a>(run: &mut Run<'_>, drones: &[&'a Device], cfg: &rii_proto::Manifest, waves: &[usize], is_model: bool, bytes: &[u8], id: &str, scenario: &mut Scenario, updated: &mut Vec<Touched<'a>>) -> Result<()> {
+async fn waves_inner<'a>(run: &mut Run<'_>, plan: &Plan<'_, 'a>, scenario: &mut Scenario, updated: &mut Vec<Touched<'a>>) -> Result<()> {
+    let Plan { drones, cfg, waves, is_model, bytes, id } = *plan;
     let fleet = run.fleet;
     let dock_timeout = cfg.dock_timeout_seconds.unwrap_or(60);
     let sortie_timeout = cfg.sortie_timeout_seconds.unwrap_or(90);
@@ -1578,13 +1590,25 @@ enum Reached {
     TimedOut(String),
 }
 
+/// The three limits of [`wait_reached`], in seconds.
+#[derive(Clone, Copy)]
+struct Waits {
+    /// How long the report may take once the drone has acted on the generation.
+    timeout: u64,
+    /// How long a drone may stay airborne or silent before it is `Deferred`.
+    dock_wait: u64,
+    /// How long a pixi install may take.
+    install_limit: u64,
+}
+
 /// Waits (through the hubs only) until the newest report of `d` says it has acted on `generation` and
 /// `ok` holds for it. A drone that is airborne or silent for `dock_wait` seconds is `Deferred`, not
 /// failed: the desired state stays on the hubs and it makes it so when it docks. `awaited` names what `ok`
 /// looks for. A device can call the generation converged while `ok` still fails (it is on the release, but
 /// its payload does not run, so there is no health report): the timeout then says that `awaited` was not
 /// seen, not that the device "did not converge".
-async fn wait_reached(fleet: &Fleet, d: &Device, generation: u64, timeout: u64, dock_wait: u64, install_limit: u64, awaited: &str, ok: impl Fn(&Report) -> bool) -> Reached {
+async fn wait_reached(fleet: &Fleet, d: &Device, generation: u64, waits: Waits, awaited: &str, ok: impl Fn(&Report) -> bool) -> Reached {
+    let Waits { timeout, dock_wait, install_limit } = waits;
     let t0 = Instant::now();
     let mut docked_and_fresh = false;
     // The device said "converged" for this generation, and `ok` did not hold for that report.
@@ -1836,7 +1860,7 @@ async fn snapshot(run: &mut Run<'_>, drones: &[&Device]) {
 }
 
 /// Writes one drone's desired state to the hubs and notes it in the record.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // one field of a `Desired` per argument; every call site names them all, a struct would only repeat `Desired`
 async fn write_one(run: &mut Run<'_>, d: &Device, release: Option<String>, model: Option<String>, wave: usize, scenario: Option<Scenario>, gate: Option<Gate>, requires: Option<rii_proto::Requires>, note: String) -> Result<Desired> {
     let want = Desired { device: d.name.clone(), release, model, rollout: run.rec.n, wave: wave as u32, scenario, gate, requires, note, ..Default::default() };
     let (rec, failed) = run.fleet.write_desired(want).await?;
@@ -1853,8 +1877,8 @@ async fn write_one(run: &mut Run<'_>, d: &Device, release: Option<String>, model
 /// The waves, with the desired state on the hubs instead of commands to the drones: for each drone of
 /// a wave write its desired record, then watch its report on the hubs and hold it to the gate. The CLI
 /// opens no connection to a drone. A drone that is away is deferred, not failed (see `wait_reached`).
-#[allow(clippy::too_many_arguments)]
-async fn waves_pull<'a>(run: &mut Run<'_>, all_drones: &[&'a Device], cfg: &rii_proto::Manifest, waves: &[usize], is_model: bool, bytes: &[u8], id: &str, scenario: &mut Scenario, touched: &mut Vec<Touched<'a>>) -> Result<()> {
+async fn waves_pull<'a>(run: &mut Run<'_>, plan: &Plan<'_, 'a>, scenario: &mut Scenario, touched: &mut Vec<Touched<'a>>) -> Result<()> {
+    let Plan { drones: all_drones, cfg, waves, is_model, bytes, id } = *plan;
     let fleet = run.fleet;
     let dock_wait = cfg.dock_timeout_seconds.unwrap_or(60);
     let sortie_timeout = cfg.sortie_timeout_seconds.unwrap_or(90);
@@ -1932,7 +1956,7 @@ async fn waves_pull<'a>(run: &mut Run<'_>, all_drones: &[&'a Device], cfg: &rii_
                 for (d, rec) in std::mem::take(&mut pending) {
                     let want = id.to_string();
                     let awaited = if is_model { format!("a health report under model {want}") } else { format!("a health report from release {want}") };
-                    let reached = wait_reached(fleet, d, rec.generation, sortie_timeout, dock_wait, install_limit, &awaited, |r| r.health.as_ref().is_some_and(|h| if is_model { h.model.as_deref() == Some(want.as_str()) } else { h.release.as_deref() == Some(want.as_str()) })).await;
+                    let reached = wait_reached(fleet, d, rec.generation, Waits { timeout: sortie_timeout, dock_wait, install_limit }, &awaited, |r| r.health.as_ref().is_some_and(|h| if is_model { h.model.as_deref() == Some(want.as_str()) } else { h.release.as_deref() == Some(want.as_str()) })).await;
                     let report = match reached {
                         Reached::Done(r) => {
                             if let Some(f) = &r.fetched {
@@ -2063,7 +2087,7 @@ async fn roll_back_pull(run: &mut Run<'_>, touched: &[Touched<'_>], is_model: bo
         } else {
             format!("a report with model {w}")
         };
-        let reached = wait_reached(fleet, d, rec.generation, timeout, dock_wait, install_limit, &awaited, |r| if is_model { if w == rii_proto::NO_MODEL { r.model.is_none() } else { r.model.as_deref() == Some(w.as_str()) } } else { r.release.as_deref() == Some(w.as_str()) && r.health.as_ref().is_some_and(|h| h.release.as_deref() == Some(w.as_str())) }).await;
+        let reached = wait_reached(fleet, d, rec.generation, Waits { timeout, dock_wait, install_limit }, &awaited, |r| if is_model { if w == rii_proto::NO_MODEL { r.model.is_none() } else { r.model.as_deref() == Some(w.as_str()) } } else { r.release.as_deref() == Some(w.as_str()) && r.health.as_ref().is_some_and(|h| h.release.as_deref() == Some(w.as_str())) }).await;
         match reached {
             Reached::Done(r) => {
                 run.step(&d.name, "rollback.done", format!("rolled back → {want} (generation {})", rec.generation));

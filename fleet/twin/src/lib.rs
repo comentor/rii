@@ -374,8 +374,8 @@ pub fn run(site: Arc<Site>, cfg: &Config, trace: Option<&mut dyn Write>) -> Outc
             };
             let (cmd, out) = drones[i].brain.step(now, &own, &inboxes[i]);
             for msg in out {
-                for to in 0..drones.len() {
-                    if to != i && drones[to].alive && rng.unit() >= cfg.loss {
+                for (to, peer) in drones.iter().enumerate() {
+                    if to != i && peer.alive && rng.unit() >= cfg.loss {
                         let delay = cfg.delay.0 + (cfg.delay.1 - cfg.delay.0) * rng.unit();
                         bus.push(Mail { at: now + delay, to, msg: msg.clone() });
                     }
@@ -480,13 +480,13 @@ pub fn run(site: Arc<Site>, cfg: &Config, trace: Option<&mut dyn Write>) -> Outc
 
         // Ground truth checks, every step.
         for &s in &sector_ids {
-            let owners = drones.iter().filter(|d| d.alive && d.brain.claim().map_or(false, |c| c.owned && c.sector == s)).count();
+            let owners = drones.iter().filter(|d| d.alive && d.brain.claim().is_some_and(|c| c.owned && c.sector == s)).count();
             if owners > 1 {
                 conflict_s += dt;
             }
         }
         if let (Some(s), None) = (killed_sector, reassigned_at) {
-            if drones.iter().any(|d| d.alive && d.brain.claim().map_or(false, |c| c.owned && c.sector == s)) {
+            if drones.iter().any(|d| d.alive && d.brain.claim().is_some_and(|c| c.owned && c.sector == s)) {
                 reassigned_at = Some(now);
             }
         }
@@ -565,7 +565,7 @@ pub fn run(site: Arc<Site>, cfg: &Config, trace: Option<&mut dyn Write>) -> Outc
                         let c = d.brain.claim();
                         json!([d.id, round1(d.x), round1(d.y), round1(d.z), round3(d.battery),
                                if d.alive { d.brain.phase().as_str() } else { "lost" },
-                               c.map_or(0, |c| c.sector), c.map_or(false, |c| c.owned)])
+                               c.map_or(0, |c| c.sector), c.is_some_and(|c| c.owned)])
                     })
                     .collect();
                 let aux: Vec<Value> = drones

@@ -261,8 +261,10 @@ pub fn onnx_opset(bytes: &[u8]) -> Option<u64> {
             }
         }
     }
-    // Every field of the message, as (number, wire type, the bytes of a length-delimited one, the value of a varint).
-    fn fields(b: &[u8]) -> Option<Vec<(u64, u64, &[u8], u64)>> {
+    /// One field of the message: (number, wire type, the bytes of a length-delimited one, the value of a varint).
+    type Field<'a> = (u64, u64, &'a [u8], u64);
+    // Every field of the message.
+    fn fields(b: &[u8]) -> Option<Vec<Field<'_>>> {
         let (mut at, mut out) = (0, vec![]);
         while at < b.len() {
             let key = varint(b, &mut at)?;

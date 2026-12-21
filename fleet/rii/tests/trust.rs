@@ -60,7 +60,7 @@ async fn world() -> World {
     let tmp = TempDir::new().unwrap();
     let hub_root = tmp.path().join("hub");
     let drone_root = tmp.path().join("d1");
-    let cfg = |name: &str, kind: Kind, root: &Path, hubs: Vec<HubRef>, index| AgentCfg { name: name.into(), kind, root: root.to_path_buf(), tls: rii_tls::testing::tls(&name), index, keep: 3, pixi: find_pixi(None), hubs, reconcile_ms: if kind == Kind::Hub { 0 } else { 100 }, operator_keys: common::operator_keys(), fleet: common::FLEET.into(), enrolled: common::enrolment_of(root) };
+    let cfg = |name: &str, kind: Kind, root: &Path, hubs: Vec<HubRef>, index| AgentCfg { name: name.into(), kind, root: root.to_path_buf(), tls: rii_tls::testing::tls(name), index, keep: 3, pixi: find_pixi(None), hubs, reconcile_ms: if kind == Kind::Hub { 0 } else { 100 }, operator_keys: common::operator_keys(), fleet: common::FLEET.into(), enrolled: common::enrolment_of(root) };
     let hub_url = serve_agent(cfg("hub", Kind::Hub, &hub_root, vec![], 0)).await;
     let drone_url = serve_agent(cfg("d1", Kind::Drone, &drone_root, vec![HubRef { name: "hub".into(), url: hub_url.clone() }], 1)).await;
     let hub = Device { name: "hub".into(), url: hub_url, kind: Kind::Hub, index: 0, pubkey: common::enrol("hub", &hub_root) };

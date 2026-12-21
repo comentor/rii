@@ -55,7 +55,7 @@ fn project(dir: &Path, name: &str, charge: &str) -> PathBuf {
 }
 
 fn cfg(dir: &Path, name: &str, kind: Kind, index: u32) -> AgentCfg {
-    AgentCfg { name: name.into(), kind, root: dir.join(name), tls: rii_tls::testing::tls(&name), index, keep: 3, pixi: find_pixi(None), hubs: vec![], reconcile_ms: 0, operator_keys: common::operator_keys(), fleet: common::FLEET.into(), enrolled: common::enrolment_of(&dir.join(name)) }
+    AgentCfg { name: name.into(), kind, root: dir.join(name), tls: rii_tls::testing::tls(name), index, keep: 3, pixi: find_pixi(None), hubs: vec![], reconcile_ms: 0, operator_keys: common::operator_keys(), fleet: common::FLEET.into(), enrolled: common::enrolment_of(&dir.join(name)) }
 }
 
 /// An agent on a free port; the task handle lets a test take it away.
@@ -245,7 +245,7 @@ async fn a_corrupt_or_empty_history_is_an_error_state_not_an_empty_device() {
         assert!(!s.docked, "unknown is not docked");
         // And nothing can be changed on it until a person looks.
         let (b, new_id) = pack(&project(tmp.path(), "next", "0.3")).unwrap();
-        let e = fleet2.send_release(&d1b, &b, &new_id, true).await.err().expect("refused").to_string();
+        let e = fleet2.send_release(&d1b, &b, &new_id, true).await.expect_err("refused").to_string();
         assert!(e.contains("409") && e.contains("broken"), "{e}");
     }
 }
@@ -295,7 +295,7 @@ async fn a_start_that_fails_brings_the_previous_release_back() {
     let toml = std::fs::read_to_string(&broken).unwrap().replace(r#"entrypoint = ["sh", "run.sh"]"#, r#"entrypoint = ["/no/such/binary"]"#);
     std::fs::write(&broken, toml).unwrap();
     let (b, bad) = pack(broken.parent().unwrap()).unwrap();
-    let e = fleet.send_release(&d1, &b, &bad, true).await.err().expect("the start must fail").to_string();
+    let e = fleet.send_release(&d1, &b, &bad, true).await.expect_err("the start must fail").to_string();
     assert!(e.contains("could not be started") && e.contains("started again and is running"), "the answer says what became of the device: {e}");
     let s = fleet.state(&d1).await.unwrap();
     assert_eq!(s.release.as_deref(), Some(good.as_str()), "history is back on the old release");

@@ -10,9 +10,11 @@ use tokio::sync::{Semaphore, SemaphorePermit};
 /// one with three drones about 60, and the count is back at 10 for the next test (nothing leaks). The nine
 /// tests of gate.rs at once come to about 450, which is more than the 256 descriptors a macOS shell gives a
 /// process by default. Two worlds at a time stay far below that and cost only a little time.
+#[allow(dead_code)] // each test file is a crate of its own and uses some of these helpers
 static WORLDS: Semaphore = Semaphore::const_new(2);
 
 /// The right to run one world; keep it for as long as the world lives.
+#[allow(dead_code)] // each test file is a crate of its own and uses some of these helpers
 pub async fn a_slot_for_one_world() -> SemaphorePermit<'static> {
     WORLDS.acquire().await.expect("the semaphore of the worlds is never closed")
 }
@@ -61,12 +63,14 @@ pub fn fleet(dir: std::path::PathBuf, devices: Vec<rii::Device>) -> rii::Fleet {
 }
 
 /// A client with the operator's certificate, for tests that talk to an agent by hand.
+#[allow(dead_code)] // each test file is a crate of its own and uses some of these helpers
 pub fn http() -> reqwest::Client {
     rii_tls::testing::tls(rii_tls::OPERATOR).http(std::time::Duration::from_secs(5))
 }
 
 /// Serves `app` over mutual TLS (a certificate of the test fleet is demanded) as a stand-in for an agent: a recording proxy, a
 /// hub that lies, a hub that is slow.
+#[allow(dead_code)] // each test file is a crate of its own and uses some of these helpers
 pub async fn serve_https(l: tokio::net::TcpListener, app: axum::Router) {
     let l = rii_agent::TlsListener::new(l, &rii_tls::testing::tls("fixture")).unwrap();
     axum::serve(l, app).await.unwrap()
@@ -74,6 +78,7 @@ pub async fn serve_https(l: tokio::net::TcpListener, app: axum::Router) {
 
 /// A model on disk for the tests: the manifest `<dir>/<name>.toml` and the network it names beside it. The stub payloads
 /// read their false alarms from the manifest's `stub_false_alarms` key (`false_alarms`), and `tag` makes the network differ.
+#[allow(dead_code)] // each test file is a crate of its own and uses some of these helpers
 pub fn write_model(dir: &std::path::Path, name: &str, tag: u8, false_alarms: u32) -> std::path::PathBuf {
     let b = rii_proto::model::testing::bundle_with(name, tag, &format!("stub_false_alarms = {false_alarms}\n"));
     std::fs::create_dir_all(dir).unwrap();

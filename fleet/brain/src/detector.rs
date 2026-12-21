@@ -54,7 +54,6 @@ pub struct Emulated {
 }
 
 impl Emulated {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(model: &Model, light: Light, site: std::sync::Arc<Site>, seed: u64, id: u8, swath: f64, window_s: f64) -> Emulated {
         Emulated {
             name: model.name.clone(),
@@ -69,7 +68,7 @@ impl Emulated {
             window_s: window_s.max(1.0),
             window: None,
             boats: vec![],
-            rng: Rng(seed ^ BOAT_SALT ^ ((id as u64) << 40) ^ 0x5EED_0F_A1A2),
+            rng: Rng(seed ^ BOAT_SALT ^ ((id as u64) << 40) ^ 0x5E_ED_0F_A1_A2),
             r2: (swath / 2.0).powi(2),
             lat_ms: vec![],
         }

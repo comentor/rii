@@ -136,7 +136,7 @@ pub const GUST_DT: f64 = 0.1;
 
 impl Kinematic {
     /// On its start pad, charged; or where `path` (vehicle.json) says it was.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // one argument per setting of the twin's vehicle (site, params, id, wind, gust, seed, charge, saved path), set at one call in main.rs
     pub fn new(site: Arc<Site>, p: Params, id: u8, mean_wind: [f64; 2], gust: f64, seed: u64, charge_s: f64, path: Option<PathBuf>) -> Result<Kinematic> {
         let hub = start_hub(&site, id);
         let mut body = Body::on_pad(site.hub(hub), charge_s);

@@ -113,7 +113,7 @@ async fn hub(dir: &Path, name: &str) -> Hub {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("https://{}", l.local_addr().unwrap());
     let root = dir.join(name);
-    let cfg = AgentCfg { name: name.into(), kind: Kind::Hub, root: root.clone(), tls: rii_tls::testing::tls(&name), index: 0, keep: 3, pixi: find_pixi(None), hubs: vec![], reconcile_ms: 0, operator_keys: common::operator_keys(), fleet: common::FLEET.into(), enrolled: common::enrolment_of(&root) };
+    let cfg = AgentCfg { name: name.into(), kind: Kind::Hub, root: root.clone(), tls: rii_tls::testing::tls(name), index: 0, keep: 3, pixi: find_pixi(None), hubs: vec![], reconcile_ms: 0, operator_keys: common::operator_keys(), fleet: common::FLEET.into(), enrolled: common::enrolment_of(&root) };
     let task = tokio::spawn(async move { serve(l, cfg).await.unwrap() });
     Hub { dev: Device { name: name.into(), url, kind: Kind::Hub, index: 0, pubkey: common::enrol(name, &root) }, root, task }
 }
@@ -129,7 +129,7 @@ async fn drone(dir: &Path, name: &str, index: u32, hubs: &[&Hub]) -> Drone {
     let real = format!("https://{}", l.local_addr().unwrap());
     let root = dir.join(name);
     let hubs = hubs.iter().map(|h| HubRef { name: h.dev.name.clone(), url: h.dev.url.clone() }).collect();
-    let cfg = AgentCfg { name: name.into(), kind: Kind::Drone, root: root.clone(), tls: rii_tls::testing::tls(&name), index, keep: 3, pixi: find_pixi(None), hubs, reconcile_ms: 100, operator_keys: common::operator_keys(), fleet: common::FLEET.into(), enrolled: common::enrolment_of(&root) };
+    let cfg = AgentCfg { name: name.into(), kind: Kind::Drone, root: root.clone(), tls: rii_tls::testing::tls(name), index, keep: 3, pixi: find_pixi(None), hubs, reconcile_ms: 100, operator_keys: common::operator_keys(), fleet: common::FLEET.into(), enrolled: common::enrolment_of(&root) };
     tokio::spawn(async move { serve(l, cfg).await.unwrap() });
     let log: Log = Arc::default();
     let url = proxy(real, log.clone()).await;

@@ -808,7 +808,7 @@ impl Brain {
             if m.from == self.id {
                 continue;
             }
-            let newer = self.peers.get(&m.from).map_or(true, |p| m.seq > p.msg.seq);
+            let newer = self.peers.get(&m.from).is_none_or(|p| m.seq > p.msg.seq);
             if newer {
                 self.peers.insert(m.from, Peer { msg: m.clone(), heard_at: now });
             }
@@ -923,7 +923,7 @@ impl Brain {
         };
         let pos = (own.pos[0], own.pos[1]);
         let t = if self.logic.greedy() {
-            let arrived = self.target.map_or(true, |t| dist(pos, t) <= self.p.arrive_m);
+            let arrived = self.target.is_none_or(|t| dist(pos, t) <= self.p.arrive_m);
             if arrived {
                 self.target = Some(self.greedy_target(now, own, Some(c.sector)));
             }
@@ -1048,7 +1048,7 @@ impl Brain {
         self.peers
             .values()
             .filter(|p| match p.msg.pad {
-                Some(c) => c.hub == hub && (c.landed || mine.map_or(true, |m| Self::pad_key(&c, p.msg.from) < Self::pad_key(m, self.id))),
+                Some(c) => c.hub == hub && (c.landed || mine.is_none_or(|m| Self::pad_key(&c, p.msg.from) < Self::pad_key(m, self.id))),
                 None => false,
             })
             .count()
@@ -1060,10 +1060,10 @@ impl Brain {
         let mut any: Option<(f64, u8)> = None;
         for h in &self.site.hubs {
             let cost = (self.return_cost(own, h.id), h.id);
-            if any.map_or(true, |n| cost < n) {
+            if any.is_none_or(|n| cost < n) {
                 any = Some(cost);
             }
-            if self.pad_load(h.id, None) < h.pads as usize && free.map_or(true, |b| cost < b) {
+            if self.pad_load(h.id, None) < h.pads as usize && free.is_none_or(|b| cost < b) {
                 free = Some(cost);
             }
         }
@@ -1136,7 +1136,7 @@ impl Brain {
     }
 
     fn sector_claimed_by_peer(&self, sector: u8) -> bool {
-        self.peers.values().any(|p| p.msg.sector.map_or(false, |c| c.sector == sector))
+        self.peers.values().any(|p| p.msg.sector.is_some_and(|c| c.sector == sector))
     }
 
     fn mean_age(&self, now: f64, sector: u8) -> f64 {
@@ -1176,7 +1176,7 @@ impl Brain {
             let bid = SectorClaim { sector: s.id, owned: false, since: now, cost, battery: own.battery };
             // Prefer a near sector, and a stale one: a minute of mean age is worth 30 s of flight.
             let pref = cost - 0.5 * self.mean_age(now, s.id);
-            if best.as_ref().map_or(true, |b| pref < b.0) {
+            if best.as_ref().is_none_or(|b| pref < b.0) {
                 best = Some((pref, bid));
             }
         }
@@ -1323,7 +1323,7 @@ mod tests {
         assert_eq!(float_order(1.0, 2.0), Less);
         assert_eq!(float_order(2.0, 2.0), Equal);
         assert_eq!(float_order(-0.0, 0.0), Equal, "as partial_cmp: the zeros stay in their order");
-        let mut v = vec![3.0, f64::NAN, 1.0, 2.0];
+        let mut v = [3.0, f64::NAN, 1.0, 2.0];
         v.sort_by(|a, b| float_order(*a, *b));
         assert_eq!(v.iter().filter(|x| x.is_finite()).copied().collect::<Vec<_>>(), vec![1.0, 2.0, 3.0]);
     }
@@ -1488,7 +1488,7 @@ mod tests {
             mail = next;
         }
         // Two sectors, three drones: exactly one is left without.
-        let owned: Vec<bool> = [&a, &b, &c].iter().map(|x| x.claim().map_or(false, |c| c.owned)).collect();
+        let owned: Vec<bool> = [&a, &b, &c].iter().map(|x| x.claim().is_some_and(|c| c.owned)).collect();
         assert_eq!(owned.iter().filter(|o| **o).count(), 2);
         let (loser, mut alive): (&mut Brain, Vec<&mut Brain>) = if !owned[0] {
             (&mut a, vec![&mut b, &mut c])

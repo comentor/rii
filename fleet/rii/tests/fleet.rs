@@ -50,7 +50,7 @@ false_alarms = { max = 2 }
 async fn agent(dir: &Path, name: &str, kind: Kind, index: u32) -> Device {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("https://{}", listener.local_addr().unwrap());
-    let cfg = AgentCfg { name: name.into(), kind, root: dir.join(name), tls: rii_tls::testing::tls(&name), index, keep: 3, pixi: find_pixi(None), hubs: vec![], reconcile_ms: 0, operator_keys: common::operator_keys(), fleet: common::FLEET.into(), enrolled: common::enrolment_of(&dir.join(name)) };
+    let cfg = AgentCfg { name: name.into(), kind, root: dir.join(name), tls: rii_tls::testing::tls(name), index, keep: 3, pixi: find_pixi(None), hubs: vec![], reconcile_ms: 0, operator_keys: common::operator_keys(), fleet: common::FLEET.into(), enrolled: common::enrolment_of(&dir.join(name)) };
     tokio::spawn(async move { serve(listener, cfg).await.unwrap() });
     Device { name: name.into(), url, kind, index, pubkey: common::enrol(name, &dir.join(name)) }
 }

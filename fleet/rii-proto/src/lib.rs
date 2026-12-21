@@ -1367,7 +1367,8 @@ mod tests {
     #[test]
     fn a_release_archive_with_an_entry_that_leaves_its_folder_is_refused_and_leaves_nothing_behind() {
         use tar::EntryType::{Fifo, Link, Regular, Symlink};
-        let cases: &[(&str, &[(&str, tar::EntryType, &str, &[u8])])] = &[
+        type Entry<'a> = (&'a str, tar::EntryType, &'a str, &'a [u8]);
+        let cases: &[(&str, &[Entry])] = &[
             ("a name with '..'", &[("../x", Regular, "", b"x")]),
             ("a '..' in the middle of a name", &[("a/../../x", Regular, "", b"x")]),
             ("an absolute path", &[("/rii-hostile/x", Regular, "", b"x")]),

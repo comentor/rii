@@ -77,7 +77,7 @@ pub struct Look {
 /// One look of drone `k` at (x, y) after moving `step_m`: a pass of the footprint (radius² `r2`)
 /// over a boat may find it; every km of path may raise a false alarm. A busy drone (circling)
 /// raises no new alarm, and a found boat raises none again.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // the one detection step, shared by the twin and the brain's emulated detector; a struct would only be built and unpacked at both call sites
 pub fn look(lp: &LightParams, boats: &mut [Boat], k: usize, x: f64, y: f64, step_m: f64, looking: bool, busy: bool, r2: f64, now: f64, rng: &mut Rng) -> Look {
     let mut out = Look::default();
     for b in boats.iter_mut() {

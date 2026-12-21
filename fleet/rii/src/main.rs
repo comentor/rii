@@ -284,8 +284,8 @@ fn preflight_table(project: &std::path::Path, seeds: Option<String>, drones: usi
     let bound = |k: &str| m.health.get(k).map(|b| rii_proto::Check { name: k.into(), value: None, min: b.min, max: b.max, verdict: rii_proto::Verdict::Skipped, required: false }.bound()).unwrap_or_else(|| "none".into());
     println!("  rce = worst way home, fact − forecast, share of the battery (bound {}); landing = lowest landing charge (bound {})", bound("return_cost_error"), bound("min_landing_charge"));
     println!();
-    println!("{:<5} {:<24} {:<44} {}", "SEED", "CANARY LAYOUT", "STRESS (worst of every wind and drone)", "VERDICT");
-    println!("{:<5} {:<8} {:<7} {:<7} {:<6} {:<8} {:<7} {:<21} {}", "", "rce", "landing", "", "red", "rce", "landing", "worst wind", "");
+    println!("{:<5} {:<24} {:<44} VERDICT", "SEED", "CANARY LAYOUT", "STRESS (worst of every wind and drone)");
+    println!("{:<5} {:<8} {:<7} {:<7} {:<6} {:<8} {:<7} {:<21} ", "", "rce", "landing", "", "red", "rce", "landing", "worst wind");
     let mut red_seeds = 0;
     for seed in &seeds {
         let base = results.iter().find(|r| r.scene.seed == *seed && !r.scene.stress);
@@ -425,7 +425,7 @@ fn print_system(r: &rii_proto::system::SystemReport, packages: bool, diff: bool)
     }
     if packages {
         println!();
-        println!("{:<34} {:<18} {:<28} {:<12} {}", "PACKAGE", "VERSION", "BUILD", "CHANNEL", "KIND");
+        println!("{:<34} {:<18} {:<28} {:<12} KIND", "PACKAGE", "VERSION", "BUILD", "CHANNEL");
         for k in rt.packages.iter().flatten() {
             println!("{:<34} {:<18} {:<28} {:<12} {}", k.name, k.version, o(&k.build), o(&k.channel), k.kind);
         }
@@ -498,7 +498,7 @@ async fn real_main() -> Result<()> {
         Cmd::Preflight { .. } | Cmd::Keygen { .. } | Cmd::Enroll { .. } | Cmd::Pki { .. } => unreachable!(),
         Cmd::Status { direct } if !direct && !fleet.hubs().is_empty() => print_pull_status(&fleet).await,
         Cmd::Status { .. } => {
-            println!("{:<12} {:<6} {:<8} {:<17} {:<34} {:<7} {:<17} {}", "DEVICE", "KIND", "STATE", "RELEASE", "MODEL", "PAD", "PAYLOAD", "ENVIRONMENT · LIBRARIES (as the payload reports them)");
+            println!("{:<12} {:<6} {:<8} {:<17} {:<34} {:<7} {:<17} ENVIRONMENT · LIBRARIES (as the payload reports them)", "DEVICE", "KIND", "STATE", "RELEASE", "MODEL", "PAD", "PAYLOAD");
             for (d, presence, s) in fleet.status().await {
                 match s {
                     Some(s) => println!(
@@ -711,7 +711,7 @@ fn rollouts_table(all: &Rollouts) -> String {
 /// `rii status` through the hubs: per drone the desired state against what it reports, its phase, when it
 /// was last seen, where it fetched from. Nothing here reaches a drone.
 async fn print_pull_status(fleet: &Fleet) {
-    println!("{:<10} {:<6} {:<8} {:>3}  {:<17} {:<17} {:<14} {:<7} {:<7} {:<10} {}", "DEVICE", "KIND", "STATE", "GEN", "DESIRED RELEASE", "ACTUAL RELEASE", "PHASE", "PAD", "SEEN", "FETCHED", "MODEL (actual; desired when it differs) · LIBRARIES");
+    println!("{:<10} {:<6} {:<8} {:>3}  {:<17} {:<17} {:<14} {:<7} {:<7} {:<10} MODEL (actual; desired when it differs) · LIBRARIES", "DEVICE", "KIND", "STATE", "GEN", "DESIRED RELEASE", "ACTUAL RELEASE", "PHASE", "PAD", "SEEN", "FETCHED");
     for row in fleet.status_pull().await {
         let d = &row.device;
         if let Some(s) = &row.hub_state {

@@ -21,6 +21,7 @@
 //!     (`rollback.self`) and does not retry that generation; a newer generation is acted on as usual.
 //!   * report: pushes its actual state, the phase and its latest health to every hub. It does not wait
 //!     for the reconcile step, which may spend a minute in `pixi install`.
+//!
 //! The step's progress is kept in `reconcile.json` so a restart does not forget what was handled.
 
 use super::*;

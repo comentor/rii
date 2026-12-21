@@ -52,13 +52,18 @@ struct Statics {
     pixi_version: Option<String>,
 }
 
+/// When the sizes were taken, and the bytes the releases and the models take on the disk (`None`: not known).
+type StoreSizes = (Instant, Option<u64>, Option<u64>);
+/// The version of a `pixi.lock` and its packages for this platform.
+type LockPackages = (u32, Vec<Package>);
+
 #[derive(Default)]
 pub(crate) struct Cache {
     statics: Mutex<Option<(Instant, Statics)>>,
     net: Mutex<Option<(Instant, NetworkInfo)>>,
-    store: Mutex<Option<(Instant, Option<u64>, Option<u64>)>>,
+    store: Mutex<Option<StoreSizes>>,
     envs: Mutex<BTreeMap<String, u64>>,
-    locks: Mutex<BTreeMap<String, Option<(u32, Vec<Package>)>>>,
+    locks: Mutex<BTreeMap<String, Option<LockPackages>>>,
 }
 
 impl Cache {
@@ -483,7 +488,7 @@ fn gpus() -> (Vec<GpuInfo>, String) {
     {
         let g = run("system_profiler", &["SPDisplaysDataType", "-json"], 15).map(|t| apple_gpus(&t)).unwrap_or_default();
         let how = if g.is_empty() { "no nvidia-smi; system_profiler named no GPU" } else { "system_profiler SPDisplaysDataType (no nvidia-smi)" };
-        return (g, how.into());
+        (g, how.into())
     }
     #[cfg(not(target_os = "macos"))]
     {

@@ -222,6 +222,9 @@ struct Inner {
     env_prefix: Option<String>,
 }
 
+/// The release the payload last reported its libraries for, and those libraries (name → version).
+type KnownLibs = (String, std::collections::BTreeMap<String, String>);
+
 #[derive(Clone)]
 struct App {
     cfg: Arc<AgentCfg>,
@@ -248,7 +251,7 @@ struct App {
     last_fetch: Arc<std::sync::Mutex<Option<FetchInfo>>>,
     /// The versions the payload of a release last reported: (release, libs). A model switch removes health.json so that the
     /// gate waits for a fresh report, but the perception under it is the same, so a second model is judged on these.
-    known_libs: Arc<std::sync::Mutex<Option<(String, std::collections::BTreeMap<String, String>)>>>,
+    known_libs: Arc<std::sync::Mutex<Option<KnownLibs>>>,
     /// The failed fetches already said in the log and the events since the last good one: a drone that
     /// cannot reach its hub retries every tick, and says each way it failed once, not every 2 s.
     fetch_said: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
@@ -504,7 +507,7 @@ impl App {
             .filter(|e| e.path().extension().is_none_or(|x| x != "tmp"))
             .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
             .collect();
-        all.sort_by(|a, b| b.0.cmp(&a.0));
+        all.sort_by_key(|a| std::cmp::Reverse(a.0));
         for (_, p) in all.into_iter().skip(self.cfg.keep * 2) {
             let _ = std::fs::remove_file(p);
         }
@@ -1414,6 +1417,7 @@ fn note_model_fetch(app: &App, id: &str, info: FetchInfo) {
 /// 4. the model is published whole, in `models/<id>.d/`, by one rename, beside the models that were there: nothing of an older
 ///    model is touched;
 /// 5. the history, which names the current model, is written atomically. Going back is the same step to the previous name.
+///
 /// The manifest's own hash is checked by the caller: `fetch` against the record's whole SHA-256, or the id of a direct send.
 async fn install_model(app: &App, body: &[u8], name: &str) -> Result<Json<DeviceState>, Fail> {
     let sha = sha256_hex(body);
