@@ -26,6 +26,9 @@ The whole `demo-three` on today's tree, recorded from mission control in a headl
 (about 9 minutes in 70 s): the seven rollouts get their verdicts in the history, and the drones fly live over Zenoh. From the
 environment layer on, the log panel is covered: it prints local paths.
 
+Contains information licensed under the Open Government Licence - Canada. Contains information licenced under the Open
+Government Licence - Nanaimo. Contains modified Copernicus Sentinel data 2025.
+
 ## Run the demo (the first build plus about 9 minutes)
 
 You need [pixi](https://pixi.sh) 0.84.2 or newer (CI uses 0.86.0), a network for the first run, and macOS on Apple silicon
@@ -236,7 +239,9 @@ fleet/                   Rust workspace
   rii-agent/               the device agent (hubs also keep desired states and reports)
   rii/                     the CLI
   rii-ui/                  mission control: one local page in one binary
+  rii-tls/                 mutual TLS: the fleet's small CA, one certificate per device, and the one place that builds a pinned client or server (`docs/security.md`)
   brain/                   the real brain: Zenoh peers, a kinematic body or PX4 over MAVLink
+  vendor/                  a patched copy of one dependency (zenoh-link-tls), with its diff in `fleet/vendor/zenoh-link-tls/README.rii.md`
 payloads/                what rii ships: brain-v1..v3, brain-px4*, perception-*, hello-port, models/, fleet-policy.toml
 patrol/site-bc/          the Nanaimo site: site.json, rasters, the orthophoto, the scripts that built it
 sim/world/, sim/box/, sim/*.sh   the world generator and Nanaimo world; scripts for the Linux machine (Gazebo, PX4 SITL)
