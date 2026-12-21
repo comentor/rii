@@ -7,9 +7,9 @@
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-/// The `schema` a model file must carry, so that a stray file is never taken for a model.
-/// It keeps the project's old working name on purpose: it is a file format, and the model files already written carry it.
-pub const SCHEMA: &str = "robolab.detector.v1";
+/// The `schema` a model file must carry, so that a stray file is never taken for a model. One file and one schema for the
+/// twin and for the drone: `rii_proto::model` defines it and the rest of the manifest (the network, its compatibility, where it came from).
+pub const SCHEMA: &str = rii_proto::model::SCHEMA;
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 pub struct LightParams {
@@ -89,11 +89,11 @@ mod tests {
 
     #[test]
     fn a_model_file_parses_and_a_stray_file_does_not() {
-        let ok = "schema = \"robolab.detector.v1\"\nname = \"m\"\n[day]\np_detect = 0.9\nfalse_per_km = 0.1\n[evening]\np_detect = 0.5\nfalse_per_km = 2.0\n";
+        let ok = "schema = \"robolab.detector.v2\"\nname = \"m\"\n[day]\np_detect = 0.9\nfalse_per_km = 0.1\n[evening]\np_detect = 0.5\nfalse_per_km = 2.0\n";
         let d = Detector::parse(ok).unwrap();
         assert_eq!(d.under(Light::Evening).false_per_km, 2.0);
         assert!(Detector::parse("stub-model model_latency_ms=12 false_alarms=0").is_err());
-        assert!(Detector::parse(&ok.replace("v1", "v9")).is_err());
+        assert!(Detector::parse(&ok.replace("v2", "v9")).is_err());
         assert!(Detector::parse(&ok.replace("0.9", "1.5")).is_err());
     }
 }

@@ -176,7 +176,7 @@ fn a_longer_freshness_target_is_held_at_least_as_often() {
 
 fn model(name: &str, day: (f64, f64), evening: (f64, f64)) -> Detector {
     Detector::parse(&format!(
-        "schema = \"robolab.detector.v1\"\nname = \"{name}\"\n[day]\np_detect = {}\nfalse_per_km = {}\n[evening]\np_detect = {}\nfalse_per_km = {}\n",
+        "schema = \"robolab.detector.v2\"\nname = \"{name}\"\n[day]\np_detect = {}\nfalse_per_km = {}\n[evening]\np_detect = {}\nfalse_per_km = {}\n",
         day.0, day.1, evening.0, evening.1
     ))
     .unwrap()
