@@ -40,7 +40,10 @@ jobs:
           pixi-version: v0.86.0
           locked: true
           cache: true
-      # a cold build of the workspace is the slow part; the cache keeps the crates and the release target
+      # a cold build of the workspace is the slow part; the cache keeps the crates and the release target. The key ends
+      # in a hash of the sources: actions/cache never overwrites a key, so a key made of the lock files alone would keep
+      # the first target for ever. Now a change of sources saves a new one, and restore-keys start from the latest
+      # older one (the same locks first), so only what changed is compiled.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -48,8 +51,10 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             fleet/target
-          key: cargo-${{ runner.os }}-${{ hashFiles('fleet/Cargo.lock', 'pixi.lock') }}
-          restore-keys: cargo-${{ runner.os }}-
+          key: cargo-${{ runner.os }}-${{ hashFiles('fleet/Cargo.lock', 'pixi.lock') }}-${{ hashFiles('fleet/*/src/**', 'fleet/*/tests/**', 'fleet/*/Cargo.toml', 'fleet/Cargo.toml') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-${{ hashFiles('fleet/Cargo.lock', 'pixi.lock') }}-
+            cargo-${{ runner.os }}-
       - name: Rust tests of the whole workspace
         run: set -o pipefail; pixi run test 2>&1 | tee test.log
       # the job log needs a login, the check-run annotations do not: name the tests that failed and say why
@@ -81,15 +86,19 @@ jobs:
           pixi-version: v0.86.0
           locked: true
           cache: true
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # The test job builds and saves the target; this job only restores the latest one, so the workspace is not
+      # stored twice (a multi-GB entry each).
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             fleet/target
-          key: cargo-${{ runner.os }}-${{ hashFiles('fleet/Cargo.lock', 'pixi.lock') }}
-          restore-keys: cargo-${{ runner.os }}-
+          key: cargo-${{ runner.os }}-${{ hashFiles('fleet/Cargo.lock', 'pixi.lock') }}-${{ hashFiles('fleet/*/src/**', 'fleet/*/tests/**', 'fleet/*/Cargo.toml', 'fleet/Cargo.toml') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-${{ hashFiles('fleet/Cargo.lock', 'pixi.lock') }}-
+            cargo-${{ runner.os }}-
       # six agents on localhost, seven rollouts in three layers; the script exits 1 when a verdict differs
       - name: The demo of the README
         run: pixi run demo-three

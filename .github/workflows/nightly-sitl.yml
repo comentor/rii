@@ -1,9 +1,9 @@
 name: Nightly SITL
 
 # Every night, and on demand: the real brain flies PX4 (SIH, PX4's own physics, no Gazebo) through a real rollout, with
-# the real rii-agent on every drone, without a person: release A by hand, B must be green, C (the brain exits at start)
-# must be rolled back. docs/brain.md, "The nightly flight on PX4 SIH". Not on every push to main: a flight takes
-# about half an hour, in real time.
+# the real rii-agent on every drone, without a person: release A by hand, B must be green, C (logic `v4-bad-landing`,
+# whose forecast leaves the descent out) must be rolled back on `return_cost_error` / `min_landing_charge`. docs/brain.md,
+# "The nightly flight on PX4 SIH". Not on every push to main: a flight takes about half an hour, in real time.
 on:
   schedule:
     - cron: "17 2 * * *"
