@@ -40,7 +40,7 @@ anything did not match:
 | Layer | Good | Bad |
 |---|---|---|
 | 1 · brain code | `brain-v2` → GREEN | `brain-v3` → RED-PREFLIGHT (no device touched) |
-| 2 · model weights | `boat-good` (conda package `boat-detector-model` 2.0.0) → GREEN | `boat-evening-blind` (package 1.0.0) → ROLLED-BACK (canary: `false_alarms` over its bound) |
+| 2 · model weights | `boat-good` (manifest `boat-good.toml`) → GREEN | `boat-evening-blind` (manifest `boat-evening-blind.toml`) → ROLLED-BACK (canary: `false_alarms` over its bound) |
 | 3 · environment | `perception-ort131` → GREEN, then `perception-ort132` → GREEN | `perception-ort111` → ROLLED-BACK (onnxruntime 1.11 cannot load the network), and after the rollback the drone is on onnxruntime 1.32.0 again |
 
 The agents keep running afterwards (`pixi run rii status`); the environments are in

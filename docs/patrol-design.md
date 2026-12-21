@@ -263,7 +263,7 @@ its range; a wider margin on the landing charge would, and that is a choice for 
 
 ## The boat detector (`--detector file --light day|evening`)
 
-The model is a parameter file `robolab.detector.v1` (`payloads/models/*.toml`): for day and evening,
+The model is a manifest `robolab.detector.v2` (`payloads/models/*.toml`, which also names the ONNX network and its hash: `docs/detector.md`): for day and evening,
 `p_detect` (the probability of seeing a boat in one pass of the camera's track over it) and `false_per_km`
 (false alarms per km of path with the camera on the ground). The twin reads only these numbers, not a network. They
 were invented when this section was written and are now the detector's measured test rates (`docs/detector.md`,
