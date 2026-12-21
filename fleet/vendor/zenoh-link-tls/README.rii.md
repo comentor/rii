@@ -29,7 +29,7 @@ containing #2910 is out, then bump the zenoh version.
 ## Diff against the registry 1.10.2
 
 ```diff
---- /Users/comentor/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/zenoh-link-tls-1.10.2/src/unicast.rs	2006-07-24 03:21:28
+--- a/src/unicast.rs	2006-07-24 03:21:28
 +++ src/unicast.rs	2026-12-20 22:12:58
 @@ -14,7 +14,6 @@
  #[cfg(all(feature = "uring", target_os = "linux"))]
@@ -229,7 +229,7 @@ containing #2910 is out, then bump the zenoh version.
 +#[cfg(test)]
 +#[path = "concurrent_io_tests.rs"]
 +mod concurrent_io_tests;
---- /Users/comentor/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/zenoh-link-tls-1.10.2/Cargo.toml	2006-07-24 03:21:28
+--- a/Cargo.toml	2006-07-24 03:21:28
 +++ Cargo.toml	2026-12-20 22:14:23
 @@ -130,6 +130,3 @@
  [dependencies.zenoh-result]

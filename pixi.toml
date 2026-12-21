@@ -1,6 +1,6 @@
 [workspace]
 name = "rii"
-description = "A drone fleet patrols a harbour; its logic is rolled out in waves, with rollback"
+description = "rii is a fleet manager for simulated drones: an agent on every device and a CLI on the operator's machine deliver releases in waves, with a pre-flight in a twin, a canary, health gates and a rollback"
 channels = ["conda-forge"]
 # The lock is in the format this pixi writes; an older pixi cannot read it.
 requires-pixi = ">=0.84.2"
@@ -51,7 +51,7 @@ test = { cmd = "cargo build --locked --release --manifest-path fleet/Cargo.toml 
 # the health report of the perception payload (standard library unittest; onnxruntime is faked)
 test-payloads = { cmd = "python -m unittest discover -s payloads/perception-boat -p 'test_*.py' && python -m unittest discover -s detector -p 'test_*.py'", description = "Test the health report and the golden-frame check of the boat detector's perception payload (payloads/perception-boat/app/infer.py), and the parts of detector/eval.py and detector/train.py that run without torch" }
 
-# the mini fleet manager (docs/rii.md)
+# the rii fleet manager (docs/rii.md)
 # the fleet CLI against fleet.toml; e.g. pixi run rii status · pixi run rii rollout payloads/brain-v2
 rii = { cmd = "bash scripts/rii.sh", description = "The fleet CLI against fleet.toml, e.g. pixi run rii status, pixi run rii rollout payloads/brain-v2" }
 # one device agent by hand (scripts/agent.sh); needs --tls-dir (or RII_TLS_DIR): a folder made by `rii pki issue`, see docs/security.md
@@ -71,10 +71,10 @@ ui = { cmd = "bash scripts/ui.sh", description = "Mission control on http://127.
 
 # OPTIONAL, "with the simulator": these need a Linux machine that runs Gazebo + PX4 over ssh (BOX=user@host, see docs/simulator.md).
 # the real brains flying real PX4 SITL drones on that machine (bc world): `pixi run swarm-box up|down|status|ui` (docs/brain.md)
-swarm-box = { cmd = "bash scripts/swarm-box.sh", description = "With the simulator (optional): the real brains flying PX4 SITL drones on the Linux machine, needs BOX=user@host (up, down, status, ui)" }
+swarm-box = { cmd = "bash scripts/swarm-box.sh", description = "[GPU box] With the simulator (optional): the real brains flying PX4 SITL drones on the Linux machine, needs BOX=user@host (up, down, status, ui)" }
 # the live boat detector of drone 1 in Rerun; the node runs on the simulator machine
 # (ssh "$BOX" "${RII_DETECTOR_DIR:-rii-detector}/live/run.sh start"; docs/detector.md, "Live")
-live-view = { cmd = "bash -c 'rerun --connect rerun+http://${RII_BOX_HOST:?set RII_BOX_HOST to the host of the simulator machine}:9877/proxy'", description = "With the simulator (optional): the live boat detector of drone 1 in Rerun; needs RII_BOX_HOST (the simulator machine)" }
+live-view = { cmd = "bash -c 'rerun --connect rerun+http://${RII_BOX_HOST:?set RII_BOX_HOST to the host of the simulator machine}:9877/proxy'", description = "[GPU box] With the simulator (optional): the live boat detector of drone 1 in Rerun; needs RII_BOX_HOST (the simulator machine)" }
 
 # The PX4 autopilot, built from a pinned release tag for software-in-the-loop (nightly-sitl.yml, scripts/sitl-px4-build.sh).
 # A separate environment on purpose: the default one (Rust, Python, Rerun) has no use for a C++ toolchain, and the

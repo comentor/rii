@@ -70,8 +70,8 @@ below 5 GB plus its cap, or while the GPU total is above 12.7 GB.
 **Labels** (`detector/label.py`). Boxes come from the simulator, not from the builder. Each box is the
 projection of every vertex of the OBJ parts Gazebo rendered, with the boat pose and camera pose Gazebo
 reported for that frame, clipped to the image. A boat with ≥ 50 % of its box in the frame and a clipped
-box of at least 3 × 6 px is a **target**. A boat only partly in the frame is **ignore**: a detection on it
-is neither a hit nor a false alarm. 20 overlays per run are in `out/detector/overlays/`. They were checked by
+box of at least 3 × 6 px is a **labelled boat**. A boat only partly in the frame is **ignore**: a detection on it
+is neither found nor a false alarm. 20 overlays per run are in `out/detector/overlays/`. They were checked by
 eye: every placed boat is boxed, the painted boats are not, and the boxes fit the hulls.
 
 **Labelling policy** (project decision). Positives are the placed 3D boats on open water inside the
@@ -83,7 +83,7 @@ water: tidal flats, intertidal rock and marina floats. Placed boats keep clear o
 **The dataset** (`box:~/rii-detector/scenes/`, 3.1 GB, `dataset.json`). There are 182 scenes. Each split is
 half day and half evening:
 
-| Split | Scenes (marina-anchored) | Frames | Target boxes | Ignore boxes | Frames with no target |
+| Split | Scenes (marina-anchored) | Frames | Labelled-boat boxes | Ignore boxes | Frames with no labelled boat |
 |---|---|---|---|---|---|
 | train | 100 (47) | 4200 | 9108 (day 4783, evening 4325) | 818 | 1555 |
 | val | 40 (17) | 1680 | 3620 (day 2076, evening 1544) | 321 | 571 |
@@ -148,7 +148,7 @@ per light). It never touches the training scenes, but its scenes lie in the same
 1. **Per frame.** IoU ≥ 0.5, greedy by score. A detection on an ignore box does not count. This gives
    precision, recall, AP50, and false positives per frame.
 2. **Along the track**, which is what the twin's model file means:
-   - A boat is **seen** on a pass (one leg) when it was a target in ≥ 2 frames of the leg and was hit in
+   - A boat is **seen** on a pass (one leg) when it was a labelled boat in ≥ 2 frames of the leg and was found in
      ≥ 2 of them. `p_detect` = seen passes / passes.
    - False positives are projected to the ground (camera pose + terrain) and clustered at 12 m. A cluster
      seen in ≥ 2 frames is **one false alarm**.
@@ -157,15 +157,15 @@ per light). It never touches the training scenes, but its scenes lie in the same
    - `false_per_km` = alarms / km of legs, with a Poisson 95 % interval (chi-square quantiles by an approximation;
      it is within 0.001 per km of the exact interval for the counts in the table below). The interval counts km as
      the independent unit, but the scene is (see "Small counts" under "Not verified").
-   - A metric that cannot be measured (the precision of a model that fires nowhere, `p_detect` of a light with
+   - A metric that cannot be measured (the precision of a model that raises an alarm nowhere, `p_detect` of a light with
      no passes, a rate over no track) is `null` in `metrics.json` and `n/a` in the log. `metrics.json` is written
      after each model, before anything is printed. Earlier, a `null` crashed the final print and nothing was
      written; no number in the table below is `n/a`, so none of them was affected.
 3. **Threshold, from the fleet's false-alarm budget, chosen on val only.**
    - The rule: the lowest score threshold (0.10–0.90, step 0.05) at which val has ≤ **0.15 false alarms
      per km in every light the model was trained on**. Val is 40 scenes, 16 km per light.
-   - Where the budget comes from: `payloads/fleet-policy.toml` allows ≤ 2 false alarms per sortie for
-     every drone. A twin sortie surveys ~3.6 km: 10–12 km per drone in 30 min, in 2–3 sorties.
+   - Where the budget comes from: `payloads/fleet-policy.toml` allows ≤ 2 false alarms per flight for
+     every drone. A twin flight surveys ~3.6 km: 10–12 km per drone in 30 min, in 2–3 flights.
    - The blind model's threshold therefore comes from day val alone. Its makers never had evening frames.
    - The best-F1 threshold is recorded too (`test_at_best_f1` in metrics.json).
 4. **Breakdowns.** By altitude (< 50 m, 50–72 m = the 60 m legs, ≥ 72 m = the 84 m legs, ≥ 50 m = patrol
@@ -175,7 +175,7 @@ per light). It never touches the training scenes, but its scenes lie in the same
 
 How the protocol got here. The first evaluation picked the threshold by best F1 on val (0.40). At that
 threshold boat-good made 0.54 / 0.79 false alarms per km (day / evening), and in the twin that was ~3 alarms
-per sortie: red, the same verdict as the blind model. The budget rule replaced it, and the "on a real boat"
+per flight: red, the same verdict as the blind model. The budget rule replaced it, and the "on a real boat"
 exclusion was added after a look at the crops of every false alarm. The val split grew from 16 to 40 scenes so
 that the budget has more than a few km to stand on. Both models were then retrained at 16000 steps, up from
 8000. The 8000-step numbers are kept in `box:~/rii-detector/runs/8k/`.
@@ -202,7 +202,7 @@ What the numbers say:
 - **What it takes for boats at dusk**, by what lies under each alarm: open water 570 (glint, foam, dark
   water, logs), **boats painted on the photo 78**, flats and floats 69, land 6. It also puts 19 extra boxes
   on real boats. boat-good makes 0 alarms on painted boats in either light. So yes: **the day-only model
-  fires on the painted moored boats at dusk.** It does not do so by day (day alarms: open water 4, land 1).
+  raises an alarm on the painted moored boats at dusk.** It does not do so by day (day alarms: open water 4, land 1).
 - **By day the two models match** when compared at the same threshold. At 0.45, boat-good gives day P 0.991,
   R 0.991, p_detect 0.998 and 0.21 alarms / km, the same as the blind model. boat-good's lower day recall in
   the table (0.84) is the price of its higher threshold of 0.75. That threshold is what the evening
@@ -227,13 +227,13 @@ The blind model is worst over the marinas at dusk (33.5 / km), where the painted
 **Demo leg** (`detector/demo.py`, the demo pair 9000 / 9001 at 60 m, a frame every 4 m, deployed ONNX on the
 CUDA EP):
 
-| Model | Day: boats hit (of 171 in view) · false boxes | Evening: boats hit · false boxes |
+| Model | Day: boats found (of 171 in view) · false boxes | Evening: boats found · false boxes |
 |---|---|---|
 | `boat-good` | 153 · 1 | 152 · 0 |
 | `boat-evening-blind` | 170 · 3 | 171 · **367, in 69 of 101 frames** |
 
 Pictures: `out/detector/demo/demo-2x2.mp4` (rows day / evening, columns good / blind) and
-`out/detector/demo/strip-day.png`, `strip-evening.png`. Green boxes are hits, red are false, thin yellow are
+`out/detector/demo/strip-day.png`, `strip-evening.png`. Green boxes are found boats, red are false, thin yellow are
 missed boats.
 
 ## Twin numbers (`payloads/models/*.toml`)
@@ -253,16 +253,16 @@ These are all-altitude numbers. At patrol altitudes (≥ 50 m), boat-good's p_de
 
 **The rollout verdict holds with the real numbers.** This is the model canary's twin run (`twin --site
 patrol/site-bc --fleet v1,v1,v1,v1 --light evening --seed 1 --minutes 30 --wind -4,-3 --gust 1.5`), checked
-against `payloads/fleet-policy.toml` (false alarms ≤ 2 per sortie for every drone):
+against `payloads/fleet-policy.toml` (false alarms ≤ 2 per flight for every drone):
 
-| Model | Boats found (of 8) | False alarms (per sortie) | Per drone, per sortie | Verdict |
+| Model | Boats found (of 8) | False alarms (per flight) | Per drone, per flight | Verdict |
 |---|---|---|---|---|
 | `boat-good` | 7 | 4 (0.33) | 0, 0, 0.67, 0.67 | healthy → GREEN |
 | `boat-evening-blind` | 0 | 203 (16.9) | 16, 18.3, 15, 18.3 | unhealthy → ROLLED-BACK |
 
-Over seeds 1–6 on both sites, boat-good stays at ≤ 1.0 false alarm per drone per sortie, and the blind model
+Over seeds 1–6 on both sites, boat-good stays at ≤ 1.0 false alarm per drone per flight, and the blind model
 at 8.7–25.5. The blind model finds 0–2 of the 8 boats in the twin even though its p_detect is 0.93: its drones
-spend the sortie circling over false alarms (5309 s of circling in the run above).
+spend the flight circling over false alarms (5309 s of circling in the run above).
 
 The tables in `docs/patrol-design.md`, `docs/brain.md` and `docs/rii.md` were made with the invented numbers.
 This work did not touch them.
@@ -326,7 +326,7 @@ Not tried: the laptop's CoreML execution provider, and TensorRT int8.
 `detector/make_golden.py` picks four test frames, the same four for both models. It stores them with each
 model's raw outputs (all 64 TopK boxes and scores, onnxruntime 1.32 CPU EP) in `<model>.golden.npz`:
 
-| # | Frame | Kind | Targets | boat-good at 0.75 | boat-evening-blind at 0.45 |
+| # | Frame | Kind | Labelled boats | boat-good at 0.75 | boat-evening-blind at 0.45 |
 |---|---|---|---|---|---|
 | 0 | test/3030/0027 | day, boats | 4 | 3 | 4 |
 | 1 | test/3029/0031 | evening, boats | 3 | 2 | 5 (2 false) |
@@ -368,7 +368,7 @@ measured against the CPU over 300 test frames, with the cached engine and with a
 seeded noise changes its decode beyond the rule, e.g. two near-equal neighbouring peaks, or a score right
 at 0.10. Five candidates were dropped this way. Such a frame would flip under fp16 too. This is a cheap
 guard, not a proof: on a 300-frame sample with the new rule, no frame failed on any provider, so the
-guard's hit rate could not be measured.
+guard's share of boats found could not be measured.
 
 `payloads/perception-boat/` is a perception release with the real model. It uses the perception-ort132
 environment (python 3.13, numpy, onnxruntime 1.32, lock copied unchanged). Its entrypoint is

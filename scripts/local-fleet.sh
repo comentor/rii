@@ -1,3 +1,4 @@
+# sourced, not executed: no set -e / set -u here, the script that sources this file decides.
 # Sourced by demo-local.sh and demo-three.sh: the local fleet of 2 hubs + 4 drones (six agents on
 # localhost, fleet.toml), its start and its stop.
 source "$(dirname "${BASH_SOURCE[0]}")/env.sh"

@@ -21,6 +21,11 @@ which terms.
 
    Contains information licensed under the Open Government Licence - Canada. Contains information licenced under the Open Government Licence - Nanaimo. Contains modified Copernicus Sentinel data 2025.
 
+   The two spellings are on purpose: each is the wording its licensor publishes. The Canada licence says "licensed"; the
+   City of Nanaimo's Open Data Catalogue Licence (https://nanaimo.ca/your-government/maps-data/open-data-catalogue/open-data-catalogue-licence,
+   read on 2026-12-21) gives its statement as "Contains information licenced under the Open Government Licence - Nanaimo"
+   with "licenced". The licence asks for a link to it where possible.
+
 2. PX4-Autopilot (BSD 3-Clause) - sim/box/gz/models/mono_cam/, sim/box/gz/server-nogst.config
 
    sim/box/gz/models/mono_cam is a modified copy of Tools/simulation/gz/models/mono_cam of PX4-Autopilot v1.17.0
@@ -83,7 +88,20 @@ which terms.
    dual-licensed under the Eclipse Public License 2.0 or the Apache License 2.0; we use it under the Apache License
    2.0. Its crates are downloaded by cargo, not copied into this repository.
 
-6. Packages
+6. Vendored crate - fleet/vendor/zenoh-link-tls
+
+   A modified copy of zenoh-link-tls 1.10.2 from eclipse-zenoh/zenoh, Apache-2.0 OR EPL-2.0 (the upstream LICENSE and
+   NOTICE.md are kept in the folder). The change is a backport of an upstream fix; its diff is in
+   fleet/vendor/zenoh-link-tls/README.rii.md. It is a path crate, so cargo-deny does not check its licence.
+
+7. Model weights - payloads/models/*.onnx and the golden files beside them
+
+   The two boat-detector networks were trained from scratch on frames rendered from the simulated world, in which the
+   City of Nanaimo orthophoto is the water and the ground. They are shipped with the code under MIT, and they carry the
+   attribution line of section 1 (Open Government Licence - Nanaimo). Whether that licence allows redistributing weights
+   derived from the photograph is not a conclusion drawn here, and no confirmation from the City is recorded in this repository.
+
+8. Packages
 
    Rust crates (fleet/Cargo.lock) and conda packages (pixi.lock) keep their own licences; they are downloaded, not
    copied into this repository. The detector network (detector/) is our own code, trained from scratch.

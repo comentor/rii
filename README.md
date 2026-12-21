@@ -2,22 +2,23 @@
 
 [![Test](https://github.com/comentor/rii/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/comentor/rii/actions/workflows/test.yml)
 
-A small personal robotics experiment, simulation only. Four simulated drones patrol Nanaimo harbour (British Columbia) and
-share sectors among themselves. `rii` (Ukrainian рій, "swarm") is a fleet manager that updates them in three layers (the
-brain's code, the model's weights, the pixi environment) in waves: a pre-flight in a fast simulation, a canary, health gates
-and a rollback. No aircraft, camera or footage is real.
+rii is a simulation-only experiment in delivering software and models safely to a fleet of robots. The problem: the code, the
+models and the environments on many machines, any of which may be in the air, have to be updated without breaking the fleet.
+rii is a fleet manager for simulated drones: an agent on every device and a CLI on the operator's machine deliver releases in
+waves, with a pre-flight in a twin, a canary, health gates and a rollback.
 
-Built by Eugene, a software engineer for whom robotics is a side interest, not his field: he set the direction and the
-architecture, designed the experiments and reviewed the results; AI coding agents (Claude Code) wrote most of the
-implementation, tests and investigation ([Authorship](#authorship)).
+The scenario is civilian: four simulated drones patrol Nanaimo harbour (British Columbia), look for boats and share
+sectors among themselves, the kind of task used for coastal safety, inspection, and search and rescue. No aircraft,
+camera or footage is real.
+
+![How a release gets from the operator's laptop to the drones: laptop, hubs, drones, twin, optional PX4; real software in blue, simulated parts in orange](docs/img/architecture.svg)
+
+The parts of the system and how they talk. Blue is real software, orange is simulated (the twin, the drone's body and world, and the optional PX4 autopilot).
 
 ![Mission control: the Nanaimo map with the four drones and their sectors, the six devices, and rollout #4 rolled back by its canary](docs/img/mission-control.jpg)
 
-Mission control (`pixi run ui`) after four rollouts of an earlier `demo-three` with a stand-in brain, so its numbers differ from
-today's. In rollout #4 the canary d1 found its health red under a new model (`false_alarms` 13.3, over its bound in `payloads/fleet-policy.toml`) and went back
-to its previous release by itself. The map is a replay of a twin run and says so. Contains information licensed under the Open
-Government Licence - Canada. Contains information licenced under the Open Government Licence - Nanaimo. Contains modified
-Copernicus Sentinel data 2025.
+Mission control (`pixi run ui`) in an earlier `demo-three`: in rollout #4 the canary d1 found its health red under a new model
+and went back to its previous release by itself. The map is a replay of a twin run and says so.
 
 ![The whole demo-three on mission control, 8 times faster: seven rollouts, their verdicts in the history, the drones in flight](docs/img/demo-three.webp)
 
@@ -25,31 +26,48 @@ The whole `demo-three` on today's tree, recorded from mission control in a headl
 (about 9 minutes in 70 s): the seven rollouts get their verdicts in the history, and the drones fly live over Zenoh. From the
 environment layer on, the log panel is covered: it prints local paths.
 
-## Run the demo (5 minutes)
+Map attribution for both pictures: contains information licensed under the Open Government Licence - Canada. Contains information licenced under the Open
+Government Licence - Nanaimo. Contains modified Copernicus Sentinel data 2025.
+
+## Run the demo (the first build plus about 9 minutes)
+
+You need [pixi](https://pixi.sh) 0.84.2 or newer (CI uses 0.86.0), a network for the first run (it downloads the environments), and macOS on Apple silicon
+or Linux on x86-64 (the two systems CI tests on). On Linux a C compiler and linker (`build-essential`) are also needed.
+No GPU is needed.
 
 ```
+git clone https://github.com/comentor/rii && cd rii
 pixi install --locked
+pixi run rii preflight payloads/brain-v3 --seeds 1-3   # the pre-flight alone, no fleet: about a second after the build; it prints RED
 pixi run demo-three      # six agents on localhost, seven rollouts, a table of expected against got
 pixi run demo-three down # stops the agents
 pixi run ui --fresh      # the same kind of fleet on a map, with a replay of a twin run
 ```
 
-The first run compiles the Rust workspace (several minutes; network needed). `demo-three` then takes 8 to 9 minutes: 472, 520, 513 and 536 s
-in four runs of the current tree on a Mac (logs not in the repo). It prints a table of the verdict each rollout got against
-the one expected, and exits 1 if any differs; in all four runs all seven matched. Records of five rollouts of an earlier run
-(433 s, before the model packages: a model file instead of a package) are in [`docs/evidence/demo-three/`](docs/evidence/demo-three);
-the other two and the logs hold a home directory path and are not published.
+The first build compiles the Rust workspace (several minutes). Then:
+
+- `pixi run rii preflight` flies the candidate release in the twin, seed by seed, and prints a verdict per seed (`rii preflight`
+  in [`docs/rii.md`](docs/rii.md)). `brain-v3` is the demo's deliberately bad release (`docs/limits.md`), so all three seeds come
+  out RED and the last lines name the first red run: a rollout of it would not start. It takes about a second.
+- `demo-three` takes about 9 minutes. It prints a table of the verdict each rollout got against the one expected, and exits 1 if
+  any differs. CI runs it on every push, on both systems (the badge above).
+- Records of five rollouts of an earlier run (433 s, before the model packages: a model file instead of a package) are in
+  [`docs/evidence/demo-three/`](docs/evidence/demo-three); the other two and the logs hold a home directory path and are not published.
 
 What is real and what is not:
 
-| Part | Real software | Simulated world | Stand-in | Measured | Not run |
-|---|---|---|---|---|---|
-| Fleet manager: CLI, agents, hubs, pull rollouts, rollback | real processes, HTTP, `pixi install --locked` | | | `pixi run test`: 284 Rust tests passed in 962 s, one run on a Mac (log not in the repo) | any device that is not a laptop |
-| The brain: auctions, energy rule, Zenoh | one process per drone | kinematic body; battery and wind are the twin's | | three drones in PX4 SITL for 15 min, once (`docs/brain.md`, "What the box runs showed"); a rollout over three PX4 SIH drones every night (`docs/brain.md`, "The nightly flight on PX4 SIH") | longer runs, more than three drones |
-| Pre-flight | the twin, own code | the canary layout (the release as one drone, the old logic on the rest) in the policy's wind and gusts, the whole fleet on the release under a steady wind from each of 8 compass points, and, in a milder wind, with 30 % lost mail, with a drone silenced at 700 s, and with eight boats found by a detector model; on seeds 1001-1005, none of which a bound was chosen on | | `the_stress_scenario_catches_v3_and_passes_v2_and_v1`, `fleet/rii/tests/preflight.rs`; held-out seeds 1001-1020: v1 0 red, v2 1 red, v3 20 red (`docs/patrol-design.md`) | whether a killed drone's sector is retaken (no good release meets a bound); a defect of mail or boats (none exists to catch) |
-| Boat detector network (1.86 M parameters) | trained from scratch | Gazebo frames only | | [`docs/evidence/detector/`](docs/evidence/detector) | any real camera |
-| Aircraft, camera, flight controller | | PX4 SITL and Gazebo, optional, on a Linux GPU machine | | | any real one |
-| Compatibility gate | the check | | faked device facts | tests only | a real Jetson |
+| Part | Real | Simulated, or not run |
+|---|---|---|
+| Fleet manager: CLI, agents, hubs, pull rollouts, rollback | Real processes over HTTPS with mutual TLS; `pixi install --locked` | Run on localhost only; not run on any device that is not a laptop |
+| The brain: auctions, energy rule, Zenoh | One real process per drone | A kinematic body; battery and wind come from the twin. PX4 flights: see the full table |
+| Pre-flight | The twin, own code, with a stress scene, held-out seeds and a test that fails on a bad release | The scenes are simulated; two defect kinds cannot be caught (see the full table) |
+| Boat detector network | Trained from scratch (1.86 M parameters) | Gazebo frames only; no real camera |
+| Aircraft, camera, flight controller | Nothing | PX4 SITL and Gazebo, optional, on a Linux GPU machine; no real one |
+| Compatibility gate | The check | Device facts are faked in tests; not run on a real Jetson |
+
+Every cell in full, with the tests and logs behind it: [`docs/limits.md`](docs/limits.md#what-is-real-in-detail). The
+pre-flight's test is `the_stress_scenario_catches_v3_and_passes_v2_and_v1` in `fleet/twin/tests/patrol.rs`; the detector's
+evidence is in [`docs/evidence/detector/`](docs/evidence/detector).
 
 ## Main cases and side explorations
 
@@ -112,7 +130,7 @@ Requirements: [pixi](https://pixi.sh) 0.84.2 or newer; a network on the first ru
 Windows use WSL2 (the repository uses symlinks). `pixi task list` describes every task.
 
 ```
-pixi run test            # whole workspace: 962 s, 284 Rust tests passed in the latest run (about 690 s of it `story.rs`)
+pixi run test            # whole workspace, about 15-20 minutes; CI runs it on every push (the badge at the top)
 pixi run test-payloads   # health reports of the perception payloads, the detector scripts that need no torch (seconds)
 pixi run start           # 2 hubs, 4 drones, real brains over Zenoh, mission control on http://127.0.0.1:7800 (`start down` stops)
 pixi run demo-local      # the longer tour of rollouts
@@ -225,7 +243,9 @@ fleet/                   Rust workspace
   rii-agent/               the device agent (hubs also keep desired states and reports)
   rii/                     the CLI
   rii-ui/                  mission control: one local page in one binary
+  rii-tls/                 mutual TLS: the fleet's small CA, one certificate per device, and the one place that builds a pinned client or server (`docs/security.md`)
   brain/                   the real brain: Zenoh peers, a kinematic body or PX4 over MAVLink
+  vendor/                  a patched copy of one dependency (zenoh-link-tls), with its diff in `fleet/vendor/zenoh-link-tls/README.rii.md`
 payloads/                what rii ships: brain-v1..v3, brain-px4*, perception-*, hello-port, models/, fleet-policy.toml
 patrol/site-bc/          the Nanaimo site: site.json, rasters, the orthophoto, the scripts that built it
 sim/world/, sim/box/, sim/*.sh   the world generator and Nanaimo world; scripts for the Linux machine (Gazebo, PX4 SITL)
@@ -263,15 +283,28 @@ the detector's tooling is BSD or MIT, with TensorRT under NVIDIA's SDK licence. 
 
 ## Authorship
 
-Eugene is a software engineer with 18 years in the field; rii is a personal project. AI coding agents (Claude Code) did most of
+Built by Eugene, a software engineer with 18 years in the field; robotics is a side interest for him, and rii is a personal project. AI coding agents (Claude Code) did most of
 the implementation, testing, investigation and iteration; he set the direction and architecture, designed the experiments and
 decided what to accept. The history starts from a snapshot of the working repository taken on 2026-11-21, so the runs the docs
 cite (19 and 20 November) predate the first commit. Commits up to 2c75178 are under the project identity `robolab`, the sandbox's working
 name; later commits are under Eugene's own GitHub account. The name `robolab` still shows in the schema names of data and model files (`robolab.detector.v1` and the like), kept so that
-the files already written stay readable, in the metadata of the two ONNX networks and as a host name in one recorded run.
+the files already written stay readable, in the metadata of the two ONNX networks and as a host name in one recorded run. `k10` in the schema name `robolab.k10.metrics.v1` of `docs/evidence/detector/metrics.json` is an old label from an earlier round of the detector work: no code or doc uses it any more (`detector/eval.py` now writes `robolab.detector.metrics.v1`), and the file was kept as it was recorded.
 
 ## Licence
 
 The code is under the MIT licence (`LICENSE`); the workspace manifest (`fleet/Cargo.toml`) says the same. The data under
 `patrol/site-bc/` and `sim/world/bc/` keeps the licences in [Data and attribution](#data-and-attribution). Third-party notices
 are in `NOTICE`.
+
+
+## Glossary
+
+- **twin**: the fast simulation of the patrol (`fleet/twin`): simulated time, wind, gusts, lost mail, boats. The pre-flight runs in it.
+- **pre-flight**: running a candidate release in the twin before any drone is touched; one red run and the rollout does not start (`docs/rii.md`).
+- **canary**: the first drone that has something to change. It is updated alone, flies, and judges its own health before the rest follow.
+- **hub**: a device that stores release archives and model files and relays them to the drones; there are two (`fleet.toml`).
+- **wave**: a group of drones updated together; the canary is wave 1, and the next wave starts only when the one before it is green (`--waves 1,3`).
+- **gate**: the health bounds a drone holds its own report to after an update, set in `payloads/fleet-policy.toml`.
+- **rollback**: going back to the release a drone had before; a red gate does it by itself.
+- **brain**: the patrol logic of one drone (`fleet/patrol-core`, run by `fleet/brain`): auctions for sectors, an energy rule, gossip over Zenoh.
+- **box**: the Linux machine with a GPU that runs Gazebo, PX4 and the detector, optional (`docs/simulator.md`).

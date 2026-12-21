@@ -16,6 +16,8 @@ yanked = "deny"
 ignore = [
     # lz4_flex 0.10.0 is pinned by zenoh-transport 1.10.2 (the latest zenoh when this was written); nothing newer to move
     # to. It decompresses mesh traffic, and the meshes of this repository run on localhost between the brains.
+    # Review by 2027-03-21: look for a zenoh release that moves lz4_flex on, and drop this line when there is one.
+    # The weekly workflow (.github/workflows/supply-weekly.yml) re-checks every advisory, this one included.
     "RUSTSEC-2026-0041",
 ]
 
