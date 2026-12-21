@@ -2,7 +2,7 @@
 
 [![Test](https://github.com/comentor/rii/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/comentor/rii/actions/workflows/test.yml)
 
-rii is a simulation-only experiment in delivering software and models safely to a fleet of robots.
+rii is a simulation-only experiment in delivering software and models safely to a fleet of robots. rii is a fleet manager for simulated drones: an agent on every device and a CLI on the operator's machine deliver releases in waves, with a pre-flight in a twin, a canary, health gates and a rollback.
 
 The problem it works on: the code, the models and the environments on many machines, any of which may be in the air, have
 to be updated without breaking the fleet. rii does it in waves: a pre-flight in a fast simulation, a canary, health gates
@@ -291,3 +291,16 @@ the files already written stay readable, in the metadata of the two ONNX network
 The code is under the MIT licence (`LICENSE`); the workspace manifest (`fleet/Cargo.toml`) says the same. The data under
 `patrol/site-bc/` and `sim/world/bc/` keeps the licences in [Data and attribution](#data-and-attribution). Third-party notices
 are in `NOTICE`.
+
+
+## Glossary
+
+- **twin**: the fast simulation of the patrol (`fleet/twin`): simulated time, wind, gusts, lost mail, boats. The pre-flight runs in it.
+- **pre-flight**: running a candidate release in the twin before any drone is touched; one red run and the rollout does not start (`docs/rii.md`).
+- **canary**: the first drone that has something to change. It is updated alone, flies, and judges its own health before the rest follow.
+- **hub**: a device that stores release archives and model files and relays them to the drones; there are two (`fleet.toml`).
+- **wave**: a group of drones updated together; the canary is wave 1, and the next wave starts only when the one before it is green (`--waves 1,3`).
+- **gate**: the health bounds a drone holds its own report to after an update, set in `payloads/fleet-policy.toml`.
+- **rollback**: going back to the release a drone had before; a red gate does it by itself.
+- **brain**: the patrol logic of one drone (`fleet/patrol-core`, run by `fleet/brain`): auctions for sectors, an energy rule, gossip over Zenoh.
+- **box**: the Linux machine with a GPU that runs Gazebo, PX4 and the detector, optional (`docs/simulator.md`).

@@ -1,6 +1,6 @@
 [workspace]
 name = "rii"
-description = "A drone fleet patrols a harbour; its logic is rolled out in waves, with rollback"
+description = "rii is a fleet manager for simulated drones: an agent on every device and a CLI on the operator's machine deliver releases in waves, with a pre-flight in a twin, a canary, health gates and a rollback"
 channels = ["conda-forge"]
 # The lock is in the format this pixi writes; an older pixi cannot read it.
 requires-pixi = ">=0.84.2"
@@ -51,7 +51,7 @@ test = { cmd = "cargo build --locked --release --manifest-path fleet/Cargo.toml 
 # the health report of the perception payload (standard library unittest; onnxruntime is faked)
 test-payloads = { cmd = "python -m unittest discover -s payloads/perception-boat -p 'test_*.py' && python -m unittest discover -s detector -p 'test_*.py'", description = "Test the health report and the golden-frame check of the boat detector's perception payload (payloads/perception-boat/app/infer.py), and the parts of detector/eval.py and detector/train.py that run without torch" }
 
-# the mini fleet manager (docs/rii.md)
+# the rii fleet manager (docs/rii.md)
 # the fleet CLI against fleet.toml; e.g. pixi run rii status · pixi run rii rollout payloads/brain-v2
 rii = { cmd = "bash scripts/rii.sh", description = "The fleet CLI against fleet.toml, e.g. pixi run rii status, pixi run rii rollout payloads/brain-v2" }
 # one device agent by hand (scripts/agent.sh); needs --tls-dir (or RII_TLS_DIR): a folder made by `rii pki issue`, see docs/security.md

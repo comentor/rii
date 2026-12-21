@@ -1,8 +1,7 @@
-# rii — a mini fleet manager
+# rii — a fleet manager for simulated drones
 
-rii is the Ukrainian word for "swarm", written in Latin letters.
+rii is a fleet manager for simulated drones: an agent on every device and a CLI on the operator's machine deliver releases in waves, with a pre-flight in a twin, a canary, health gates and a rollback. The name is the Ukrainian word for "swarm" (рій), written in Latin letters.
 
-A teaching copy of the idea "device fleet manager": an agent on every device and a CLI on the operator's machine.
 A release is a pixi manifest + lock + entrypoint; the schema here (`[tool.rii]` in `pixi.toml`) is rii's own. Written from scratch; there is no foreign code here.
 
 ## What it is and what it is not

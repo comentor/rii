@@ -1,6 +1,6 @@
 # rii interfaces
 
-Every interface of the mini fleet manager in one place: what talks to what, in which format, and
+Every interface of the rii fleet manager in one place: what talks to what, in which format, and
 what is planned but not built yet. The code is the authority; this page points at it.
 
 ```

@@ -1,6 +1,6 @@
 [package]
 name = "rii"
-description = "The fleet CLI of the mini fleet manager: status, run, logs, rollback, rollouts in waves."
+description = "The fleet CLI of the rii fleet manager: status, run, logs, rollback, rollouts in waves."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
