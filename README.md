@@ -37,7 +37,7 @@ pixi run ui --fresh      # the same kind of fleet on a map, with a replay of a t
 The first run compiles the Rust workspace (several minutes; network needed). `demo-three` then takes 8 to 9 minutes: 472, 520, 513 and 536 s
 in four runs of the current tree on a Mac (logs not in the repo). It prints a table of the verdict each rollout got against
 the one expected, and exits 1 if any differs; in all four runs all seven matched. Records of five rollouts of an earlier run
-(433 s, before the model packages: a model file instead of a package) are in [`docs/evidence/demo-three/`](docs/evidence/demo-three);
+(433 s, before the model manifests: a model file instead of a manifest) are in [`docs/evidence/demo-three/`](docs/evidence/demo-three);
 the other two and the logs hold a home directory path and are not published.
 
 What is real and what is not:
@@ -63,9 +63,10 @@ Depth: `pixi run demo-three` gives all seven verdicts ([`docs/evidence/demo-thre
 Weak: the pre-flight scenes were fitted to the one defect they catch (the seeds it judges on are held out; a good release is stopped on 1 of 40 held-out seeds); the twin and the kinematic brain share one body model;
 keys are files and the laptop holds them all (`docs/limits.md` the first three items, `docs/security.md`). Design: [`docs/rii.md`](docs/rii.md).
 
-**Main 2: delivering a model as a package through the hub.** A model is a conda package (`boat-detector-model`, two versions)
-or a toml file; the agent checks it, swaps it and can swap back. `bash scripts/model-delivery.sh` (about 8 s) builds the
-package and compares what would cross the network. Weak: the swap on the Linux machine was not run, and a delta pays nothing
+**Main 2: delivering a model as an ONNX file and a manifest through the hub.** A model is a manifest (`model.toml`: hashes of the
+network, what runtime it needs, where it came from) and the files it names. The signed record carries the manifest's hash; the agent
+checks the hashes and that the perception can run it, places it beside the old one, swaps and can swap back, with no package manager
+on the drone. `bash scripts/model-delivery.sh` (about 8 s) compares what would cross the network. Weak: the swap on the Linux machine was not run, and a delta pays nothing
 for two separately trained networks (`docs/detector.md`, "Delivering a model"). The demo's model and environment layers are
 described in [the next section](#the-demos-model-and-environment-layers).
 
@@ -83,11 +84,11 @@ Side explorations (each works on its own):
 
 This section is the only place in the README that describes them. `demo-three` ships:
 
-- **Model layer.** `boat-good` (package 2.0.0, rolled out, green) and `boat-evening-blind` (package 1.0.0, rolled back by the
-  canary's health gate: `false_alarms` 24, 22, 22 and 18 in four runs, over the same bound). Each is a conda package
-  (`boat-detector-model`, built by `scripts/model-packages.sh`) holding the real ONNX network and a `model.toml` of measured
-  rates. A drone installs it with pixi and checks the network's SHA-256, but does not run it in flight: the alarms a brain
-  raises are still drawn from the rates in `model.toml`. This is the one stand-in left in the model layer. No pre-flight;
+- **Model layer.** `boat-good` (rolled out, green) and `boat-evening-blind` (rolled back by the
+  canary's health gate: `false_alarms` 24, 22, 22 and 18 in four runs, over the same bound). Each is a manifest
+  (`payloads/models/*.toml`) beside the real ONNX network, with measured rates in the manifest. A drone checks the
+  network's SHA-256 and installs it, but does not run it in flight: the alarms a brain
+  raises are still drawn from the rates in the manifest. This is the one stand-in left in the model layer. No pre-flight;
   rollback is a swap back to the previous model.
 - **Environment layer.** Three `perception-ort*` releases, each with its own `pixi.lock`, run the real detector network on four
   golden frames: onnxruntime 1.31 and 1.32 go green (`model_latency_ms` p95 15.5 to 39.6 ms in four runs, and one reading of about 70 ms in two of them, against
@@ -101,7 +102,7 @@ All three layers of a rollout:
 
 | Layer | What is shipped | How it is applied | Rollback |
 |---|---|---|---|
-| **Model** | A model package (`scripts/model-packages.sh`) or a detector config (`payloads/models/*.toml`), with its own history. The code release does not change. | No pre-flight. The canary's brain flies it over the twin's boats, in the light the policy names (evening). | The drone swaps back to the previous model. |
+| **Model** | A manifest (`payloads/models/*.toml`) and the files it names, with its own history. The code release does not change. | No pre-flight. The canary's brain flies it over the twin's boats, in the light the policy names (evening). | The drone swaps back to the previous model. |
 | **Brain code** | A release whose `brain.toml` has `logic = "v1"`, `"v2"` or `"v3"`. | A pre-flight in the twin: a canary layout, and the whole fleet under 8 wind headings. A red seed stops the rollout before any drone is touched. Then waves. | The drone restarts the previous release folder. |
 | **Environment** | A release with a `pixi.lock`. | `pixi install --locked --no-ref-links` into the release's own folder while the old payload keeps running, then a switch. A lock that does not match the manifest is refused. | The previous folder restarts with its saved activation. No pixi call, no network. |
 
@@ -116,7 +117,7 @@ pixi run test            # whole workspace: 962 s, 284 Rust tests passed in the 
 pixi run test-payloads   # health reports of the perception payloads, the detector scripts that need no torch (seconds)
 pixi run start           # 2 hubs, 4 drones, real brains over Zenoh, mission control on http://127.0.0.1:7800 (`start down` stops)
 pixi run demo-local      # the longer tour of rollouts
-pixi run rii rollout payloads/brain-v2 --model out/model-packages/channel/noarch/boat-detector-model-2.0.0-0.conda --waves 1,3   # after bash scripts/model-packages.sh
+pixi run rii rollout payloads/brain-v2 --model payloads/models/boat-good.toml --waves 1,3
 pixi run rii preflight payloads/brain-v3 --seeds 1-20     # the pre-flight alone, no fleet
 pixi run twin --fleet v2,v2,v2,v2 --wind -4,-3 --gust 1.5 --minutes 30 --out out/twin
 ```

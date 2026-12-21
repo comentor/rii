@@ -34,6 +34,15 @@ Assets: what runs on a drone (release, model, scenario, gate; in flight, its beh
    device, fleet, method, path, query, body hash, expiry and a nonce. A desired record is signed by the operator and carries the
    full SHA-256 of the release and the model; a report is signed by the device's own key. So a certificate alone does not let
    a hub, a drone or the UI change another drone: the second check is the key, not the transport.
+   **A model** has two hashes in the chain, not two signatures. The signed record carries the whole SHA-256 of the model's
+   manifest; the manifest carries the whole SHA-256 of the network (and of the golden frames). The drone checks each one before it
+   uses the bytes, and the model's name in the id against the manifest's own name. Chosen over a second, operator signature on the
+   manifest because the record already has the key, the device, the fleet, the expiry and the generation, so a manifest cannot be
+   replayed on its own or aimed at another device, and a second signature would be a second path to keep right (a key, a format, a
+   revocation). The cost: a manifest cannot be installed without a record that names it. Attacks that are tested and stopped, with
+   the check taken out in each case showing the test fail (`fleet/rii/tests/trust.rs`): a record that is unsigned or signed by a
+   stranger, an edited manifest, a swapped network under the right manifest, and a manifest whose hash matches but whose id names
+   another model (`docs/detector.md`, "Delivering a model").
 4. **Zenoh (the brains' plane): TLS, mutual authentication and access control** (`fleet/brain/src/net.rs`, config built in
    `rii_tls::zenoh::access_control`). Links to another machine are `tls/...` with a certificate on both sides; default is
    deny. A brain `dN` may publish only under `rii/swarm|telemetry|event/dN`, a hub `hub-X` only under its own site key, `rii/control/*` only the

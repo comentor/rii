@@ -238,10 +238,9 @@ missed boats.
 
 ## Twin numbers (`payloads/models/*.toml`)
 
-The model files keep the twin's schema (`robolab.detector.v1`, `[day]` / `[evening]` × `p_detect`,
-`false_per_km`). The numbers are now the measured test rates above, with their source in the comments; until
-now they were invented. A new `[onnx]` table names the network file, its sha256, its threshold, the golden
-file and the training lights. The twin ignores that table.
+The model files keep the twin's rates (`[day]` / `[evening]` × `p_detect`, `false_per_km`) in the manifest's schema
+(`robolab.detector.v2`, "Delivering a model"). The numbers are the measured test rates above, with their source in the comments.
+The `[onnx]`, `[compat]` and `[provenance]` tables name the network, what runs it and where it came from; the twin ignores them.
 
 | File | day p_detect · false / km | evening p_detect · false / km | was (invented) |
 |---|---|---|---|
@@ -564,14 +563,96 @@ ssh error, goes to the terminal panel like any preset. Nothing typed on the page
 
 ## Delivering a model
 
-`bash scripts/model-delivery.sh` is the whole demo, in about 8 s, writing only to `out/model-delivery/`. It packs
-`boat-evening-blind` (1.0.0) and `boat-good` (2.0.0) as two versions of one conda package, `boat-detector-model`
-(`payloads/models/recipe/recipe.yaml`, built with rattler-build through `pixi exec`). The package holds
-`share/boat-detector/model.onnx` and `model.toml`, the model's config with its alarm threshold and measured numbers. A pixi
-project whose only channel is the local one installs 1.0.0 and then 2.0.0.
+A model ships as a **manifest** (`model.toml`, schema `robolab.detector.v2`) and the files it names: the ONNX network and,
+where they exist, the golden frames. `payloads/models/boat-good.toml` and `boat-evening-blind.toml` are two of them, each beside
+its `.onnx` and `.golden.npz`. One file holds three things:
 
-The update blind to good is then sent three ways (`scripts/model_delivery.py`), and the real bytes of the files that would
-cross the network are printed. Measured on these two files (7451871 and 7451923 bytes):
+- **What it is, by hash.** `[onnx] sha256` (and `golden_sha256`) are the whole SHA-256 of the files; the manifest's own whole
+  SHA-256 is what the operator's signed record carries (below).
+- **What it needs.** `[compat]`: the runtime (`onnxruntime`), the least version (`min_version`), the ONNX `opset`, and the input
+  tensor (`[compat.input]`: name, dtype, shape, layout, channels).
+- **Where it comes from.** `[provenance]`: trained with what, on which data (a hash where one exists), when, by whom.
+
+`[day]` and `[evening]` stay as they were: the twin and the brain read their rates from the same file. A schema the code does not
+know is refused (the twin, the brain and the agent each parse it through `rii_proto::model`), so the old `robolab.detector.v1`
+files no longer load. The input description that `[onnx]` used to carry as one string moved to `[compat.input]`.
+
+**The chain.** The operator signs the desired record, and the record carries the whole SHA-256 of the manifest. The manifest
+carries the whole SHA-256 of the network. So one signature covers the network through two hashes, and no separate manifest
+signature exists (`docs/security.md`, "A model"). On a drone the agent: fetches the manifest by the record's hash (from the hubs or
+from the operator directly), checks it parses and that its model name is the one in the id, checks that the perception can run
+it (`docs/detector.md`, "Runtimes"), fetches each file by the hash the manifest names, checks the network's own opset against
+the manifest's, writes everything to `models/<id>.d.tmp/` and renames it to `models/<id>.d/` in one step. Only then does the
+history file (`model-history.json`, written by a rename) name the new model. The old model's folder is not touched, so a rollback
+is a move of that pointer back: no file is written. A refusal at any step leaves no folder of the model on the drone.
+
+Each of these is a test that fails with its check taken out (`fleet/rii/tests/trust.rs`, `fleet/rii-agent/src/lib.rs`):
+
+| Attack | Test | Where it is stopped |
+|---|---|---|
+| a swapped network under the right manifest | `a_swapped_network_under_the_right_manifest_is_not_installed` | the file's hash against the manifest |
+| an edited manifest | `an_edited_manifest_is_not_installed` | the manifest's hash against the signed record |
+| a record unsigned or signed by a stranger | `a_model_record_that_is_unsigned_or_signed_by_a_stranger_is_not_carried_out` | the signature |
+| a manifest whose hash is right but whose id names another model | `a_manifest_whose_hash_matches_but_whose_model_is_another_one_is_not_installed` | the name in the id against the manifest's name |
+
+**Runtimes.** The perception process already reports its library versions in its health file (`versions`), which the agent keeps
+as `DeviceState.libs`. At install the agent compares the manifest's `[compat]` with them **before it fetches a file** and refuses
+with a reason in plain words, for example `REFUSED (compatibility): model boat is written in ONNX opset 17 and needs
+onnxruntime >= 1.13; this drone's perception reports onnxruntime 1.11.1`. The rollout stops at that drone like any refused
+install, and its verdict says `refused on the ground, nothing flew`, which differs from a red health check in flight. The model
+`boat-good` onto a drone on onnxruntime 1.11 is refused; onto 1.31 and 1.32 it installs (`a_model_the_perception_cannot_run_is_refused_on_the_ground_and_one_it_can_run_is_installed`
+in `fleet/rii/tests/fleet.rs`; the agent's own `a_model_the_perception_cannot_run_is_refused_on_the_ground_before_any_file_is_read`). If the
+drone reports no versions at all, the model is refused (fail closed, as the baseline gate is), and so it is when the payload reports
+neither an onnxruntime nor a brain. A payload that reports a `brain` version and no runtime is a brain, which flies the model from the rates
+in the manifest and never loads the network: it takes the model (`docs/limits.md`). `min_version = 1.13` is a conservative reading:
+opset 17 came with onnxruntime 1.12 (`detector/export.py`); the files were run on 1.11.1 (refuses), 1.20, 1.31 and 1.32 (match the
+golden frames); 1.12 to 1.19 were not run.
+
+### The decision
+
+**Taken:** a plain ONNX file plus our own manifest, verified by the drone's agent. No package manager runs on the drone for a model.
+
+- *For.* No package manager and no network on the drone to install a model, so less attack surface and one place (the agent) that
+  decides what is written. The switch is one rename and one pointer file, so it is atomic, and the way back is a move of the
+  pointer. ONNX is a standard file that any runtime reads. The chain is short: one signature, two hashes.
+- *Against.* We own a manifest schema and the compatibility check, and they have to be kept up to date with what the runtime
+  really needs (for instance, the opset a version supports is written down by hand). The conda packaging, recipe and tests
+  that came before were work thrown away.
+- *Rejected: keep the conda package.* It needs pixi on the drone and runs a solver and an unpacker on files that came off the
+  network (the agent could only check what it read afterwards, as `docs/limits.md` said). The measurement below
+  gives its cost in time and bytes.
+- *Rejected for now: OCI or ORAS.* A registry would give signing and layers, but it is a service to run and a client to carry on
+  the drone, which the hubs already replace. Maybe later, if models are shared outside one fleet.
+- *Rejected for now: a TensorRT engine per platform.* An engine is built for one GPU and one TensorRT version, so the manifest would
+  need a list of them; this is listed in `docs/limits.md` and not built.
+
+**Measured, on this Mac** (install of the same network, `boat-good`, 7451923 bytes of ONNX and 1156864 of golden frames):
+| | Before: conda package through pixi | After: manifest and files through the agent |
+|---|---|---|
+| Bytes sent to the drone | 6921626 (the `.conda`: ONNX 7.45 MB compressed, no golden frames) | 7455196 for manifest and ONNX (3273 + 7451923), 8612060 with the golden frames (+ 1156864) |
+| Bytes on the drone's disk after the install | 7316 KiB environment + 7320 KiB pixi cache = 14636 KiB | 8612060 bytes (8411 KiB), one copy, golden frames included |
+| Time of the install step | 0.04 to 0.06 s (6 runs: 3 with an empty pixi cache, 3 with a warm one) | 61.6, 66.7 and 74.2 ms (3 runs, release build) |
+| Needs on the drone | pixi, and the solver and unpacker of a package manager | the agent only |
+
+Commands. Before: `pixi install --no-ref-links` on a project whose one dependency is
+`boat-detector-model = { url = "file://.../boat-detector-model-2.0.0-0.conda", sha256 = "..." }` (the `.conda` built by the
+`scripts/model-packages.sh` of the parent commit, 6921626 bytes), once with `PIXI_CACHE_DIR` emptied and once with it warm, wall
+time of the command, `du -sk` of `.pixi/` and of the cache. That path had no network in the loop (a local file), so it is the
+lower bound of what pixi cost. After: `pixi run cargo test --release --locked --manifest-path fleet/Cargo.toml -p rii-agent --lib
+a_real_model_installs -- --nocapture`, which installs the real `boat-good` through `install_model` (hash checks of the manifest and
+both files, the opset read, the write and the rename) and prints the time and the bytes. Both on the same Mac, other agents
+sharing it (the runs were behind the build lock, not isolated from other work). The install is not faster: it is about as quick, and
+what changes is what the drone must carry (no pixi) and hold (one copy, not two). It sends 7.7 % more bytes than the package,
+because the ONNX file is no longer compressed; with the golden frames it is 24 % more. A compressed transfer is not built.
+
+The send of a delta (`scripts/model-delivery.sh`) is unchanged; `scripts/model-packages.sh` and the recipe are removed. Nothing
+else needed the script: the demo, the page and the story test now take the manifests in `payloads/models/` directly.
+
+### A delta, as a demo
+
+`bash scripts/model-delivery.sh` is a demo of what a delta would save, in about 8 s, writing only to `out/model-delivery/`. The
+update blind to good is sent three ways (`scripts/model_delivery.py`), and the real bytes of the files that would cross the
+network are printed. Measured on these two files (7451871 and 7451923 bytes):
 
 | What is sent | Bytes |
 |---|---|
@@ -583,24 +664,23 @@ The two networks share almost nothing: they were trained separately from the sam
 nearly everywhere (4 of 1819 aligned 4 KiB blocks are equal) and FastCDC finds no block to reuse. Smaller chunks only grow the
 manifest (average 8 KiB: 6942762, 2 KiB: 6985757). The smallest wins, `--patch-from`, by 6377 bytes (0.09 %): in practice a
 tie with the full file, so a delta pays nothing for this pair. It would pay for a fine-tune or a re-export of the same weights.
-The receiver rebuilds the file from the old one, refuses it unless its SHA-256 is the one in the new model's `.toml`, and only
-then (step 5) swaps it in: the file is written as `boat-good.onnx.part`, checked, renamed, and `run.sh model good` moves the
-`models/current.toml` symlink that the node watches. With `BOX=user@host` step 5 runs on the box's `detector/live/`; without it
+The receiver rebuilds the file from the old one, refuses it unless its SHA-256 is the one in the new model's manifest, and only
+then (step 4) swaps it in: the file is written as `boat-good.onnx.part`, checked, renamed, and `run.sh model good` moves the
+`models/current.toml` symlink that the node watches. With `BOX=user@host` step 4 runs on the box's `detector/live/`; without it
 a sandbox copy of `run.sh` stands in (the box path has not been run: its ssh did not answer when this was written).
 
-**Through the fleet.** The same packages are rolled out by `rii`, as the model layer of `demo-three`, on the local fleet
-(`pixi run start`, then brain v2 on it). `scripts/model-packages.sh` builds the two packages once into `out/model-packages/`
-(the file names are fixed: build string `0`), which is what `demo-three`, `demo-local`, the story test and the page use:
+**Through the fleet.** The same two models are rolled out by `rii`, as the model layer of `demo-three`, on the local fleet
+(`pixi run start`, then brain v2 on it):
 
 ```
-pixi run rii rollout payloads/brain-v2 --model out/model-packages/channel/noarch/boat-detector-model-2.0.0-0.conda --waves 1,3   # GREEN
-pixi run rii rollout payloads/brain-v2 --model out/model-packages/channel/noarch/boat-detector-model-1.0.0-0.conda --waves 1,3   # ROLLED-BACK: false_alarms over its bound of 2
+pixi run rii rollout payloads/brain-v2 --model payloads/models/boat-good.toml --waves 1,3            # GREEN
+pixi run rii rollout payloads/brain-v2 --model payloads/models/boat-evening-blind.toml --waves 1,3   # ROLLED-BACK: false_alarms over its bound of 2
 ```
 
-Each drone installs the package with pixi and checks the ONNX file against the SHA-256 in the package's `model.toml`. The
-brain on the drone flies the alarm rates of that `model.toml` over the twin's boats in the evening (it does not run the network
-on camera frames: the alarms in flight are still drawn from rates), and the blind model is rolled back by the canary for
-its false alarms, as the `.toml` file was (`docs/rii.md`). `scripts/model-delivery.sh --rollout` runs both.
+Each drone checks the signed record, the manifest and the file hashes and installs the model beside the old one. The brain on the
+drone flies the alarm rates of the manifest over the twin's boats in the evening (it does not run the network on camera frames:
+the alarms in flight are still drawn from rates), and the blind model is rolled back by the canary for its false alarms
+(`docs/rii.md`). `scripts/model-delivery.sh --rollout` runs both.
 
 ## Not verified
 
@@ -622,8 +702,8 @@ its false alarms, as the `.toml` file was (`docs/rii.md`). `scripts/model-delive
   no spread at 0 alarms, so a new split, drawn after the threshold is fixed, is the check that would settle it.
 - **No real device, and no network on camera frames in flight.** The model has not run on a real drone computer.
   perception-boat is rolled out through rii in the environment layer of demo-three (on a laptop, six agents on localhost),
-  and the model layer ships the conda packages, ONNX file included, which each drone installs and checks. The alarms that
-  the drone's brain raises in flight are still drawn from the rates in `model.toml`, not from the network: running it on
+  and the model layer ships the manifest and the ONNX file, which each drone checks and installs. The alarms that
+  the drone's brain raises in flight are still drawn from the rates in the manifest, not from the network: running it on
   camera frames needs recorded frames from another machine.
 - **Retrain in one go.** `run_all.sh` was not run as one call from scratch. Its parts were: sync, scene
   building, capture, and `pipeline.sh` with `FROM=train`.
