@@ -1,0 +1,38 @@
+name: Supply weekly
+
+# Once a week, and on demand: only the dependency policy (cargo-deny: advisories, licences, bans, sources; deny.toml) and
+# the bill of materials (CycloneDX), the same two steps as the `supply` job of test.yml. A new advisory against a
+# dependency is then noticed within a week even when nobody pushes. Nothing here needs a secret, and nothing is deployed.
+on:
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  supply:
+    name: Dependency policy and bill of materials
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # cargo-deny and cargo-cyclonedx come from the lock, in the `supply` environment of pixi.toml
+      - uses: prefix-dev/setup-pixi@9936258fee697aff89b3fed6ca1f80a382ef694e # v0.11.3
+        with:
+          pixi-version: v0.86.0
+          locked: true
+          environments: supply
+          cache: true
+      - name: cargo-deny (advisories, licences, bans, sources)
+        run: pixi run -e supply deny
+      - name: Bill of materials (CycloneDX)
+        run: pixi run -e supply sbom
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-rust-workspace
+          path: out/sbom/
+          if-no-files-found: error
