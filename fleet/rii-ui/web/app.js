@@ -495,8 +495,9 @@
     direct: { cls: 'idle', icon: '↧', word: 'installed directly', tip: 'Installed directly (rii run), not through the hubs: no desired state exists for it, so there is nothing for the hubs to compare. This is normal after a direct install.' },
     held: { cls: 'warn held', icon: '⊘', word: 'held', tip: 'Held by the compatibility gate: this device does not satisfy what the release requires, so it was not written a desired state and fetches nothing. It keeps running what it runs and will not converge until the device or the release changes. Not the same as pending (which catches up by itself) or deferred (away from the pad).' },
     none: { cls: 'idle', icon: '?', word: 'no report', tip: 'No hub holds a report from this drone yet.' },
+    unread: { cls: 'idle', icon: '?', word: 'hubs not read', tip: 'This page could not read at least one hub, so it does not know what the hubs hold about this drone. Nothing is claimed about the drone itself; the hub cards say what failed.' },
   };
-  const PRES_CLS = { Online: 'ok', Stale: 'warn', Offline: 'bad' };
+  const PRES_CLS = { Online: 'ok', Stale: 'warn', Offline: 'bad', Unknown: 'idle' };
   const PRES_TIP = 'Presence from the age of the drone\'s last report, as `rii status` does: Online up to a third of the presence window, Stale up to the window, Offline beyond it or with no report.';
   const ageWord = (s) => (s == null ? null : s < 90 ? `${Math.round(s)} s` : s < 5400 ? `${Math.round(s / 60)} min` : `${Math.round(s / 3600)} h`);
   const relName = (id) => (id ? `${shortId(id)}${projectOf(id) ? ' ' + projectOf(id) : ''}` : '—');
@@ -523,7 +524,8 @@
     // "none" is the desired state "run with no model": it differs only while a model is still reported.
     const modNe = !!(d && d.model && (d.model === 'none' ? !!(r && r.model) : (!r || d.model !== r.model)));
     const direct = (superseded || key === 'idle') && !d && !!(r && r.release);
-    return { p, d, r, key, said, hold: key === 'held' ? (r && r.reason) || hold || '' : '', direct, superseded, rec: direct ? RECON.direct : RECON[key], relNe, modNe: modNe && key !== 'held', drift: relNe || modNe, age: p.age, presence: r ? p.presence : 'Offline' };
+    const unread = !r && p.presence === 'Unknown';
+    return { unread, p, d, r, key, said, hold: key === 'held' ? (r && r.reason) || hold || '' : '', direct, superseded, rec: unread ? RECON.unread : direct ? RECON.direct : RECON[key], relNe, modNe: modNe && key !== 'held', drift: relNe || modNe, age: p.age, presence: r ? p.presence : unread ? 'Unknown' : 'Offline' };
   }
 
   // The unmet requirements the latest rollout held this drone for (None: it did not).
@@ -555,14 +557,15 @@
   }
 
   function presChip(pf) {
-    const a = pf.age == null ? 'no report' : ageWord(pf.age);
-    return `<span class="pres ${PRES_CLS[pf.presence]}" title="${esc(`${pf.presence}: ${pf.age == null ? 'no hub holds a report from it' : 'last report ' + a + ' ago'}\n${PRES_TIP}`)}"><i class="dot ${PRES_CLS[pf.presence]}"></i>${esc(pf.presence)} · ${esc(a)}</span>`;
+    const a = pf.age == null ? (pf.unread ? 'hubs not read' : 'no report') : ageWord(pf.age);
+    return `<span class="pres ${PRES_CLS[pf.presence]}" title="${esc(`${pf.presence}: ${pf.unread ? 'the hubs could not be read, so there is no fact about this drone' : pf.age == null ? 'no hub holds a report from it' : 'last report ' + a + ' ago'}\n${PRES_TIP}`)}"><i class="dot ${PRES_CLS[pf.presence]}"></i>${esc(pf.presence)} · ${esc(a)}</span>`;
   }
   const reconChip = (pf) => `<span class="rc ${pf.rec.cls}" title="${esc(pf.rec.tip + (pf.said ? `\nIts last report (${pf.said}, generation ${pf.r.generation}) is older than the desired generation ${pf.d.generation}: it has not acted on the newer one yet.` : '') + (pf.r && pf.r.reason && !pf.superseded ? '\nReason: ' + pf.r.reason : pf.hold ? '\nUnmet: ' + pf.hold : ''))}">${pf.rec.icon} ${esc(pf.rec.word)}</span>`;
   const genChip = (pf) => (pf.d ? `<span class="gen" title="${esc(`Generation ${pf.d.generation} of the desired state${pf.r ? `; the drone has acted on ${pf.r.generation} and seen ${pf.r.seen_generation}` : ''}. It only goes up; the highest one wins.`)}">gen ${pf.d.generation}${pf.r && pf.r.generation !== pf.d.generation ? `<i> · acted ${pf.r.generation}</i>` : ''}</span>` : '');
 
   // desired against actual, readable without words: equal = one green tick, different = amber "want ≠ runs".
   function wantRuns(pf, long) {
+    if (pf.unread) return '<span class="wr idle" title="The hubs could not be read, so what is desired and what runs is not known to this page">hubs not read: desired and installed unknown</span>';
     if (!pf.d) return pf.key === 'held' ? `<span class="wr idle" title="${esc(pf.hold)}">held: nothing was written for it</span>` : pf.direct ? '<span class="wr idle" title="rii run puts the release on the drone itself; the hubs hold no desired state for it">installed directly, not through the hubs</span>' : '<span class="wr idle">nothing desired, nothing installed</span>';
     const rel = (id) => `<span class="wv">${esc(long ? relName(id) : shortId(id))}</span>`;
     const mod = (m) => `<span class="wv">${esc(m ? modelName(m) : '—')}</span>`;
@@ -593,6 +596,7 @@
     const { d, r } = pf;
     const row = (k, v, t) => `<div class="kv"><span class="k">${k}</span><span class="v wrap" ${t ? `title="${esc(t)}"` : ''}>${v}</span></div>`;
     let h = row('state', `${reconChip(pf)} ${presChip(pf)}`);
+    if (pf.unread) return h + row('hubs', '<span class="tx-warn">not read: ' + esc(Object.entries(S.pull.hubs || {}).filter(([, x]) => !x.ok).map(([n, x]) => `${n}: ${x.error || 'no answer'}`).join(' · ')) + '</span>');
     h += row('desired', !d && pf.direct ? '<span class="d">none: installed directly, not through the hubs</span>' : d ? `${esc(relName(d.release))}${d.model ? ` · model ${esc(modelName(d.model))}` : ''} <span class="d">· gen ${d.generation}${d.rollout ? ` · rollout #${d.rollout}${d.wave ? ` wave ${d.wave}` : ''}` : ' · by hand'}</span>` : '<span class="d">none on any hub</span>', d && d.note);
     h += row('actual', r ? `${esc(relName(r.release))}${r.model ? ` · model ${esc(modelName(r.model))}` : ''} <span class="d">· ${r.running ? 'running' : 'stopped'} · ${r.docked ? 'on pad' : 'away'}</span>` : '<span class="d">no report</span>');
     h += row('match', wantRuns(pf, true));
@@ -702,7 +706,7 @@
     if (w) h += `<span class="hc ${w.verdict === 'red' ? 'red' : 'green'}" title="${esc(chipTitle(w))}">${esc(LABEL[w.name] || w.name)} <b>${esc(num(w.value))}</b>${w.verdict === 'red' ? ' <i>' + esc(boundText(w)) + '</i>' : ''}</span>`;
     else h += '<span class="hc skip" title="the payload has not reported its health yet">no health report</span>';
     const loc = t && t.state === 'CHARGING' ? 'on pad' : t && t.sector != null ? `S${t.sector}${t.sector_owned ? '' : ' (bid)'}` : '';
-    if (loc) h += `<span class="cmp-loc">${esc(loc)}</span>`;
+    if (loc) h += `<span class="cmp-loc" title="${esc(t && t.state === 'CHARGING' ? 'On a pad, charging: it flies when charged.' : `Sector ${t.sector}: the part of the map this drone patrols${t.sector_owned ? '' : '. (bid) = it has bid for the sector and does not own it yet'}.`)}">${esc(loc)}</span>`;
     if (f && f.presence && f.presence !== 'Online') h += `<span class="cmp-loc bad">agent ${esc(f.presence.toLowerCase())}</span>`;
     h += '</div>';
     h += pullCompact(name);
@@ -757,7 +761,7 @@
         const { hp, behind } = hpl;
         c += hp.ok
           ? `<div class="pl"><span class="rc idle" title="Desired-state records this hub holds, one per drone. The CLI writes them to every hub; the drones read them.">${hp.desired} desired</span><span class="rc idle" title="Reports this hub holds: what each drone says it runs. Drones write them to their hubs.">${hp.reports} reports</span>${behind.length ? `<span class="rc warn" title="${esc('Older or missing records here, against another hub: ' + behind.map((b) => `${b.dev} has ${b.has ?? 'none'}, newest ${b.newest}`).join('; ') + '. A drone that reads both hubs writes the newest back (read repair).')}">↺ ${behind.length} behind</span>` : ''}</div>`
-          : `<div class="pl"><span class="rc bad" title="${esc(hp.error || '')}">✗ hub not answering</span></div>`;
+          : `<div class="pl"><span class="rc bad" title="${esc((hp.error || 'no reason given') + '\nThe hub was asked for its desired records and reports and the answer could not be used.')}">✗ hub not read</span></div>`;
       }
       const lr = latestRollout();
       if (lr && verdictOf(lr) === 'running') {
@@ -979,7 +983,7 @@
       const p = progressOf(r, d.name);
       const pips = p.pips.map((k) => {
         const lab = STAGES.find((x) => x[0] === k)[1];
-        return `<i class="p ${p.st[k]}" title="${esc(lab)}: ${esc(p.st[k])}"></i>`;
+        return `<i class="pip ${p.st[k]}" title="${esc(lab)}: ${esc(p.st[k])}"></i>`;
       }).join('');
       rows.push(`<div class="rp-row ${p.bad ? 'bad' : ''}"><span class="rp-n t-${devClass(d.name)}">${esc(d.name)}</span><span class="rp-pips">${pips}</span><span class="rp-t" title="${esc(p.text)}">${esc(p.text)}</span></div>`);
     }
@@ -1051,7 +1055,7 @@
       const rc = RECON[key];
       const rel = relNe ? `<span class="wr ne"><b>want</b> <span class="wv">${esc(shortId(x.desired_release))}</span><em>≠</em><b>runs</b> <span class="wv">${esc(shortId(x.actual_release))}</span></span>` : `<span class="wr eq">✓ <span class="wv">${esc(shortId(x.desired_release || x.actual_release))}</span></span>`;
       const mod = modNe ? `<span class="wr ne"><b>model</b> <span class="wv">${esc(modelName(x.desired_model))}</span><em>≠</em> <span class="wv">${esc(modelName(x.actual_model) || '—')}</span></span>` : x.desired_model ? `<span class="wr eq">✓ <span class="wv">${esc(modelName(x.desired_model))}</span></span>` : '';
-      return `<div class="dt-row ${relNe || modNe ? 'drift' : ''}"><span class="dt-n t-${devClass(x.device)}">${esc(x.device)}</span><span class="rc ${rc.cls}" title="${esc(rc.tip)}">${rc.icon} ${esc(rc.word)}</span><span class="dt-wr">${rel}${mod}</span><span class="gen" title="generation of its desired state">gen ${x.generation}</span><span class="dt-f" title="${esc(`where it fetched the release from · its last report was at ${clock(x.last_seen)}`)}">${x.fetched_from ? '⇣ ' + esc(x.fetched_from.replace(/^hub-/, '')) : ''}</span>${x.reason || x.held ? `<span class="dt-r" title="${esc(x.reason || x.held)}">${esc(x.reason || x.held)}</span>` : ''}</div>`;
+      return `<div class="dt-row ${relNe || modNe ? 'drift' : ''}"><span class="dt-n t-${devClass(x.device)}">${esc(x.device)}</span><span class="rc ${rc.cls}" title="${esc(rc.tip)}">${rc.icon} ${esc(rc.word)}</span><span class="dt-wr">${rel}${mod}</span><span class="gen" title="Generation ${x.generation} of this drone's desired state: the number goes up with every write and the highest one wins">gen ${x.generation}</span><span class="dt-f" title="${esc(`where it fetched the release from · its last report was at ${clock(x.last_seen)}`)}">${x.fetched_from ? '⇣ ' + esc(x.fetched_from.replace(/^hub-/, '')) : ''}</span>${x.reason || x.held ? `<span class="dt-r" title="${esc(x.reason || x.held)}">${esc(x.reason || x.held)}</span>` : ''}</div>`;
     }).join('');
     return `<div class="dt" title="Each drone as the hubs showed it when the rollout ended: desired state against what the drone reported">${rows}</div>`;
   }
@@ -1379,7 +1383,7 @@
     disarm(b, label);
     const body = a.confirm ? { id: a.id, confirm: true } : { id: a.id };
     const r = await post('/api/live', body).catch((e) => ({ ok: false, body: { error: String(e) } }));
-    if (!r.ok) { termLocal(label, r.body.error || 'refused', 'live '); return null; }
+    if (!r.ok) { termLocal(label, r.body.error || 'refused', /^live\b/.test(label) ? '' : 'live '); return null; }
     return r.body.job;
   }
   function disarm(b, label) {
@@ -1410,11 +1414,24 @@
       box.dataset.n = want;
       $('#term-in').placeholder = TERM_HINT[isBox() ? 'box' : 'local'];
       const used = new Set(['look']);
+      // Without a box (RII_BOX) most of the LIVE row cannot run: those groups sit in one closed fold, their buttons off.
+      const noBox = !!live && !live.host;
+      let fold = null;
       const group = (label, cat) => {
         const el = document.createElement('div');
         el.className = `pg pg-${cat}`;
         el.innerHTML = `<span class="gl">${esc(label)}</span>`;
-        box.appendChild(el);
+        let into = box;
+        if (noBox && ['world', 'hotswap', 'viewer'].includes(cat)) {
+          if (!fold) {
+            fold = document.createElement('details');
+            fold.className = 'pg-fold';
+            fold.innerHTML = '<summary title="These buttons drive the box (the Linux machine that runs the simulator) or open a viewer of it. No box is set here: export RII_BOX=user@host and restart mission control.">box and viewers · need RII_BOX</summary><div class="pg-fold-body"></div>';
+            box.appendChild(fold);
+          }
+          into = fold.lastChild;
+        }
+        into.appendChild(el);
         return el;
       };
       const liveBtn = (el, a) => {
@@ -1423,6 +1440,11 @@
         const pick = /^(model|light)-/.test(a.id) ? ' The highlighted button is the last one chosen; "live status" asks the box and corrects it.' : '';
         const b = presetButton(cat, a.label, `${a.tip || a.label}${live.host ? ` (${live.host})` : ""}${pick}`);
         b.dataset.live = a.id;
+        if (noBox && a.needs_box) {
+          b.disabled = true;
+          b.classList.add('needs-box');
+          b.title = `Needs a box: export RII_BOX=user@host (the Linux machine that runs the simulator) and restart mission control. ${b.title}`;
+        }
         b.addEventListener('click', async () => {
           const job = await runLive(b, a, a.label);
           const m = /^(model|light)-(.+)$/.exec(a.id);
@@ -2109,7 +2131,7 @@
   const D = { dev: null, tab: 'system', rep: null, err: null, loading: false, filter: '', changed: false, seq: 0 };
   const nil = '<span class="nil">—</span>';
   const val = (v) => (v == null || v === '' ? nil : esc(v));
-  const row = (k, v, title) => `<div class="r"><span class="k">${esc(k)}</span><span class="v"${title ? ` title="${esc(title)}"` : ''}>${v}</span></div>`;
+  const row = (k, v, title) => `<div class="r"><span class="k" title="${esc(k)}">${esc(k)}</span><span class="v"${title ? ` title="${esc(title)}"` : ''}>${v}</span></div>`;
   const usage = (avail, total) => {
     if (avail == null || total == null || !total) return '';
     const used = clamp(1 - avail / total, 0, 1);
@@ -2186,7 +2208,7 @@
       const { hp, behind, fetchedBy } = hpl;
       const st = (S.fleet[name] || {}).state;
       const row = (k, v) => `<div class="kv"><span class="k">${k}</span><span class="v wrap">${v}</span></div>`;
-      let b = row('holds', `${hp.desired} desired records · ${hp.reports} reports`);
+      let b = row('holds', hp.ok ? `${hp.desired} desired records · ${hp.reports} reports${hp.rejected ? ` · <span class="tx-warn" title="Listed by the hub but not signed by a key this page trusts, or for another device or fleet">${hp.rejected} not trusted</span>` : ''}` : `<span class="tx-warn">not read: ${esc(hp.error || 'no answer')}</span>`);
       if (st && st.cache) b += row('releases', `${st.cache.releases} release(s) · ${st.cache.models} model(s) · ${esc(bytes(st.cache.bytes))}`);
       b += row('fetched by', fetchedBy.length ? esc(fetchedBy.join(' · ')) : '<span class="d">nobody for the current generation</span>');
       b += row('repair', behind.length ? `<span class="tx-warn">${esc(behind.map((x) => `${x.dev} has gen ${x.has ?? 'none'}, newest ${x.newest}`).join(' · '))}</span>` : '<span class="d">in step with the other hubs</span>');
@@ -2325,15 +2347,35 @@
       veh = row('source', `${tag} ${val(v.source)}`, 'the payload\'s own word');
       veh += row('reported', v.reported_at ? `${esc(clock(v.reported_at))} <span class="nil">· ${esc(ago(v.reported_at))}</span>` : nil);
       const flat = [];
+      // A number of the payload's own report: rounded, with the unit its name implies (a share 0..1 as %, metres, seconds).
+      const unitOf = (k) => {
+        const n = k.split('.').pop().toLowerCase();
+        if (/^(battery|charge_?level|soc)$/.test(n)) return '%';
+        if (/(_pct|_percent)$/.test(n)) return '%';
+        if (/^[xyz]$|(_m|_agl|_alt|altitude|height)$/.test(n)) return 'm';
+        if (/(_s|_t)$|^(uptime|age)$/.test(n)) return 's';
+        if (/_ms$/.test(n)) return 'ms';
+        if (/_deg$|^(heading|yaw|pitch|roll)$/.test(n)) return '°';
+        if (/_mps$|^speed$/.test(n)) return 'm/s';
+        return '';
+      };
+      const num = (k, x) => {
+        const u = unitOf(k);
+        const v = u === '%' && /^(battery|charge_?level|soc)$/.test(k.split('.').pop().toLowerCase()) && Math.abs(x) <= 1 ? x * 100 : x;
+        const a = Math.abs(v);
+        let t = Number.isInteger(v) ? String(v) : v.toFixed(a >= 100 ? 0 : a >= 1 ? 1 : 2);
+        if (t.includes('.')) t = t.replace(/\.?0+$/, '');
+        return `${t}${u ? (u === '%' || u === '°' ? '' : ' ') + u : ''}`;
+      };
       const walk = (o, pre, depth) => {
         for (const [k, x] of Object.entries(o || {})) {
           if (!pre && (k === 'simulated' || k === 'source')) continue;
           if (x && typeof x === 'object' && !Array.isArray(x) && depth < 1) walk(x, `${pre}${k}.`, depth + 1);
-          else flat.push([`${pre}${k}`, x == null ? null : typeof x === 'object' ? JSON.stringify(x) : String(x)]);
+          else flat.push([`${pre}${k}`, x == null ? null : typeof x === 'object' ? JSON.stringify(x) : typeof x === 'number' ? num(`${pre}${k}`, x) : String(x), x == null ? '' : String(x)]);
         }
       };
       walk(v.report, '', 0);
-      veh += flat.map(([k, x]) => row(k, val(x), x || '')).join('');
+      veh += flat.map(([k, x, raw]) => row(k, val(x), raw ? `${k} = ${raw}` : k)).join('');
     }
     return (
       `<div class="dr-grid">${sec('OS &amp; kernel', os)}${sec('Hardware', hw)}${sec(`GPU &amp; drivers`, gpu)}${sec('Runtime · pixi', run)}` +

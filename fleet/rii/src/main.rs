@@ -702,6 +702,9 @@ fn rollouts_table(all: &Rollouts) -> String {
         out.push_str(&row);
         out.push('\n');
     }
+    if all.records.is_empty() && all.unreadable.is_empty() {
+        out.push_str("no rollouts yet\n");
+    }
     if !all.unreadable.is_empty() {
         out.push_str(&format!("{} record(s) cannot be read. They are left as they are and their numbers are not used again.\n", all.unreadable.len()));
     }
@@ -797,6 +800,8 @@ mod tests {
         assert!(row.contains("unreadable") && row.contains("7.json cannot be read: EOF while parsing"), "{row}");
         assert!(table.contains("1 record(s) cannot be read"), "{table}");
         assert!(!rollouts_table(&Rollouts::default()).contains("cannot be read"), "a clean folder says nothing about it");
+        assert!(rollouts_table(&Rollouts::default()).ends_with("WHY\nno rollouts yet\n"), "an empty folder is said, not shown as a bare header");
+        assert!(!table.contains("no rollouts yet"), "{table}");
     }
 
     #[test]

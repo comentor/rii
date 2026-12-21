@@ -31,4 +31,6 @@ libc = "0.2"
 zenoh = { version = "1.10.2", default-features = false, features = ["transport_tcp", "transport_udp", "transport_tls"], optional = true }
 
 [dev-dependencies]
+rii-agent = { path = "../rii-agent" }
+tempfile = "3"
 tower = { version = "0.5", features = ["util"] }

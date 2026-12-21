@@ -20,6 +20,102 @@ const JOBS_KEPT: usize = 200;
 pub const DEVICES_KEPT: usize = 64;
 const DEVICE_NAME_MAX: usize = 64;
 
+/// Folders of this machine that must not reach the page: what is typed on the page is shown to anyone looking over a
+/// shoulder, and `/Users/<name>/…` says who the owner is. Every text that comes from outside (a log line, the output of a
+/// command, a device's system report) goes through here once, before it is kept or sent.
+#[derive(Default, Debug, Clone)]
+pub struct Tidy {
+    /// (folder, what it becomes), the longest folder first. The repository root becomes a relative path (`out/ui-state/d1`, or
+    /// `.` for the root itself); the home folder becomes `~`.
+    rules: Vec<(String, String)>,
+}
+
+impl Tidy {
+    pub fn new(home: Option<&str>, roots: &[&str], state: Option<&str>) -> Tidy {
+        let mut rules: Vec<(String, String)> = vec![];
+        let mut add = |from: &str, to: &str| {
+            let from = from.trim_end_matches('/');
+            if from.len() > 1 && !rules.iter().any(|(f, _)| f == from) {
+                rules.push((from.to_string(), to.to_string()));
+            }
+        };
+        for r in roots {
+            add(r, "");
+        }
+        if let Some(s) = state.filter(|s| !roots.iter().any(|r| s.trim_end_matches('/').starts_with(r.trim_end_matches('/')))) {
+            add(s, "<state>");
+        }
+        if let Some(h) = home {
+            add(h, "~");
+        }
+        rules.sort_by_key(|(f, _)| std::cmp::Reverse(f.len()));
+        Tidy { rules }
+    }
+
+    /// The text with the folders rewritten. A folder is only taken for one when it starts a path (not `x/Users/me`'s tail
+    /// of a longer name) and ends at a `/` or at the end of the name.
+    pub fn text(&self, t: &str) -> String {
+        if self.rules.is_empty() || !t.contains('/') {
+            return t.to_string();
+        }
+        let word = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+        let mut out = String::with_capacity(t.len());
+        let mut i = 0;
+        'scan: while i < t.len() {
+            for (from, to) in &self.rules {
+                if t[i..].starts_with(from.as_str()) {
+                    let before = t[..i].chars().next_back();
+                    let after = t[i + from.len()..].chars().next();
+                    if before.is_some_and(|c| word(c) || c == '.') || after.is_some_and(word) {
+                        continue;
+                    }
+                    if to.is_empty() {
+                        if after == Some('/') {
+                            i += from.len() + 1;
+                        } else {
+                            out.push('.');
+                            i += from.len();
+                        }
+                    } else {
+                        out.push_str(to);
+                        i += from.len();
+                    }
+                    continue 'scan;
+                }
+            }
+            let c = t[i..].chars().next().unwrap();
+            out.push(c);
+            i += c.len_utf8();
+        }
+        out
+    }
+
+    /// Every string of the value (not the keys).
+    pub fn value(&self, v: &mut Value) {
+        match v {
+            Value::String(s) => *s = self.text(s),
+            Value::Array(a) => a.iter_mut().for_each(|x| self.value(x)),
+            Value::Object(o) => o.values_mut().for_each(|x| self.value(x)),
+            _ => {}
+        }
+    }
+}
+
+static TIDY: std::sync::OnceLock<Tidy> = std::sync::OnceLock::new();
+
+/// Sets the folders once at start (the first call wins).
+pub fn set_tidy(t: Tidy) {
+    let _ = TIDY.set(t);
+}
+
+/// `v` with this machine's folders rewritten (see [`Tidy`]); unchanged until [`set_tidy`] was called.
+pub fn tidy(mut v: Value) -> Value {
+    if let Some(t) = TIDY.get() {
+        t.value(&mut v);
+    }
+    v
+}
+
 pub fn now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
@@ -109,6 +205,7 @@ impl Bus {
     }
 
     pub fn log(&self, e: Value) {
+        let e = tidy(e);
         let mut s = self.store.lock().unwrap();
         if s.logs.len() >= LOGS_KEPT {
             s.logs.pop_front();
@@ -118,6 +215,7 @@ impl Bus {
     }
 
     pub fn fleet(&self, device: &str, v: Value) {
+        let v = tidy(v);
         let mut s = self.store.lock().unwrap();
         if s.fleet.get(device) == Some(&v) {
             return;
@@ -127,6 +225,7 @@ impl Bus {
     }
 
     pub fn rollout(&self, n: u32, v: Value) {
+        let v = tidy(v);
         let mut s = self.store.lock().unwrap();
         self.send("rollout", &v);
         s.rollouts.insert(n, v);
@@ -140,6 +239,7 @@ impl Bus {
     }
 
     pub fn term(&self, chunk: Value) {
+        let chunk = tidy(chunk);
         let mut s = self.store.lock().unwrap();
         if s.term.len() >= TERM_KEPT {
             s.term.pop_front();
@@ -149,6 +249,7 @@ impl Bus {
     }
 
     pub fn job(&self, id: u64, v: Value) {
+        let v = tidy(v);
         let mut s = self.store.lock().unwrap();
         self.send("job", &v);
         s.jobs.insert(id, v);
@@ -186,6 +287,7 @@ impl Bus {
     }
 
     pub fn system(&self, device: &str, v: Value) {
+        let v = tidy(v);
         let mut s = self.store.lock().unwrap();
         self.send("sys", &v);
         s.systems.insert(device.to_string(), v);
@@ -228,6 +330,24 @@ fn snapshot(s: &Store) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_home_and_the_root_folders_are_rewritten_before_the_text_reaches_the_page() {
+        let t = Tidy::new(Some("/Users/ann"), &["/Users/ann/dev/rii"], Some("/tmp/rii-state"));
+        // The root becomes a relative path, the home folder `~`, a state folder outside both a short name.
+        assert_eq!(t.text("saved to /Users/ann/dev/rii/out/ui-state/rollouts/7.json"), "saved to out/ui-state/rollouts/7.json");
+        assert_eq!(t.text("root /Users/ann/dev/rii"), "root .");
+        assert_eq!(t.text("prefix /Users/ann/.pixi/envs/default/lib"), "prefix ~/.pixi/envs/default/lib");
+        assert_eq!(t.text("Load model from /Users/ann/dev/rii-other/m.onnx (/Users/ann/dev/rii/x)"), "Load model from ~/dev/rii-other/m.onnx (x)");
+        assert_eq!(t.text("log /tmp/rii-state/d1/log"), "log <state>/d1/log");
+        // A longer name that only starts like the folder, and a path that merely contains it, are left alone.
+        assert_eq!(t.text("/Users/annabel/x and /srv/Users/ann/x"), "/Users/annabel/x and /srv/Users/ann/x");
+        // Every string of a report, not its keys.
+        let mut v = json!({"/Users/ann": ["/Users/ann/a", {"root": "/Users/ann/dev/rii/out/ui-state/d1"}], "n": 3});
+        t.value(&mut v);
+        assert_eq!(v, json!({"/Users/ann": ["~/a", {"root": "out/ui-state/d1"}], "n": 3}));
+        assert_eq!(Tidy::new(None, &[], None).text("/Users/ann/x"), "/Users/ann/x");
+    }
 
     #[test]
     fn a_new_reader_gets_the_snapshot_and_then_only_what_came_after() {

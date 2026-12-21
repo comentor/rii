@@ -161,6 +161,10 @@ async fn run(a: Args) -> Result<()> {
     };
     let fleet_path = rel(&root, &a.fleet);
     let site_dir = rel(&root, &a.site);
+    // Folders of this machine never reach the page: the repository and the root become relative, the home folder `~`.
+    let (repo_s, root_s) = (repo.to_string_lossy().into_owned(), root.to_string_lossy().into_owned());
+    let state_s = fleet_path.parent().map(|p| p.to_string_lossy().into_owned());
+    bus::set_tidy(bus::Tidy::new(std::env::var("HOME").ok().as_deref(), &[&repo_s, &root_s], state_s.as_deref()));
     let bounds = load_bounds(&rel(&repo, &a.policy));
     let site = twin::load_site(&site_dir).map_err(|e| anyhow::anyhow!("the site {}: {e}", site_dir.display()))?;
     let site_json = site::describe(&site, &site_dir)?;
@@ -206,7 +210,7 @@ async fn run(a: Args) -> Result<()> {
         // is shown as interrupted, unless the release's own timeouts say it may take longer.
         "stale_after_s": match a.profile { term::Profile::Local => 240, term::Profile::Box => 3000 },
         "presets": presets,
-        "live": {"group": term::LIVE_GROUP, "host": term::box_host().unwrap_or_default(), "actions": term::LIVE.iter().filter(|a| a.available(a_profile)).map(|a| json!({"id": a.id, "label": a.label, "tip": a.tip, "confirm": a.confirm})).collect::<Vec<_>>()},
+        "live": {"group": term::LIVE_GROUP, "host": term::box_host().unwrap_or_default(), "actions": term::LIVE.iter().filter(|a| a.available(a_profile)).map(|a| json!({"id": a.id, "label": a.label, "tip": a.tip, "confirm": a.confirm, "needs_box": a.what.needs_box()})).collect::<Vec<_>>()},
         "sources": {
             "fleet": if fleet_on { "agents" } else { "off" },
             "fleet_registry": shown(&root, &fleet_path),
@@ -244,7 +248,7 @@ async fn run(a: Args) -> Result<()> {
         let fleet_name = rii_proto::trust::fleet_name_in(&std::fs::read_to_string(&fleet_path).unwrap_or_default());
         let fleet = Arc::new(rii::Fleet::new(fleet_path.parent().unwrap_or(&root).to_path_buf(), devices.clone(), tls.clone().expect("the fleet plane is on")).with_fleet_name(&fleet_name).with_trust_from_env("RII_OPERATOR_KEY")?);
         agents::spawn(bus.clone(), fleet.clone(), tls.clone().expect("the fleet plane is on"), bounds.clone());
-        pull::spawn(bus.clone(), fleet.clone(), tls.clone().expect("the fleet plane is on"));
+        pull::spawn(bus.clone(), fleet.clone());
         rollouts::spawn(bus.clone(), fleet_path.parent().unwrap_or(&root).join("rollouts"));
         fleet_ref = Some(fleet);
     }
@@ -450,8 +454,8 @@ async fn system_route(State(s): State<AppState>, UrlPath(device): UrlPath<String
         return (StatusCode::NOT_FOUND, Json(json!({"error": format!("no device '{device}' in the registry")}))).into_response();
     };
     match fleet.system(d, true).await {
-        Ok(r) => ([(header::CACHE_CONTROL, "no-store")], Json(r)).into_response(),
-        Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({"error": format!("{e:#}")}))).into_response(),
+        Ok(r) => ([(header::CACHE_CONTROL, "no-store")], Json(bus::tidy(serde_json::to_value(r).unwrap_or_default()))).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, Json(bus::tidy(json!({"error": format!("{e:#}")})))).into_response(),
     }
 }
 
