@@ -1119,8 +1119,8 @@ impl App {
 async fn post_runs(State(app): State<App>, Query(q): Query<RunQ>, body: Bytes) -> Result<Json<DeviceState>, Fail> {
     app.guard()?;
     let id = hash_id(&body);
-    if q.hash.as_ref().is_some_and(|h| *h != id) {
-        return Err(fail(StatusCode::BAD_REQUEST, format!("the archive hashes to {id}, the request says {}", q.hash.unwrap())));
+    if let Some(said) = q.hash.as_ref().filter(|h| **h != id) {
+        return Err(fail(StatusCode::BAD_REQUEST, format!("the archive hashes to {id}, the request says {said}")));
     }
     *app.last_fetch.lock().unwrap() = None;
     let sha = sha256_hex(&body);
@@ -1310,11 +1310,9 @@ fn rollback_plan(h: &[String], to: &Option<String>) -> Result<Option<(String, St
             to.clone()
         }
         None => {
-            if h.len() < 2 {
-                return Err(fail(StatusCode::CONFLICT, "there is no previous release to roll back to"));
-            }
             new.pop();
-            new.last().unwrap().clone()
+            let Some(prev) = new.last() else { return Err(fail(StatusCode::CONFLICT, "there is no previous release to roll back to")) };
+            prev.clone()
         }
     };
     Ok(Some((bad, prev, new)))
@@ -1988,6 +1986,26 @@ mod tests {
 
     async fn install(app: &App, b: &rii_proto::model::Bundle) -> Result<(), Fail> {
         install_model(app, &b.manifest_bytes, &b.manifest.wire_name()).await.map(|_| ())
+    }
+
+    #[test]
+    fn a_rollback_names_the_release_before_or_says_there_is_none() {
+        let h = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let (bad, prev, new) = rollback_plan(&h(&["a", "b"]), &None).map_err(|e| e.1).unwrap().expect("a plan");
+        assert_eq!((bad.as_str(), prev.as_str(), new), ("b", "a", h(&["a"])));
+        let e = rollback_plan(&h(&["a"]), &None).map(|_| ()).unwrap_err();
+        assert_eq!(e.0, StatusCode::CONFLICT, "one release has nothing before it: {}", e.1);
+        assert!(e.1.contains("no previous release"), "{}", e.1);
+    }
+
+    #[tokio::test]
+    async fn an_archive_that_hashes_to_something_else_than_the_request_says_is_refused() {
+        let (d, app) = test_app("hash-says", Kind::Drone, vec![]);
+        let r = post_runs(State(app), Query(RunQ { hash: Some("not-the-hash".into()), start: Some(false) }), Bytes::from_static(b"an archive")).await;
+        let e = r.map(|_| ()).unwrap_err();
+        assert_eq!(e.0, StatusCode::BAD_REQUEST);
+        assert!(e.1.contains("the request says not-the-hash"), "{}", e.1);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// What is in `models/` and the stash, so that a refusal can be shown to have left nothing behind.

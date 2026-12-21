@@ -7,7 +7,7 @@
 
 use crate::wire::{drone_name, hub_name, Envelope, HubMsg, PadState};
 use crate::Event;
-use patrol_core::{FleetMsg, Params, Site};
+use patrol_core::{FleetMsg, PadClaim, Params, Site};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -37,8 +37,7 @@ pub struct HubCore {
 }
 
 /// The older reservation first, then the one with less charge, then the lower id (patrol-core's order).
-fn key(m: &FleetMsg) -> (bool, i64, i64, u8) {
-    let c = m.pad.unwrap();
+fn key(m: &FleetMsg, c: &PadClaim) -> (bool, i64, i64, u8) {
     (!c.landed, (c.since * 1000.0).round() as i64, (c.battery * 1000.0).round() as i64, m.from)
 }
 
@@ -73,9 +72,10 @@ impl HubCore {
         let timeout = self.p.peer_timeout;
         self.drones.retain(|_, s| now - s.heard_at <= timeout);
 
-        let mut holders: Vec<&FleetMsg> = self.drones.values().map(|s| &s.msg).filter(|m| m.pad.is_some_and(|c| c.hub == self.hub)).collect();
-        holders.sort_by_key(|m| key(m));
-        let landed: Vec<u8> = holders.iter().filter(|m| m.pad.unwrap().landed).map(|m| m.from).collect();
+        // Each holder with its claim, taken from the message by the filter itself: no `unwrap` on what a peer sent.
+        let mut holders: Vec<(&FleetMsg, PadClaim)> = self.drones.values().filter_map(|s| s.msg.pad.filter(|c| c.hub == self.hub).map(|c| (&s.msg, c))).collect();
+        holders.sort_by_key(|(m, c)| key(m, c));
+        let landed: Vec<u8> = holders.iter().filter(|(_, c)| c.landed).map(|(m, _)| m.from).collect();
 
         // The charge timer runs from the moment the hub sees the drone land.
         self.landed_at.retain(|id, _| landed.contains(id));
@@ -100,7 +100,7 @@ impl HubCore {
         }
 
         // Pad numbers: a holder keeps its number; the others get free ones in reservation order.
-        let ids: Vec<u8> = holders.iter().map(|m| m.from).collect();
+        let ids: Vec<u8> = holders.iter().map(|(m, _)| m.from).collect();
         self.pad_of.retain(|id, _| ids.contains(id));
         for id in &ids {
             if !self.pad_of.contains_key(id) {
