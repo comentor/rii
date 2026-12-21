@@ -1,7 +1,7 @@
 # rii interfaces
 
-Every interface of the mini fleet manager in one place: what talks to what, in which format, and
-what is planned but not built yet. The code is the authority; this page points at it.
+Every interface of the rii fleet manager in one place: what talks to what, in which format, and
+what is not built yet (the list is at the end). The code is the authority; this page points at it.
 
 ```
  operator side                                   device side (one agent per device)
@@ -13,7 +13,7 @@ what is planned but not built yet. The code is the authority; this page points a
      └── browser: one page, SSE /api/stream      twin replay (--replay DIR): the flight plane offline
 ```
 
-Status words used below: **built** (exists and is tested), **planned** (named here, not built).
+Everything below is built, unless it says "not built yet": those items are collected in the last section, "Not built yet".
 
 ## 1. Agent HTTP API (`fleet/rii-agent`)
 
@@ -164,11 +164,11 @@ Files in `$RII_WORK` (`<root>/work/`):
 
 | File | Written by | Format |
 |---|---|---|
-| `health.json` | payload, after every sortie | `Health`: `release, model, sortie, at, stub, numbers{name: number\|null}, versions{lib: version}, env_prefix, note` |
+| `health.json` | payload, after every flight | `Health`: `release, model, sortie, at, stub, numbers{name: number\|null}, versions{lib: version}, env_prefix, note` |
 | `docked` | payload (or `POST /dock`) | `1` or `0`. Only `1` is docked; an empty, half-written or any other content is unknown and counts as not docked, so the payload writes it atomically (write a temporary file, then rename; `brain` does). No file: the payload has no pad and counts as docked |
 | `scenario.json` | agent (`PUT /scenario`) | `Scenario`: `wind, gust, seed, minutes, peers, light` |
 | `run.log` | agent | the payload's stdout and stderr, with the agent's own lines |
-| `vehicle.json` | payload — **planned: no payload writes it yet** | any JSON object; read by `GET /system` and passed on as it is. Suggested keys: `simulated` (bool, required in spirit: say whether the vehicle is real), `source` (`px4-sitl`, `px4`, `twin`, …), `airframe` (e.g. `x500`; it picks the UI icon, §8), `autopilot {name, version, git}`, `gps {fix, satellites}`, `ekf {ok, flags}`, `battery {voltage, remaining}`, `link {px4, gcs}` |
+| `vehicle.json` | payload (no payload writes it yet; see "Not built yet") | any JSON object; read by `GET /system` and passed on as it is. Suggested keys: `simulated` (bool, required in spirit: say whether the vehicle is real), `source` (`px4-sitl`, `px4`, `twin`, …), `airframe` (e.g. `x500`; it picks the UI icon, §8), `autopilot {name, version, git}`, `gps {fix, satellites}`, `ekf {ok, flags}`, `battery {voltage, remaining}`, `link {px4, gcs}` |
 
 ## 5. Telemetry and events
 
@@ -188,7 +188,7 @@ is `docs/telemetry.md`. Who uses it here:
 - `rii-ui --replay DIR` turns a twin trace (`trace.jsonl`) into the same telemetry and events; what it
   derives (state names, heading, distances, link, pads) is listed in each message's `derived`.
 - Optional telemetry field `airframe` (string, additive to v1): when a publisher sends it, the UI
-  picks the device icon from it (§8). Nothing sends it yet (planned for the PX4 bridge).
+  picks the device icon from it (§8). Nothing sends it yet (see "Not built yet").
 
 ## 6. rii-ui server (`fleet/rii-ui`)
 
@@ -289,7 +289,7 @@ heading), the legend, the log, the inventory and the inspector.
 | `quad` | x500, quad, iris, x4, drone, multicopter, copter, uav | `kind = "drone"`: d1–d4 (by kind; no airframe is reported yet) |
 | `generic` | anything else | — |
 
-## 9. Planned, not built
+## 9. Not built yet
 
 - `vehicle.json` from a real payload (PX4 bridge): autopilot, airframe, sensors, EKF, GPS.
 - Zenoh publishing from the agents and the PX4 bridge (`rii/telemetry`, `rii/event`); today only

@@ -6,3 +6,6 @@ fleet/target*/
 fleet/target/
 out/
 rollouts/
+.DS_Store
+.idea/
+.vscode/

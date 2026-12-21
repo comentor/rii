@@ -37,7 +37,7 @@ line. The status line:
 T+00:09:50 | d1 PAT s2 45% | d2 MAN 47% | d3 CHG 47% | d4 RTN 40% | air 3 | beach 0/2 | hill 1/2
 ```
 
-`--minutes M` ends with a summary per drone (sorties, landings, lowest landing charge, detections, false
+`--minutes M` ends with a summary per drone (flights, landings, lowest landing charge, detections, false
 alarms, lost) and for the fleet (fewest airborne, samples with two owners of a sector, empty batteries,
 takeovers, event counts). One such run (x30, 30 sim min, d2 taken over from 9:31 to 12:42): 8 landings,
 lowest landing charge 20 %, at least 2 airborne, 0 of 60 samples with two owners of a sector, no empty battery.
@@ -58,7 +58,7 @@ $B --help
 | Piece | File | What |
 |---|---|---|
 | CLI, loops | `src/main.rs` | roles `drone` · `hub` · `watch` · `control`; the step loop; files; signals |
-| `DroneCore` | `src/drone.rs` | one drone: patrol-core `Brain` on a `Vehicle`, events, per-sortie health |
+| `DroneCore` | `src/drone.rs` | one drone: patrol-core `Brain` on a `Vehicle`, events, per-flight health |
 | `HubCore` | `src/hub.rs` | pads, who holds them, charge timer from touchdown, "full" |
 | `Net` | `src/net.rs` | Zenoh session, gossip in/out, telemetry, events, control, `rii/site` |
 | wire | `src/wire.rs` | `Envelope`, `HubMsg`, `PadState`, keys, `Inbound` (the gate) |
@@ -140,7 +140,7 @@ a drone is free to bid (see «Losing a peer»). Loss and delay can be injected o
 `human.released` · `human.peer_took_over` · `human.peer_released` · `standby.on` · `standby.off`.
 
 `standby.on` / `standby.off` (level `info`): the drone was called home (`standby` file below) or released from it. On, it
-leaves its sector, flies home the way it does when its energy is spent, lands and stays on its pad charging; a sortie it
+leaves its sector, flies home the way it does when its energy is spent, lands and stays on its pad charging; a flight it
 was flying is marked recalled (its `airborne_min` is not reported, as the other drones may all be down). Off, it flies again.
 
 **`rii/site`** = `site.json` as it is plus `"rasters": {"rows", "cols", "cell_m", "sectors", "land", "heights_m"}`
@@ -153,7 +153,7 @@ list of sectors.
 |---|---|
 | `state.jsonl` | one line per change: `phase sector owned landed lost human t sim_t battery` (the tests read it) |
 | `events.jsonl` | every event, with `sim_t` |
-| `health.json` / `health.jsonl` | the last sortie's numbers (atomic write) / every sortie's, `rii-proto::Health` with `stub: false` |
+| `health.json` / `health.jsonl` | the last flight's numbers (atomic write) / every flight's, `rii-proto::Health` with `stub: false` |
 | `docked` | `1` on a pad, `0` in the air (the rii agent restarts the process only when docked) |
 | `vehicle.json` | the body's state at SIGTERM, read back at the next start unless `--fresh` |
 | `standby` | an empty file (`scripts/fleet-box.sh` makes and removes it) that calls the drone home: while it exists the drone is stood down (`standby.on`), when it is removed the drone flies again (`standby.off`). Polled once a second and read before the first step, so a stand-down survives a restart of the brain |
@@ -176,7 +176,7 @@ list of sectors.
 The binary reads what the agent gives a payload: `RII_KIND`, `RII_INDEX`/`RII_NAME`, `RII_WORK`, `RII_ROOT`,
 `RII_RELEASE`, `RII_SITE`, the release's `brain.toml` (`logic`, `time_scale`) and the scenario in the work dir (wind,
 gust, light, seed, minutes). It writes `health.json` (`rii-proto::Health`, the same `HEALTH_NUMBERS`, `"stub": false`)
-after every sortie and the `docked` file, takes the current model from `RII_ROOT` at every takeoff, and stops on
+after every flight and the `docked` file, takes the current model from `RII_ROOT` at every takeoff, and stops on
 SIGTERM. Two things came from running it there:
 
 - **`RII_MESH_BASE`** (the same as `--mesh-base`). A brain that the agent starts has no command line, so without this
@@ -201,9 +201,9 @@ over the three runs. Wall time is from the first line of the rollout to its end,
 
 | # | Rollout | Wanted | Got | The gate read | Wall (s) |
 |---|---|---|---|---|---|
-| 1 | `brain-v2` (code) | GREEN | GREEN, 3 of 3 | pre-flight green on all 27 runs; canary after sortie 1: `min_landing_charge` 0.212–0.214, `return_cost_error` −0.0138…−0.0118, `airborne_min` 2, `auction_conflicts` 0, `empty_battery_landings` 0, `sector_age_p95` 907.8–915.7 | 116, 116, 115 |
+| 1 | `brain-v2` (code) | GREEN | GREEN, 3 of 3 | pre-flight green on all 27 runs; canary after flight 1: `min_landing_charge` 0.212–0.214, `return_cost_error` −0.0138…−0.0118, `airborne_min` 2, `auction_conflicts` 0, `empty_battery_landings` 0, `sector_age_p95` 907.8–915.7 | 116, 116, 115 |
 | 2 | `brain-v3` (code) | RED-PREFLIGHT | RED-PREFLIGHT, 3 of 3 | the twin's pre-flight: red on 23 of 27 runs, the first on seed 1, steady 5 m/s from the north, drone 4, `return_cost_error` 0.0751 (bound ≤ 0.025); no brain is flown | 1, 1, 1 |
-| 3 | `boat-good` (model) | GREEN | GREEN, 3 of 3 | canary after sortie 4: `false_alarms` 0 (≤ 2), `min_landing_charge` 0.208–0.216, `model_latency_ms` 0.001, `sector_age_p95` 1636.4–1688.5 | 87, 84, 87 |
+| 3 | `boat-good` (model) | GREEN | GREEN, 3 of 3 | canary after flight 4: `false_alarms` 0 (≤ 2), `min_landing_charge` 0.208–0.216, `model_latency_ms` 0.001, `sector_age_p95` 1636.4–1688.5 | 87, 84, 87 |
 | 4 | `boat-evening-blind` (model) | ROLLED-BACK | ROLLED-BACK, 3 of 3 | canary red on `false_alarms` = 24, 23, 22 (≤ 2), then back on the previous model | 69, 72, 72 |
 | 5 | `perception-ort131` | GREEN | GREEN, 3 of 3 | `golden_match` 1, `model_latency_ms` 0.0043–0.0118 | 188, 130, 130 |
 | 6 | `perception-ort132` | GREEN | GREEN, 3 of 3 | `golden_match` 1, `model_latency_ms` 0.0051–0.0268 | 30, 27, 25 |
@@ -220,11 +220,11 @@ A fourth run, made on the final tree after the payload comments were corrected, 
 
 What the real brain changes in the numbers, not in the verdicts:
 
-- `boat-evening-blind` raised 22 to 24 false alarms per sortie here (28 and 31 in the two runs of `story.rs`); the stand-in's number
+- `boat-evening-blind` raised 22 to 24 false alarms per flight here (28 and 31 in the two runs of `story.rs`); the stand-in's number
   was 13.3, from the twin. All of them are far over the `false_alarms` bound of the policy; only the reason, the name `false_alarms`, is asserted.
 - The canary's `sector_age_p95` of `boat-good` is 1636–1689, near the ceiling of 1800 that the rolling window sets. `brain-v2`
-  reads about 910 after one sortie. The bound `sector_age_p95 ≤ 1800` cannot fail (`payloads/fleet-policy.toml`, "HONEST NOTE").
-- A sortie that ends within 600 sim s of the process start reports no `sector_age_p95`. Over runs 2 to 5 that happened once per run: drone 4's first sortie under
+  reads about 910 after one flight. The bound `sector_age_p95 ≤ 1800` cannot fail (`payloads/fleet-policy.toml`, "HONEST NOTE").
+- A flight that ends within 600 sim s of the process start reports no `sector_age_p95`. Over runs 2 to 5 that happened once per run: drone 4's first flight under
   the release the demo starts on (landing charge 0.491), before any rollout. No report that a gate judged lacked it. The releases required the number
   then; they no longer do, so such a report is not red for its lack (`docs/limits.md`).
 
@@ -232,15 +232,15 @@ What the real brain changes in the numbers, not in the verdicts:
 
 A rollout waits for each drone for `sortie-timeout-seconds`, and a drone that is not seen docked for `dock-timeout-seconds` is
 deferred, not failed (`fleet/rii/src/lib.rs`, `wait_reached`). Both were 60 s and 30 s for the stand-in. The values in
-the six releases that fly under the agent in demo-three are now 150 s and 90 s, set from these measurements (time scale 30; the wave times are from runs 2 to 5, the sortie spacing from runs 3 to 5):
+the six releases that fly under the agent in demo-three are now 150 s and 90 s, set from these measurements (time scale 30; the wave times are from runs 2 to 5, the flight spacing from runs 3 to 5):
 
-- A sortie, from one report of a drone to the next, took 26.7 to 31.3 s of wall time (mean about 30 s; 930 sim s at x30 would be 31 s).
+- A flight, from one report of a drone to the next, took 26.7 to 31.3 s of wall time (mean about 30 s; 930 sim s at x30 would be 31 s).
 - A drone that has to land before it can switch was seen docked 13 to 27 s after the desired state was written.
-- A brain release then needs a new process and one full sortie of it before the first report. The canary wave took 57.0 to 60.8 s,
+- A brain release then needs a new process and one full flight of it before the first report. The canary wave took 57.0 to 60.8 s,
   the second wave (drones 2 to 4, together) 53.2 to 54.0 s. A model rollout took 36.4 to 39.7 s and 45.2 to 50.5 s.
 - The first perception release replaces the brain, so the drone lands first: its canary took 32.3 to 61.2 s and its second wave (one
   device at a time) 95 to 126.5 s. The next one replaces a payload that does not fly: 5.1 to 6.1 s and 20 to 24 s.
-- The longest wait for one first report was 63.1 s (the canary of ort131, run 6; 61.2 s in run 3). 150 s is about 2.4 times that; 90 s for the dock is three sorties.
+- The longest wait for one first report was 63.1 s (the canary of ort131, run 6; 61.2 s in run 3). 150 s is about 2.4 times that; 90 s for the dock is three flights.
 
 With the stand-in's 60 s the story test failed in its first run: the canary of ort131 "did not converge on generation 6
 within 60 s". The timeouts are the only thing tuned; no bound in `fleet-policy.toml` and no expectation was moved.
@@ -253,7 +253,7 @@ within 60 s". The timeouts are the only thing tuned; no bound in `fleet-policy.t
 - `story.rs` first run: 3 passed, 1 failed (ort131, timeout above), 654 s. After the timeouts moved: 4 passed, 538.6 s alone and 599.8 to 602.5 s inside `pixi run test` (two runs) (the stand-in needed 161 s for the three tests it had). The test
   `dropping_the_agents_stops_the_brains_they_started` checks that stopping the agents stops the brain they started and that the brain says
   it is stopped (the agents get SIGTERM first, SIGKILL only after 30 s). With a SIGKILL-only drop it fails: the four brains of the world
-  were still flying 5 s after their agents were killed (and were gone a minute later). Before and after the runs of `story.rs` the machine
+  were still flying 5 s after their agents were stopped (and were gone a minute later). Before and after the runs of `story.rs` the machine
   had the same 6 brains and 6 agents (the other user's).
 - `scripts/demo-local.sh` (not part of demo-three, same payloads): 5 of 5 verdicts as wanted, 452 s, one run. In its step 5 the
   pre-flight is off and v3 must be caught by the canary; it was not: drone 1 was green (`min_landing_charge` 0.225, `return_cost_error` −0.0255),
@@ -285,7 +285,7 @@ delivers every message one step later, against the twin with a fixed 0.05 s dela
 loss, no gusts. **Every once-a-second frame (position, battery, phase, sector) matches the twin's over
 30 minutes**, for v2 in a headwind, v1 with a v3 canary, and v1 in calm air.
 
-Where a process swarm cannot match the twin step for step, and why:
+Where a fleet of processes cannot match the twin step for step, and why:
 
 - **Gusts:** the twin draws them from the one random stream it also draws the mail's delay and loss from;
   a process draws its own (seeded by seed and drone id on the epoch grid, so a restart continues the same
@@ -300,16 +300,16 @@ What stays identical: the decision code, the step order, `DT`, the energy and mo
 
 ## Losing a peer
 
-`tests/swarm.rs` kills d2 with SIGKILL at 300 sim s (as the twin's `--kill 2@300`): **d1, d3 and d4
-drop d2 about 5 s after the kill** (window 5 s) and name its sector free. That is the guarantee, and the test
+`tests/swarm.rs` stops d2 with SIGKILL at 300 sim s (as the twin's `--kill 2@300`): **d1, d3 and d4
+drop d2 about 5 s after the stop** (window 5 s) and name its sector free. That is the guarantee, and the test
 asserts it (and that no sector ever has two owners). **Whether a peer then takes the sector is not guaranteed.**
 patrol-core re-auctions an orphaned sector only when a drone is free to bid, and every drone holds a sector
 at 300 s, so it waits for the next drone back from charging. That drone bids for the sector with the lowest
 `cost - 0.5 * mean_age`, and usually that is its own home sector again: the mean age of a patrolled sector is as high as that of
 an orphaned one (a sweep stamps only the strip it flies; transits across the orphan stamp it too), so the age
-term does not separate them and the flight time decides. On the Nanaimo site the real swarm retook the sector 490 to 670 s
-after the kill in most runs and 1544 s in one; in three runs nobody had bid for it 2700 s after the kill. The twin is
-deterministic: 1543 s for this kill, 585 s for `--kill 3@300`, 2356 s for `--kill 2@360`
+term does not separate them and the flight time decides. On the Nanaimo site the real fleet retook the sector 490 to 670 s
+after the stop in most runs and 1544 s in one; in three runs nobody had bid for it 2700 s after the stop. The twin is
+deterministic: 1543 s for this stop, 585 s for `--kill 3@300`, 2356 s for `--kill 2@360`
 (`a_silenced_drone_loses_its_sector_to_a_peer` bounds it at 2700 s). So the test watches for the takeover for 1200 s and prints it, but does not fail without it; the
 twin test holds the deterministic bound. Not fixed: a bidder would need a term for how long a sector has had no owner.
 
@@ -326,7 +326,7 @@ twin test holds the deterministic bound. Not fixed: a bidder would need a term f
   - 30 sim min, loss 5 %, delay 0–0.5 s: never two owners of a sector (22 ownership stretches), every
     sector owned, **≥ 2 airborne** at every moment after the first minute, 8 landings, lowest landing charge
     0.201 (bound 0.18), nobody empty, `health.json` with `stub: false` and `auction_conflicts 0`.
-  - kill d2: every survivor drops it after 5 s and names its sector free, never two owners; a takeover within 1200 s is watched and printed, not required (see "Losing a peer"; the test is `a_killed_drone_is_dropped_after_the_liveness_window_and_its_sector_is_named_free`).
+  - stop d2: every survivor drops it after 5 s and names its sector free, never two owners; a takeover within 1200 s is watched and printed, not required (see "Losing a peer"; the test is `a_killed_drone_is_dropped_after_the_liveness_window_and_its_sector_is_named_free`).
   - takeover: `brain --role control` takes d3 over; d3 goes `manual`, gives its sector up, stays in the air;
     every peer logs `human.peer_took_over` within 3 s; after the hand-back d3 owns a sector again 2 s later;
     never two owners.
@@ -413,7 +413,7 @@ along the leg. Takeoff climbs straight to the leg height; a goto flies to a carr
 MANUAL, STABILIZED, ACRO, RTL, ...; not AUTO_LAND after the brain's own NAV_LAND). The brain stops sending
 setpoints, enters `Phase::Manual`, gives up its sector, and gossips `human: true`. **Hand-back** =
 AUTO_LOITER while airborne after a hand-flown stretch (a pilot switching to Hold), or disarmed on the
-ground; then the brain takes OFFBOARD again and rejoins. A sortie flown partly by a person reports no
+ground; then the brain takes OFFBOARD again and rejoins. A flight flown partly by a person reports no
 `return_cost_error`. **A PX4 failsafe is not told apart from a person**, except in the label: when the
 heartbeat says system_status CRITICAL/EMERGENCY the note reads `PX4 failsafe, mode X` instead of `mode X`; the
 brain still waits for a hand-back (observed: crit=true in AUTO_RTL after offboard loss).
@@ -462,11 +462,11 @@ agree to well under the 5 s liveness window (NTP); epochs may differ.
 
 Observed:
 - Take-off from the pad, climb, transit and patrol at about 60-85 m, return on energy, landing on the pad
-  slot, all by the brain through OFFBOARD + ARM + NAV_LAND. Mode on the wire during a sortie: OFFBOARD while
+  slot, all by the brain through OFFBOARD + ARM + NAV_LAND. Mode on the wire during a flight: OFFBOARD while
   flying; NAV_LAND ends in a disarm on the ground.
 - Energy return: d2 left at battery 54% (way home 14% + 20% reserve) and landed with 41% (way-home error
   -1.0 percentage point); d4 left at 40% (way home 11%) and landed with 29.1%; d3 landed with 20.4%. All above the 18% bound (d3 by only 2 points).
-  A sortie from take-off to the energy return was about 400 s of patrol.
+  A flight from take-off to the energy return was about 400 s of patrol.
 - Landing position (brain frame, from PX4's own estimate, not Gazebo ground truth): d2 960.52, 1118.50 against
   the slot 960.5, 1118.5 (0.02 m); d4 81.49, 319.5 against 81.5, 319.5 (0.01 m); d3 957.48, 1118.52 against
   957.5, 1118.5. Landed z 11.69 / 3.64 against pad tops 11.687 / 3.643.
@@ -476,7 +476,7 @@ Observed:
   released sector 3 (`human.took_over` note `mode POSCTL`), both peers logged `human.peer_took_over` in 0.1 s,
   after Hold d3 logged `human.released` and 2 s later won sector 3 again (`auction.won`). No second owner.
 - Restarting a brain with its drone already in the air (PX4 then in its offboard-loss RTL failsafe): the brain
-  takes over again and lands the drone; the sortie report has no return-cost error.
+  takes over again and lands the drone; the flight report has no return-cost error.
 
 Not verified:
 - Landing error against Gazebo ground truth (only PX4's estimate was compared).
@@ -522,7 +522,7 @@ What it does, in order:
    back on the good release. (The bad release is logic v4, whose way-home forecast leaves the landing out.)
 6. The drones are stood down, must be docked, and everything is stopped. On a failure the logs are kept
    (artifact `sitl-logs`, 14 days) and the key lines are printed as `::error title=...::` annotations; the flight's numbers
-   (PX4 parameters, the phases of each sortie, the rollout verdict) as notices.
+   (PX4 parameters, the phases of each flight, the rollout verdict) as notices.
 
 What it shows: the brain's PX4 backend takes off, patrols, returns and lands on its pad on a second flight model, and a rollout
 of it ends as it should. What it does not show: nothing in SIH looks at a camera (no detector), nothing blows (no wind in SIH, so
@@ -544,7 +544,7 @@ was dropped: it hid the cause. The cause, from the code and from the runs:
 - The way-home forecast (`return_cost`) took the landing as height over a descent speed of 2 m/s. PX4 does not descend like that: it goes
   down at `MPC_Z_VEL_MAX_DN` above `MPC_LAND_ALT1`, slows to `MPC_LAND_SPEED` at `MPC_LAND_ALT2` and waits `LNDMC_TRIG_TIME` before it
   calls itself landed. Measured in run 50648074719 (notice `sortie phases (s)`): 52 s to 93 s to land from 75 m where the forecast said
-  37 s. The forecast was short by 15 s to 56 s on every sortie on any PX4 vehicle, Gazebo or SIH, so the energy rule was optimistic on the
+  37 s. The forecast was short by 15 s to 56 s on every flight on any PX4 vehicle, Gazebo or SIH, so the energy rule was optimistic on the
   real autopilot, and the two bounds were right to flag it.
 
 The fix is in the brain, not in the nightly. The PX4 backend asks PX4 for the five parameters at connect (`PARAM_REQUEST_READ`, once a
@@ -558,7 +558,7 @@ Tests: `fleet/patrol-core` (`the_landing_profile_gives_the_time_of_px4s_descent_
 forecast line put back to height over `descend_ms`, the brain test fails (the forecast does not move; log kept as `out/cargo-neg.log`
 on the machine that ran it, not in the repository).
 
-After the fix, the canary's sortie reports in run 50661444585 (release B, 75 m): `return_cost_error` -0.0014 and 0.0006, `min_landing_charge`
+After the fix, the canary's flight reports in run 50661444585 (release B, 75 m): `return_cost_error` -0.0014 and 0.0006, `min_landing_charge`
 0.212 and 0.222; before it 0.0126 to 0.0231 and 0.176 to 0.224. The bounds are those of `payloads/fleet-policy.toml`, unchanged, and the SIH
 releases use that file as every other release does: the energy numbers are gates on SIH as everywhere.
 
@@ -609,12 +609,12 @@ The PX4 build was run on macOS (arm64) and on Linux. A full flight was run only 
 - At high `--time-scale` the 5 s liveness window is little wall time (100 ms at x50); a loaded machine can
   drop a live peer. x30 is tested; x50 ran in the sandbox.
 - No hub process runs in demo-three; the drones then charge on their own timer.
-- A brain restarted in the air (rii restarts only on a pad) reports a partial sortie.
+- A brain restarted in the air (rii restarts only on a pad) reports a partial flight.
 - The kinematic takeover is a Zenoh message (`<p>/control/<device>`), a stand-in for a pilot's mode switch.
 - Landing off a pad is not recognised (px4 backend): `pad_under` finds a pad only within the pad's radius, so a drone
   that lands elsewhere (a person's landing, a failsafe) leaves `landed` empty, telemetry keeps saying «airborne», and the
   Land phase does not end. It ends only by a hand-over or on a pad. Documented, not changed.
-- The kinematic body (and so the twin) does not charge a take-off's climb, about 36 s of battery per sortie (`docs/limits.md`; patrol-core, `Body::step`). Left as it is: the energy rule is frozen.
+- The kinematic body (and so the twin) does not charge a take-off's climb, about 36 s of battery per flight (`docs/limits.md`; patrol-core, `Body::step`). Left as it is: the energy rule is frozen.
 - `lost` in the px4 backend's state is always `false`: it is the kinematic body's flag for an empty battery, and PX4
   never sets it. A dead link shows as `link.px4 = "lost"`, `ready: false`: the brain stops deciding and gossiping, peers
   drop the drone after `peer_timeout`, and its own telemetry keeps the last `airborne` and `sector_owned` it had.

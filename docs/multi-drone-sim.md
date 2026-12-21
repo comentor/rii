@@ -183,7 +183,7 @@ GZ_PARTITION=detector*), and the brain work runs from `~/rii-brain`. How the two
 - Everything of this sim runs with **GZ_PARTITION=sim** (`simenv.sh` overwrites an inherited one), so no gz topic or
   service crosses jobs.
 - A process belongs to this sim only if its environment has GZ_PARTITION=sim or its working directory is under `~/rii-sim`.
-  `down.sh`, `fleet.sh`, the "already running" checks and `snap.py` look at nothing else; nothing kills by name.
+  `down.sh`, `fleet.sh`, the "already running" checks and `snap.py` look at nothing else; nothing stops a process by name.
 - Ports: the other job runs no PX4, so the MAVLink ports above are used by this sim alone; gz-transport discovery is shared
   and filtered by partition. The brain process listens on 14540+N (this sim's by design).
 - Memory: `fleet.sh` adds a drone only with MemAvailable >= 5 GB; every gz/PX4 process runs in a systemd scope with

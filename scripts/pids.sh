@@ -1,3 +1,4 @@
+# sourced, not executed: no set -e / set -u here, the script that sources this file decides.
 # Sourced by the scripts that keep a pids file (env.sh, swarm-box.sh, fleet-box.sh). A pid in such a file can be stale: after a
 # reboot or a crash the number may belong to an unrelated process. So nothing is signalled before its command line says it is
 # still one of ours. Works with /proc (Linux) and without it (macOS: ps), and under set -e / set -u / pipefail.
