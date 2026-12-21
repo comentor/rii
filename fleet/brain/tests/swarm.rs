@@ -345,12 +345,16 @@ fn a_person_takes_a_drone_over_its_peers_hear_it_and_the_brain_rejoins_when_give
     // moment it happened: state.jsonl is sampled periodically, so its first `human` change can come after a peer's event.
     let released = events.iter().find(|e| e["kind"] == "human.released").expect("d3 said the brain flies it again");
     let (took_at, gave_at) = (took_over["sim_t"].as_f64().unwrap(), released["sim_t"].as_f64().unwrap());
+    // The processes share one epoch but each stamps events from its own wall clock read, scaled by `s.scale` (30): two
+    // processes that are 10 ms of wall time apart (a loaded runner) are 0.3 sim s apart, so a peer's event can carry an
+    // earlier sim time than the pilot's. The lower bound is therefore not 0 but a stated wall-clock tolerance of 50 ms.
+    let skew = 0.05 * s.scale;
     for d in DRONES.iter().filter(|d| **d != pilot) {
         let ev = s.lines(d, "events.jsonl");
         for (kind, at) in [("human.peer_took_over", took_at), ("human.peer_released", gave_at)] {
             let e = ev.iter().find(|e| e["kind"] == kind && e["data"]["peer"] == pilot).unwrap_or_else(|| panic!("{d}: no {kind}"));
             let lag = e["sim_t"].as_f64().unwrap() - at;
-            assert!((0.0..=3.0).contains(&lag), "{d}: {kind} {lag:.2} s after it happened");
+            assert!((-skew..=3.0).contains(&lag), "{d}: {kind} {lag:.2} s after it happened (allowed {:.2} to 3.0)", -skew);
         }
     }
 
