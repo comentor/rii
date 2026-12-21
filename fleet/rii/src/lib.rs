@@ -587,7 +587,7 @@ impl Fleet {
                 }
             }
         }
-        let _ = std::fs::write(seen_path, serde_json::to_string(&seen).unwrap());
+        let _ = std::fs::write(seen_path, rii_proto::to_json(&seen));
         rows
     }
 }

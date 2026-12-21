@@ -43,7 +43,7 @@ impl App {
     }
 
     fn params_save(&self, s: &Book) {
-        let _ = write_atomic(&self.cfg.root.join("params-state.json"), serde_json::to_string_pretty(s).unwrap().as_bytes());
+        let _ = write_atomic(&self.cfg.root.join("params-state.json"), rii_proto::to_json_pretty(s).as_bytes());
     }
 
     fn work_json<T: serde::de::DeserializeOwned>(&self, name: &str) -> Option<T> {
@@ -115,7 +115,7 @@ impl App {
             return Err(e);
         }
         let file = ParamsFile { generation: r.generation, set_at: r.set_at, by: r.by.clone(), values: r.values.clone() };
-        write_atomic(&self.work().join("params.json"), serde_json::to_string_pretty(&file).unwrap().as_bytes()).map_err(|e| format!("cannot keep the record: {e}"))?;
+        write_atomic(&self.work().join("params.json"), rii_proto::to_json_pretty(&file).as_bytes()).map_err(|e| format!("cannot keep the record: {e}"))?;
         st.accepted = r.generation;
         st.seen = st.seen.max(r.generation);
         self.params_save(&st);
@@ -191,7 +191,7 @@ async fn put_params_of(State(app): State<App>, AxPath(device): AxPath<String>, J
             Err(e) => return Err(fail(StatusCode::CONFLICT, format!("{e}; this hub stores nothing over it"))),
             Ok(Some(cur)) if peek_params(&cur).is_ok_and(|c| c.generation >= r.generation) => (cur, false),
             Ok(_) => {
-                app.store_put("params", &device, &serde_json::to_string_pretty(&env).unwrap()).map_err(oops)?;
+                app.store_put("params", &device, &rii_proto::to_json_pretty(&env)).map_err(oops)?;
                 (env, true)
             }
         }
@@ -273,7 +273,7 @@ async fn post_cmd(State(app): State<App>, Query(q): Query<CmdQ>) -> Result<Json<
         return Err(fail(StatusCode::CONFLICT, "this command id was used"));
     }
     let order = CommandOrder { id: q.id.clone(), name: q.name.clone(), at: now() };
-    write_atomic(&app.work().join("command.json"), serde_json::to_string_pretty(&order).unwrap().as_bytes()).map_err(oops)?;
+    write_atomic(&app.work().join("command.json"), rii_proto::to_json_pretty(&order).as_bytes()).map_err(oops)?;
     app.event("info", "command.sent", format!("{} told to {} by {}", app.cfg.name, q.name, if q.by.is_empty() { "the operator" } else { &q.by }), serde_json::json!({"device": app.cfg.name, "name": q.name, "id": q.id, "by": q.by}));
     Ok(Json(order))
 }

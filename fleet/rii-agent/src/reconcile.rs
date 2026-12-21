@@ -182,7 +182,7 @@ async fn put_desired(State(app): State<App>, axum::extract::Path(device): axum::
             Err(e) => Err(e),
             Ok(Some((c, cd))) if !d.wins_over(&cd) => Ok((c, cd, false)),
             Ok(_) => {
-                app.store_put("desired", &device, &serde_json::to_string_pretty(&env).unwrap()).map_err(oops)?;
+                app.store_put("desired", &device, &rii_proto::to_json_pretty(&env)).map_err(oops)?;
                 Ok((env, d, true))
             }
         }
@@ -245,7 +245,7 @@ async fn put_report(State(app): State<App>, axum::extract::Path(device): axum::e
         match cur.filter(|c| trust::open_report(c, &device, app.cfg.enrolled.get(&device).as_deref()).is_ok_and(|cr| cr.at > r.at)) {
             Some(c) => (c, was_broken),
             None => {
-                app.store_put("reports", &device, &serde_json::to_string_pretty(&env).unwrap()).map_err(oops)?;
+                app.store_put("reports", &device, &rii_proto::to_json_pretty(&env)).map_err(oops)?;
                 (env, was_broken)
             }
         }
@@ -292,7 +292,7 @@ impl App {
         }
     }
     fn save_rstate(&self, rs: &RState) -> std::io::Result<()> {
-        write_atomic(&self.cfg.root.join(RSTATE), serde_json::to_string_pretty(rs).unwrap().as_bytes()).inspect_err(|e| eprintln!("[agent] cannot write {RSTATE}: {e}"))
+        write_atomic(&self.cfg.root.join(RSTATE), rii_proto::to_json_pretty(rs).as_bytes()).inspect_err(|e| eprintln!("[agent] cannot write {RSTATE}: {e}"))
     }
 
     /// The newest desired record any hub holds for this device, asked home hub first. A hub that
@@ -573,7 +573,7 @@ async fn apply(app: &App, rs: &mut RState, d: &Desired, st: &DeviceState) {
     if let Some(sc) = &d.scenario {
         // The scenario is part of the record: a drone that could not write it must not call the record done, or it
         // would fly on the old scenario while the hub counts it converged. Not handled, retried on the next tick.
-        if let Err(e) = write_atomic(&app.work().join("scenario.json"), serde_json::to_string_pretty(sc).unwrap().as_bytes()) {
+        if let Err(e) = write_atomic(&app.work().join("scenario.json"), rii_proto::to_json_pretty(sc).as_bytes()) {
             let why = format!("cannot write scenario.json: {e}");
             if rs.reason.as_deref() != Some(why.as_str()) {
                 app.say(format!("[agent] generation {}: {why}; will retry", d.generation)).await;

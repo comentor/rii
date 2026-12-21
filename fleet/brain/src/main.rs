@@ -735,10 +735,13 @@ fn run_drone(cli: &Cli, toml: BrainToml, clock: Clock, site: Arc<patrol_core::Si
 
 fn write_health(work: Option<&Path>, h: &Health) {
     let Some(w) = work else { return };
-    if write_atomic(&w.join("health.json"), serde_json::to_string_pretty(h).unwrap().as_bytes()).is_err() {
+    if write_atomic(&w.join("health.json"), rii_proto::to_json_pretty(h).as_bytes()).is_err() {
         eprintln!("brain: cannot write health.json");
     }
-    append_line(&w.join("health.jsonl"), &serde_json::to_value(h).unwrap());
+    // A Health is plain data and always has a JSON value; `if let` keeps this a log line, never a panic.
+    if let Ok(v) = serde_json::to_value(h) {
+        append_line(&w.join("health.jsonl"), &v);
+    }
 }
 
 fn run_hub(cli: &Cli, clock: Clock, site: Arc<patrol_core::Site>, hub: u8, netcfg: NetCfg) -> Result<()> {

@@ -259,13 +259,13 @@ impl Net {
     }
 
     pub fn gossip(&self, e: &Envelope) {
-        let _ = self.swarm.put(serde_json::to_vec(e).unwrap()).wait();
+        let _ = self.swarm.put(rii_proto::to_json(e).into_bytes()).wait();
     }
     pub fn telemetry(&self, v: &Value) {
         let _ = self.telemetry.put(v.to_string()).wait();
     }
     pub fn event(&self, e: &rii_proto::FleetEvent) {
-        let _ = self.event.put(serde_json::to_vec(e).unwrap()).wait();
+        let _ = self.event.put(rii_proto::to_json(e).into_bytes()).wait();
     }
     /// An event with fields beyond [`rii_proto::FleetEvent`] (`sim_t`).
     pub fn event_value(&self, v: &Value) {

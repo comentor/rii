@@ -458,7 +458,7 @@ impl App {
         self.histories().map_err(|e| fail(StatusCode::CONFLICT, format!("the agent's state is broken, refusing to change anything: {e}")))
     }
     fn save_history(&self, file: &str, h: &[String]) -> std::io::Result<()> {
-        write_atomic(&self.cfg.root.join(file), serde_json::to_string(h).unwrap().as_bytes())
+        write_atomic(&self.cfg.root.join(file), rii_proto::to_json(h).as_bytes())
     }
     fn releases_on_disk(&self) -> Vec<String> {
         let mut v: Vec<String> = std::fs::read_dir(self.cfg.root.join("releases"))
@@ -1592,7 +1592,7 @@ async fn post_dock(State(app): State<App>, Query(q): Query<DockQ>) -> Result<Jso
 }
 
 async fn put_scenario(State(app): State<App>, Json(s): Json<Scenario>) -> Result<StatusCode, Fail> {
-    write_atomic(&app.work().join("scenario.json"), serde_json::to_string_pretty(&s).unwrap().as_bytes()).map_err(oops)?;
+    write_atomic(&app.work().join("scenario.json"), rii_proto::to_json_pretty(&s).as_bytes()).map_err(oops)?;
     Ok(StatusCode::NO_CONTENT)
 }
 

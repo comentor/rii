@@ -448,6 +448,26 @@ pub fn hash_id(bytes: &[u8]) -> String {
     sha256_hex(bytes)[..16].to_string()
 }
 
+/// The one place where a serialisation that cannot fail is unwrapped.
+///
+/// The values this workspace serialises are its own plain structs and maps with string keys, whose `Serialize`
+/// impls are derived and return no error, and `serde_json` writes to memory: the only failures (a map with a
+/// non-string key, a `Serialize` impl that errors, a write error) cannot happen for them. A value that could fail
+/// (one from outside, or a new kind of key) must not go through [`to_json`]: use `serde_json` and handle the `Result`.
+fn serialised(r: serde_json::Result<String>) -> String {
+    r.expect("a plain struct of this workspace always serialises to JSON")
+}
+
+/// `value` as compact JSON; see [`serialised`] for why this cannot fail.
+pub fn to_json<T: serde::Serialize + ?Sized>(value: &T) -> String {
+    serialised(serde_json::to_string(value))
+}
+
+/// `value` as indented JSON, for the files a person may read; see [`serialised`].
+pub fn to_json_pretty<T: serde::Serialize + ?Sized>(value: &T) -> String {
+    serialised(serde_json::to_string_pretty(value))
+}
+
 /// The whole SHA-256 of the bytes, in hex.
 pub fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
@@ -1056,6 +1076,14 @@ pub struct Scenario {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn to_json_writes_what_serde_json_writes() {
+        let v = serde_json::json!({"a": [1, 2], "b": "x"});
+        assert_eq!(to_json(&v), serde_json::to_string(&v).unwrap());
+        assert_eq!(to_json_pretty(&v), serde_json::to_string_pretty(&v).unwrap());
+        assert_eq!(to_json(&["r1"]), "[\"r1\"]");
+    }
 
     #[test]
     fn a_record_that_comes_back_in_another_shape_is_told_from_one_somebody_else_wrote() {
