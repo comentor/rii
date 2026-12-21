@@ -355,7 +355,7 @@ fn check(v: V, s: &str, root: &Path, nodes: &[String]) -> Result<(), String> {
         V::Model => {
             let p = inside(root, s)?;
             if !p.is_file() || p.extension().is_none_or(|x| x != "toml") {
-                return Err(format!("'{s}' is not a model manifest (a .toml)"));
+                return Err(format!("'{s}' is not a model file (a manifest, a .toml)"));
             }
             true
         }
