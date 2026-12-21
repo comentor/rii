@@ -2448,6 +2448,7 @@ name = "rii-proto"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "patrol-core",
  "ring",
  "serde",
  "serde_json",

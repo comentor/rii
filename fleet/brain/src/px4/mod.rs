@@ -797,6 +797,21 @@ impl Vehicle for Px4 {
                     self.setpoint([x, y, z], [0.0, 0.0]);
                 }
             }
+            Command::LandHere => {
+                // An operator's land-here: NAV_LAND with NaN lat/lon, asked again if it did not take (as `Land` does).
+                self.hold = None;
+                if self.land_sent {
+                    let (main, sub) = px4_mode(self.heard.custom_mode);
+                    let landing = main == MAIN_AUTO && sub == SUB_LAND;
+                    if landing || on_ground || (self.wall)() - self.land_at < 6.0 {
+                        return a;
+                    }
+                    self.land_sent = false;
+                }
+                self.command(MavCmd::MAV_CMD_NAV_LAND, [0.0, 0.0, 0.0, f32::NAN, f32::NAN, f32::NAN, 0.0]);
+                self.land_sent = true;
+                self.land_at = (self.wall)();
+            }
             Command::Land { hub } => {
                 self.hold = None;
                 if self.land_sent {
@@ -829,6 +844,12 @@ impl Vehicle for Px4 {
             }
         }
         a
+    }
+
+    fn set_params(&mut self, p: &Params, charge_s: f64, min_agl: f64) {
+        self.cfg.params = p.clone();
+        self.cfg.charge_s = charge_s;
+        self.cfg.min_agl = min_agl;
     }
 
     /// The operator's hand: true = the drone is a person's now (the brain stops commanding at once; in the air PX4 is put

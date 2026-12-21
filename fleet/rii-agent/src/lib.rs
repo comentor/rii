@@ -47,6 +47,7 @@ use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt;
 
 mod facts;
+mod params;
 mod reconcile;
 mod tls_listener;
 pub use tls_listener::{Peer, TlsListener};
@@ -314,7 +315,7 @@ fn is_leftover_tmp(name: &str) -> bool {
 /// A crash between the temp file and the rename of `write_atomic` leaves the temp file behind (in a hub's
 /// cache that is a whole release), and nothing else would ever remove it: the agent does, when it starts.
 fn sweep_tmp(root: &Path) {
-    for dir in ["", "work", "models", "desired", "reports", "cache/releases", "cache/models"] {
+    for dir in ["", "work", "models", "desired", "reports", "params", "cache/releases", "cache/models"] {
         let Ok(entries) = std::fs::read_dir(root.join(dir)) else { continue };
         for e in entries.filter_map(|e| e.ok()).filter(|e| is_leftover_tmp(&e.file_name().to_string_lossy())) {
             let _ = std::fs::remove_file(e.path());
@@ -1707,7 +1708,7 @@ fn is_command(method: &axum::http::Method, path: &str) -> bool {
     if method == axum::http::Method::GET || method == axum::http::Method::HEAD {
         return false;
     }
-    !(method == axum::http::Method::PUT && (path.starts_with("/desired/") || path.starts_with("/reports/")))
+    !(method == axum::http::Method::PUT && (path.starts_with("/desired/") || path.starts_with("/reports/") || path.starts_with("/params/")))
 }
 
 fn refused(app: &App, why: &str, method: &str, path: &str) -> Response {
@@ -1732,6 +1733,8 @@ fn may(peer: &str, method: &axum::http::Method, path: &str) -> Result<(), String
         (["cache", _, _], true, _) => true,
         (["desired", d], true, _) | (["desired", d], _, true) => *d == peer,
         (["reports", d], _, true) => *d == peer,
+        // A drone reads the parameter record kept for itself on a hub (`docs/params.md`); setting one or a command is the operator's.
+        (["params", d], true, _) => *d == peer,
         _ => false,
     };
     if ok {
@@ -1885,6 +1888,7 @@ fn build(cfg: AgentCfg) -> std::io::Result<(Router, App)> {
         .route("/system", get(get_system))
         .route("/identity", get(get_identity))
         .merge(reconcile::routes())
+        .merge(params::routes())
         .layer(axum::extract::DefaultBodyLimit::max(512 * 1024 * 1024))
         .layer(middleware::from_fn_with_state(app.clone(), auth))
         .with_state(app.clone());
@@ -1946,6 +1950,12 @@ mod tests {
         assert!(may("d1", &M::GET, "/desired/d1").is_ok());
         assert!(may("d1", &M::PUT, "/desired/d1").is_ok());
         assert!(may("d1", &M::PUT, "/reports/d1").is_ok());
+        assert!(may("d1", &M::GET, "/params/d1").is_ok());
+        assert!(may("ui", &M::GET, "/params").is_ok());
+        for (m, path) in [(M::GET, "/params/d2"), (M::GET, "/params"), (M::PUT, "/params/d1"), (M::POST, "/params"), (M::POST, "/cmd")] {
+            assert!(may("d1", &m, path).is_err(), "{m} {path} is not for a device");
+            assert!(m == M::GET && may("ui", &m, path).is_ok() || may("ui", &m, path).is_err(), "{m} {path}: the UI only reads");
+        }
         for (m, path) in [(M::PUT, "/reports/d2"), (M::PUT, "/desired/d2"), (M::GET, "/desired/d2"), (M::POST, "/runs"), (M::POST, "/install"), (M::POST, "/stop"), (M::POST, "/rollback"), (M::PUT, "/scenario"), (M::GET, "/logs"), (M::GET, "/events"), (M::GET, "/state"), (M::GET, "/desired"), (M::GET, "/reports/d2"), (M::DELETE, "/desired/d1")] {
             assert!(may("d1", &m, path).is_err(), "{m} {path} is not for a device");
         }

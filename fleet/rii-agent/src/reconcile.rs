@@ -85,6 +85,14 @@ pub(super) fn spawn(rt: &tokio::runtime::Handle, app: &App) {
             tokio::time::sleep(every).await;
         }
     });
+    // Parameters apply in flight too: this loop does not wait for the pad, as the one above does.
+    let c = app.clone();
+    rt.spawn(async move {
+        loop {
+            c.poll_params().await;
+            tokio::time::sleep(every).await;
+        }
+    });
 }
 
 // ───────────────────────── the hub's store ─────────────────────────
@@ -96,11 +104,11 @@ impl App {
     /// The record of a device. `Ok(None)` only when there is no file. A file that cannot be read or parsed is an
     /// error that names it, never "none": a hub that took a broken record for an absent one would answer its
     /// drones "nothing desired" and let the next PUT write over what the operator wrote.
-    fn store_get<T: serde::de::DeserializeOwned>(&self, what: &str, device: &str) -> Result<Option<T>, String> {
+    pub(super) fn store_get<T: serde::de::DeserializeOwned>(&self, what: &str, device: &str) -> Result<Option<T>, String> {
         read_record(&self.store_dir(what).join(format!("{device}.json")), what)
     }
     /// Every record that can be read, by file name, and one line for each file that cannot.
-    fn store_all<T: serde::de::DeserializeOwned>(&self, what: &str) -> (Vec<T>, Vec<String>) {
+    pub(super) fn store_all<T: serde::de::DeserializeOwned>(&self, what: &str) -> (Vec<T>, Vec<String>) {
         let dir = self.store_dir(what);
         let mut names: Vec<std::path::PathBuf> = match std::fs::read_dir(&dir) {
             Ok(d) => d.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect(),
@@ -126,7 +134,7 @@ impl App {
             self.event("error", "state.corrupt", format!("the hub's store is broken: {problem}"), serde_json::json!({"error": problem}));
         }
     }
-    fn store_put(&self, what: &str, device: &str, json: &str) -> std::io::Result<()> {
+    pub(super) fn store_put(&self, what: &str, device: &str, json: &str) -> std::io::Result<()> {
         let dir = self.store_dir(what);
         std::fs::create_dir_all(&dir)?;
         write_atomic(&dir.join(format!("{device}.json")), json.as_bytes())

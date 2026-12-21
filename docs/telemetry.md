@@ -21,6 +21,7 @@ that *shows* it (the mission-control UI, Rerun bridge). Transport: Zenoh, JSON p
   (a kinematic body, no autopilot); `gcs` is `none` for now.
 - Fields beyond this contract that the brain sends (readers ignore them): `sector_owned` (the claim is owned, not only
   bid for), `logic`, `backend`, `profile`, `lost`, `standby` (called home by a stand-down), `sorties`, `phase`, `detector`.
+- Optional, added within v1 (`docs/params.md`): `params` (`{"generation": n, "values": {"agl": 70.0, …}}`: the overrides the brain applies now; absent when there are none), `command` (`{"id": "…", "name": "hold", "state": "accepted|done|refused", "why": "…", "at": t}`: the last command the brain was given and what it did), `down` (true after a `land-here` off a pad). State `DOWN` is a drone that landed where it was told to. A health report carries `params_generation`.
 - Unknown fields must be ignored; missing optional fields mean "unknown".
 - Optional `airframe` (string, e.g. `"x500"`, `"standard_vtol"`; added within v1, nothing sends it yet): what the vehicle
   is. The UI picks the device icon from it, else from `kind` (docs/interfaces.md § Device icons). `model` stays the
@@ -34,6 +35,7 @@ that *shows* it (the mission-control UI, Rerun bridge). Transport: Zenoh, JSON p
 - `level`: `debug` | `info` | `warn` | `error`.
 - `kind` prefixes: `state.*` `auction.*` `sector.*` `energy.*` `detect.*` `link.*` `human.*` `standby.*` (brains);
   `release.*` `env.*` `health.*` `rollback.*` (rii agents); `rollout.*` (device `fleet`, published by the CLI/UI server).
+- `param.*` and `command.*` (`docs/params.md`): `param.set` (agent: who, each value old to new), `param.refused` (the reason), `param.applied` / `param.rejected` (brain), `command.sent` (agent), `command.accepted`, `command.done`, `command.rejected`, `command.ended`, `command.down`, `command.lost` (brain; carry the command id).
 - `standby.on` / `standby.off` (`info`): a drone called home by a stand-down, and flying again after it. A person's take-over
   is `human.*`, not this.
 - `detect.alarm*` carries `data.x`, `data.y` (site frame, m) and, when the publisher knows the truth (the twin),

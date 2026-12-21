@@ -29,7 +29,7 @@
   <!-- laptop -->
   <rect class="real" x="40" y="90" width="240" height="52" rx="6"/>
   <text class="t" x="52" y="112">rii (CLI)</text>
-  <text class="s" x="52" y="130">rollout, preflight, status, rollback</text>
+  <text class="s" x="52" y="130">rollout, preflight, status, set, cmd</text>
   <rect class="real" x="40" y="152" width="240" height="52" rx="6"/>
   <text class="t" x="52" y="174">rii-ui (mission control)</text>
   <text class="s" x="52" y="192">map, devices, rollouts, logs</text>
@@ -63,7 +63,7 @@
   <text class="s" x="707" y="130">installs, switches, rolls back</text>
   <rect class="real" x="695" y="152" width="210" height="52" rx="6"/>
   <text class="t" x="707" y="174">brain</text>
-  <text class="s" x="707" y="192">patrol logic, sector auctions</text>
+  <text class="s" x="707" y="192">patrol logic, auctions, live parameters</text>
   <rect class="real" x="695" y="214" width="210" height="52" rx="6"/>
   <text class="t" x="707" y="236">perception payload</text>
   <text class="s" x="707" y="254">boat detector, health report</text>
@@ -100,7 +100,8 @@
   <path class="ln" d="M800,380 L800,414" marker-start="url(#a)" marker-end="url(#a)"/>
 
   <!-- signed records -->
-  <text class="l" x="20" y="486">Signed records: the operator's key signs every release order and every desired record; an agent obeys only what verifies (docs/security.md).</text>
+  <text class="l" x="20" y="472">Live parameters and commands: rii set / rii cmd (or the params view of mission control) → agent → brain, signed by the operator key, applied in seconds inside the release's envelope (docs/params.md).</text>
+  <text class="l" x="20" y="490">Signed records: the operator's key signs every release order and every desired record; an agent obeys only what verifies (docs/security.md).</text>
 
   <!-- legend -->
   <rect class="real" x="20" y="508" width="26" height="18" rx="3"/>

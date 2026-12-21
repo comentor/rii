@@ -72,12 +72,12 @@ pub struct DroneCore {
     pub brain: Brain,
     pub vehicle: Box<dyn Vehicle>,
     /// None: no detector (no model, or no light: a code rollout flies no boats, as in the stub).
-    detector: Option<Box<dyn Detector>>,
+    pub(crate) detector: Option<Box<dyn Detector>>,
     /// The model current at the latest take-off (health.json's `model`).
     pub model: Option<String>,
     pub peers: BTreeMap<u8, Peer>,
     pub hubs: BTreeMap<u8, (HubMsg, f64)>,
-    circle: Option<((f64, f64), f64)>,
+    pub(crate) circle: Option<((f64, f64), f64)>,
     flying_home: Option<ReturnForecast>,
     /// The landing profile the brain's forecast of the way home uses now (the vehicle's, when it has one).
     landing: Option<LandProfile>,
@@ -108,6 +108,8 @@ pub struct DroneCore {
     /// The vehicle has been ready at least once: not being ready after that is a loss, not a start-up.
     was_ready: bool,
     st: VehicleState,
+    /// What the operator changed and ordered (docs/params.md).
+    pub live: crate::params::Live,
 }
 
 fn upper(p: Phase) -> &'static str {
@@ -165,7 +167,12 @@ impl DroneCore {
             last_second: i64::MIN,
             unready: None,
             was_ready: false,
+            live: crate::params::Live::default(),
         }
+    }
+
+    pub(crate) fn site_ground(&self, x: f64, y: f64) -> f64 {
+        self.site.ground(x, y)
     }
 
     pub fn name(&self) -> String {
@@ -195,6 +202,10 @@ impl DroneCore {
         }
         self.model = model;
         self.detector = detector;
+        let th = self.live.threshold;
+        if let Some(d) = self.detector.as_mut() {
+            d.set_threshold(th);
+        }
     }
 
     pub fn detector_name(&self) -> Option<&str> {
@@ -214,7 +225,7 @@ impl DroneCore {
         self.circle.is_some()
     }
 
-    fn ev(&mut self, now: f64, level: &'static str, kind: &'static str, text: String, data: Value) {
+    pub(crate) fn ev(&mut self, now: f64, level: &'static str, kind: &'static str, text: String, data: Value) {
         self.events.push(Event::new(now, level, kind, text, data));
     }
 
@@ -268,7 +279,7 @@ impl DroneCore {
         }
         self.hubs.retain(|_, (_, at)| now - *at <= timeout);
 
-        if self.lost {
+        if self.lost || self.live.down {
             return vec![];
         }
 
@@ -329,6 +340,7 @@ impl DroneCore {
             }
             None => cmd,
         };
+        let cmd = self.live_override(now, st.landed.is_some(), cmd);
         self.cmd = cmd;
 
         // ── the hub's charge timer ──
@@ -346,6 +358,7 @@ impl DroneCore {
         let a = self.vehicle.apply(now, dt, &cmd);
         let st2 = self.vehicle.state();
         self.step_m = a.moved_m;
+        self.live_after(now, a.touched_down.is_some(), st2.landed.is_some(), st2.pos);
         if a.charged {
             self.charges += 1;
         }
@@ -485,7 +498,7 @@ impl DroneCore {
                 if s.manual { "; a person flew part of this sortie" } else if s.recalled { "; called home before its energy was spent (stand-down)" } else { "" }
             ))
         });
-        self.reports.push(Health { release: self.cfg.release.clone(), model: s.model, sortie: self.sorties, at: 0.0 /* the core has no wall clock: the process stamps it before it writes the file (main.rs) */, stub: false, numbers: n, versions, env_prefix: None, note });
+        self.reports.push(Health { release: self.cfg.release.clone(), model: s.model, sortie: self.sorties, at: 0.0 /* the core has no wall clock: the process stamps it before it writes the file (main.rs) */, stub: false, numbers: n, versions, env_prefix: None, note, params_generation: self.params_generation() });
     }
 
     /// The telemetry of docs/telemetry.md (without `t`, which the caller stamps).
@@ -499,6 +512,8 @@ impl DroneCore {
         };
         let state = if self.lost {
             "OFFLINE"
+        } else if self.live.down {
+            "DOWN"
         } else if self.circle.is_some() && matches!(self.brain.phase(), Phase::Transit | Phase::Patrol) {
             "INSPECT"
         } else {
@@ -522,6 +537,9 @@ impl DroneCore {
             // Beyond the contract (unknown fields are ignored):
             "logic": self.cfg.logic.as_str(), "backend": self.cfg.backend, "lost": self.lost,
             "standby": self.brain.standby(), "profile": self.cfg.profile,
+            "params": {"generation": self.live.generation, "values": self.live.values(&self.cfg.params)},
+            "command": self.live.ack,
+            "down": self.live.down,
             "sorties": self.sorties, "phase": self.brain.phase().as_str(), "detector": self.detector_name(),
         })
     }

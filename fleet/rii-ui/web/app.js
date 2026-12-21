@@ -2530,7 +2530,7 @@
     const m = $('#dev-meta');
     if (!m) return;
     const hint = isBox() ? ' · d2–d4 are PX4 vehicles 2–4 in QGroundControl' : '';
-    m.textContent = (S.view === 'cards' ? 'click a card to see its log · sys: what it is and runs' : 'click a row to inspect it · click a header to sort · amber = unlike the rest') + hint;
+    m.textContent = (S.view === 'cards' ? 'click a card to see its log · sys: what it is and runs' : S.view === 'params' ? 'set what a drone flies with while it flies, inside its release\'s envelope · commands in flight' : 'click a row to inspect it · click a header to sort · amber = unlike the rest') + hint;
     m.title = isBox() ? 'The box flies PX4 instances 1–3 as vehicles 2–4: drone d2 is vehicle 2 in QGroundControl, d3 is 3, d4 is 4. Vehicle 1 belongs to a person and has no agent here.' : '';
   }
 
@@ -2539,12 +2539,164 @@
     for (const b of $$('#dev-view button')) setOn(b, b.dataset.view === v);
     $('#cards').hidden = v !== 'cards';
     $('#inv').hidden = v !== 'inventory';
+    $('#params').hidden = v !== 'params';
+    paTick(v === 'params');
     invLast = '';
     devMeta();
     dirty.cards = true;
     if (quiet) return;
     try { localStorage.setItem('rii.view', v); } catch (_) { /* no storage */ }
     flush();
+  }
+
+
+  // ───────── parameters and commands (docs/params.md) ─────────
+  // The form is built from /api/params, which carries the registry: the names, units, steps and hard limits are not written here.
+  // The page refuses an input outside the range with the reason (the release's envelope cut by the hard limits); "send" runs
+  // `rii set` through the terminal, which checks the same again.
+  const PA = { data: null, target: 'all', typed: {}, timer: null, busy: false };
+
+  function paRange(def, views) {
+    // The range for the chosen drones: the narrowest envelope among them, cut by the hard limits.
+    let lo = def.hard_min, hi = def.hard_max, declared = true;
+    for (const v of views) {
+      const r = v.envelope && v.envelope.ranges && v.envelope.ranges[def.name];
+      if (!r) { declared = false; continue; }
+      lo = Math.max(lo, r[0]); hi = Math.min(hi, r[1]);
+    }
+    return { lo, hi, declared, empty: lo > hi };
+  }
+
+  function paWhy(def, raw, views) {
+    if (raw === '' || raw === undefined) return '';
+    if (raw === 'default') return '';
+    const x = Number(raw);
+    if (!Number.isFinite(x)) return 'not a number';
+    if (x < def.hard_min || x > def.hard_max) return `outside the hard limits ${def.hard_min}–${def.hard_max} ${def.unit} that every drone keeps`;
+    const r = paRange(def, views);
+    if (!r.declared) return 'this release declares no envelope for it: it needs a config rollout (stage G2, not built yet)';
+    if (r.empty || x < r.lo || x > r.hi) return `outside this release's envelope ${r.lo}–${r.hi} ${def.unit}: needs a config rollout (stage G2, not built yet)`;
+    if (!def.in_flight && views.some((v) => v.flying)) return 'changed only while the drone is on its pad';
+    return '';
+  }
+
+  function paViews() {
+    const all = (PA.data.drones || []).filter((d) => d.view);
+    return (PA.target === 'all' ? all : all.filter((d) => d.device === PA.target)).map((d) => d.view);
+  }
+
+  function paNum(v, def) {
+    if (v === undefined || v === null) return '–';
+    const d = def.step < 1 ? (def.step < 0.1 ? 2 : 2) : 0;
+    return Number(v).toFixed(d);
+  }
+
+  function renderParams() {
+    const box = $('#params');
+    if (box.hidden || !PA.data) return;
+    // Do not rebuild under a hand that is typing.
+    if (box.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return;
+    const reg = PA.data.registry, drones = PA.data.drones || [];
+    const views = paViews();
+    const names = drones.map((d) => d.device);
+    const opt = ['all', ...names].map((n) => `<option value="${esc(n)}"${n === PA.target ? ' selected' : ''}>${esc(n === 'all' ? 'all drones' : n)}</option>`).join('');
+    const errs = drones.filter((d) => d.error).map((d) => `<div class="pa-note">${esc(d.device)}: ${esc(d.error)}</div>`).join('');
+    const rows = reg.map((def) => {
+      const r = paRange(def, views);
+      const applied = views.map((v) => v.applied && v.applied.values ? v.applied.values[def.name] : undefined);
+      const desired = views.map((v) => v.desired && v.desired.values ? v.desired.values[def.name] : undefined);
+      const same = (a) => a.every((x) => x === a[0]);
+      const show = (a) => (same(a) ? paNum(a[0], def) : a.map((x) => paNum(x, def)).join(' / '));
+      const typed = PA.typed[def.name] ?? '';
+      const why = paWhy(def, typed, views);
+      const env = r.declared ? `${r.lo}–${r.hi}` : 'none';
+      const diff = applied.some((a, i) => desired[i] !== undefined && desired[i] !== a);
+      return `<tr data-p="${esc(def.name)}"><td class="nm" title="${esc(def.doc)}">${esc(def.name)}</td><td class="lim">${esc(def.unit)}</td>`
+        + `<td class="n">${esc(show(applied))}</td><td class="n${diff ? ' diff' : ''}">${esc(show(desired))}</td>`
+        + `<td class="n lim" title="the range the release's author lets an operator set live">${esc(env)}</td><td class="n lim" title="every drone refuses a value outside these, whatever is signed">${def.hard_min}–${def.hard_max}</td>`
+        + `<td><input class="pa-in${why ? ' bad' : ''}" data-p="${esc(def.name)}" type="text" inputmode="decimal" placeholder="${def.in_flight ? '' : 'pad'}" value="${esc(typed)}" aria-label="${esc(def.name)}"></td>`
+        + `<td class="why">${esc(why)}${def.in_flight ? '' : (why ? '' : '<span class="lim">on the pad only</span>')}</td></tr>`;
+    }).join('');
+    const cmds = ['hold', 'return', 'land-here', 'resume'];
+    const btn = (t, c) => `<button type="button" data-cmd="${c}" data-t="${esc(t)}" class="${c === 'land-here' ? 'danger' : ''}" title="${esc(cmdTip(c))}">${c}</button>`;
+    const crow = (t, label) => `<div class="pa-cmd"><span class="dn">${esc(label)}</span>${cmds.map((c) => btn(t, c)).join('')}</div>`;
+    box.innerHTML = `<div class="pa-bar"><label>set on <select id="pa-target">${opt}</select></label>`
+      + `<button type="button" id="pa-send">send</button><button type="button" id="pa-clear">clear</button>`
+      + `<span class="lim" id="pa-msg"></span></div>${errs}`
+      + `<table class="pa-t"><thead><tr><th>parameter</th><th></th><th class="n">applied</th><th class="n">desired</th><th class="n">envelope</th><th class="n">hard limits</th><th>new value</th><th></th></tr></thead><tbody>${rows}</tbody></table>`
+      + `<div class="pa-note">The envelope is declared by the release's author in its brain.toml; pre-flight does not fly its corners yet. A value outside it needs a config rollout. Type a number, or <b>default</b> to drop an override.</div>`
+      + `<div class="pa-sec">Commands</div>${crow('all', 'all')}${names.map((n) => crow(n, n)).join('')}`
+      + `<div class="pa-note">land-here puts the drone down where it is; over water the twin counts it as lost, so it asks first.</div>`;
+    paWire();
+  }
+
+  function cmdTip(c) {
+    return ({ hold: 'Hold position and height until resume (the energy rule still takes the drone home)', return: 'Go to its hub under the energy rule, land and stay on the pad', 'land-here': 'Descend and land where it is. Over water the drone is lost', resume: 'Back to the patrol' })[c] || c;
+  }
+
+  function paSend() {
+    const views = paViews();
+    const pairs = [];
+    let bad = '';
+    for (const def of PA.data.registry) {
+      const raw = (PA.typed[def.name] ?? '').trim();
+      if (!raw) continue;
+      const why = paWhy(def, raw, views);
+      if (why) { bad = `${def.name}: ${why}`; break; }
+      pairs.push(`${def.name}=${raw}`);
+    }
+    const msg = $('#pa-msg');
+    if (bad) { msg.textContent = bad; return; }
+    if (!pairs.length) { msg.textContent = 'type a value first'; return; }
+    msg.textContent = '';
+    PA.typed = {};
+    runLine(`set ${PA.target} ${pairs.join(' ')}`);
+  }
+
+  function paWire() {
+    const box = $('#params');
+    $('#pa-target').addEventListener('change', (e) => { PA.target = e.target.value; renderParams(); });
+    $('#pa-send').addEventListener('click', paSend);
+    $('#pa-clear').addEventListener('click', () => { PA.typed = {}; renderParams(); });
+    for (const i of $$('.pa-in', box)) {
+      i.addEventListener('input', () => {
+        PA.typed[i.dataset.p] = i.value;
+        const def = PA.data.registry.find((d) => d.name === i.dataset.p);
+        const why = paWhy(def, i.value.trim(), paViews());
+        i.classList.toggle('bad', !!why);
+        const cell = i.closest('tr').querySelector('.why');
+        cell.textContent = why;
+      });
+      i.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); paSend(); } });
+    }
+    for (const b of $$('button[data-cmd]', box)) {
+      b.addEventListener('click', () => {
+        const c = b.dataset.cmd, t = b.dataset.t;
+        if (c === 'land-here') {
+          const who = t === 'all' ? 'every drone' : t;
+          if (!window.confirm(`Land ${who} where it is?\n\nOver water the twin counts the drone as lost. A drone that comes down off a pad stays down until a person puts it back.`)) return;
+          runLine(`cmd ${t} land-here --yes`);
+        } else runLine(`cmd ${t} ${c}`);
+      });
+    }
+  }
+
+  async function loadParams() {
+    if (PA.busy) return;
+    PA.busy = true;
+    try {
+      const r = await fetch('/api/params');
+      PA.data = r.ok ? await r.json() : null;
+    } catch (_) { PA.data = null; }
+    PA.busy = false;
+    if (!PA.data) { const b = $('#params'); if (!b.hidden) b.innerHTML = '<div class="pa-note">The fleet plane is off (no token), so there are no parameters to show.</div>'; return; }
+    renderParams();
+  }
+
+  function paTick(on) {
+    clearInterval(PA.timer);
+    PA.timer = on ? setInterval(loadParams, 2000) : null;
+    if (on) loadParams();
   }
 
   // ───────── the loop of the DOM ─────────
@@ -2557,7 +2709,7 @@
   }
   function flush() {
     if (dirty.hdr) { dirty.hdr = false; guard('header', renderHdr); }
-    if (dirty.cards) { dirty.cards = false; guard('cards', () => (S.view === 'inventory' ? renderInv() : renderCards())); }
+    if (dirty.cards) { dirty.cards = false; guard('cards', () => (S.view === 'inventory' ? renderInv() : S.view === 'params' ? 0 : renderCards())); }
     if (dirty.ro) { dirty.ro = false; guard('rollout panel', renderRollout); }
     if (dirty.legend) { dirty.legend = false; guard('legend', renderLegend); }
     if (dirty.presets) { dirty.presets = false; guard('presets', renderPresets); }

@@ -2,6 +2,7 @@
 //! and the rollout in waves with a pre-flight in the twin, a canary and an automatic rollback.
 
 mod gate;
+pub mod params;
 use anyhow::{anyhow, bail, Context, Result};
 use rii_proto::trust::{self, KeyPair, Signed};
 use rii_proto::{evaluate, pack, read_project, twin_numbers, Bound, Check, Desired, DeviceState, Gate, Health, Kind, Preflight, Report, Scenario, Verdict};

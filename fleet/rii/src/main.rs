@@ -113,6 +113,28 @@ enum Cmd {
         /// The project whose health bounds to apply (its [tool.rii] policy)
         project: Option<PathBuf>,
     },
+    /// Set parameters live: `rii set d1 agl=75 speed=9`, or `rii set all reserve=0.25`. The values are checked against the registry
+    /// and the release's envelope first; one refused value refuses all of them and nothing is written. `name=default` drops an
+    /// override. A value outside the envelope needs a config rollout (not built yet).
+    Set {
+        /// A drone, or `all`
+        target: String,
+        /// name=value words
+        #[arg(required = true)]
+        values: Vec<String>,
+    },
+    /// Order a drone in flight: hold (position and height) · return (to its hub) · land-here (down where it is: over water the
+    /// drone is counted as lost, so it needs --yes) · resume (back to the patrol).
+    #[command(name = "cmd")]
+    Order {
+        /// A drone, or `all`
+        target: String,
+        /// hold, return, land-here or resume
+        name: String,
+        /// Confirm land-here
+        #[arg(long)]
+        yes: bool,
+    },
     /// Say by hand whether a device is on the pad
     Dock {
         #[arg(long)]
@@ -552,6 +574,40 @@ async fn real_main() -> Result<()> {
                         println!("  {k:<20} {}", v.map(|v| v.to_string()).unwrap_or_else(|| "no number".into()));
                     }
                 }
+            }
+        }
+        Cmd::Set { target, values } => {
+            let mut bad = false;
+            for o in fleet.set_params(&target, &values, rii::params::WAIT_SECONDS).await? {
+                println!("{}: generation {}{}", o.device, o.generation, if o.applied { " flown" } else { " sent" });
+                bad |= !o.applied;
+                for l in o.lines {
+                    println!("  {l}");
+                }
+            }
+            if bad {
+                bail!("not every drone has flown the new values yet (they are stored; a drone takes them when it can)");
+            }
+        }
+        Cmd::Order { target, name, yes } => {
+            if name == "land-here" && !yes {
+                bail!("land-here puts the drone down where it is; over water the twin counts it as lost. Say --yes to do it");
+            }
+            let mut bad = false;
+            for o in fleet.command_drones(&target, &name, rii::params::WAIT_SECONDS).await? {
+                match &o.ack {
+                    Some(a) => {
+                        println!("{}: {name} {}{}", o.device, a.state, if a.why.is_empty() { String::new() } else { format!(" — {}", a.why) });
+                        bad |= a.state == "refused";
+                    }
+                    None => {
+                        println!("{}: {name} sent (id {}), the brain has not answered", o.device, o.id);
+                        bad = true;
+                    }
+                }
+            }
+            if bad {
+                bail!("not every drone carried the command out");
             }
         }
         Cmd::Dock { node, state } => {

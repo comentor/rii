@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 pub mod facts;
 pub mod model;
+pub mod params;
 pub mod system;
 pub mod trust;
 pub use facts::{Fact, Facts, Requires};
@@ -651,6 +652,9 @@ pub struct Health {
     /// What went wrong, in the payload's words, when it could not do its job.
     #[serde(default)]
     pub note: Option<String>,
+    /// The generation of the parameter record the payload flew this sortie under (docs/params.md); None: no record was applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params_generation: Option<u64>,
 }
 
 impl Health {
