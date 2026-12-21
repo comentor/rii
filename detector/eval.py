@@ -22,7 +22,7 @@ Protocol (the same for every model):
    unless it lies on a real boat of the scene (within half its length + 4 m of its centre: a second, badly
    placed box on a boat cut by the frame edge) - that one is counted as 'on_real_boat', not as false.
    false alarms per km = alarms / (legs x leg length). p_detect = seen passes / passes. These two are what
-   the twin's model file (robolab.detector.v1) means by p_detect and false_per_km.
+   the twin's model file (robolab.detector.v2) means by p_detect and false_per_km.
 4. Breakdowns on test, per light: by altitude (frame agl < 50 m, 50-72 m = the 60 m legs, >= 72 m = the 84 m
    legs, and >= 50 m = the patrol altitudes: the brain patrols at 60 m, the twin's --agl is 60), by scene kind (anchored over a marina or over open water), and every false alarm by what lies
    under it on the ground: 'painted' (within 6 m of a boat painted on the orthophoto - background by the
