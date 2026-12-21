@@ -495,8 +495,9 @@
     direct: { cls: 'idle', icon: '↧', word: 'installed directly', tip: 'Installed directly (rii run), not through the hubs: no desired state exists for it, so there is nothing for the hubs to compare. This is normal after a direct install.' },
     held: { cls: 'warn held', icon: '⊘', word: 'held', tip: 'Held by the compatibility gate: this device does not satisfy what the release requires, so it was not written a desired state and fetches nothing. It keeps running what it runs and will not converge until the device or the release changes. Not the same as pending (which catches up by itself) or deferred (away from the pad).' },
     none: { cls: 'idle', icon: '?', word: 'no report', tip: 'No hub holds a report from this drone yet.' },
+    unread: { cls: 'idle', icon: '?', word: 'hubs not read', tip: 'This page could not read at least one hub, so it does not know what the hubs hold about this drone. Nothing is claimed about the drone itself; the hub cards say what failed.' },
   };
-  const PRES_CLS = { Online: 'ok', Stale: 'warn', Offline: 'bad' };
+  const PRES_CLS = { Online: 'ok', Stale: 'warn', Offline: 'bad', Unknown: 'idle' };
   const PRES_TIP = 'Presence from the age of the drone\'s last report, as `rii status` does: Online up to a third of the presence window, Stale up to the window, Offline beyond it or with no report.';
   const ageWord = (s) => (s == null ? null : s < 90 ? `${Math.round(s)} s` : s < 5400 ? `${Math.round(s / 60)} min` : `${Math.round(s / 3600)} h`);
   const relName = (id) => (id ? `${shortId(id)}${projectOf(id) ? ' ' + projectOf(id) : ''}` : '—');
@@ -523,7 +524,8 @@
     // "none" is the desired state "run with no model": it differs only while a model is still reported.
     const modNe = !!(d && d.model && (d.model === 'none' ? !!(r && r.model) : (!r || d.model !== r.model)));
     const direct = (superseded || key === 'idle') && !d && !!(r && r.release);
-    return { p, d, r, key, said, hold: key === 'held' ? (r && r.reason) || hold || '' : '', direct, superseded, rec: direct ? RECON.direct : RECON[key], relNe, modNe: modNe && key !== 'held', drift: relNe || modNe, age: p.age, presence: r ? p.presence : 'Offline' };
+    const unread = !r && p.presence === 'Unknown';
+    return { unread, p, d, r, key, said, hold: key === 'held' ? (r && r.reason) || hold || '' : '', direct, superseded, rec: unread ? RECON.unread : direct ? RECON.direct : RECON[key], relNe, modNe: modNe && key !== 'held', drift: relNe || modNe, age: p.age, presence: r ? p.presence : unread ? 'Unknown' : 'Offline' };
   }
 
   // The unmet requirements the latest rollout held this drone for (None: it did not).
@@ -555,14 +557,15 @@
   }
 
   function presChip(pf) {
-    const a = pf.age == null ? 'no report' : ageWord(pf.age);
-    return `<span class="pres ${PRES_CLS[pf.presence]}" title="${esc(`${pf.presence}: ${pf.age == null ? 'no hub holds a report from it' : 'last report ' + a + ' ago'}\n${PRES_TIP}`)}"><i class="dot ${PRES_CLS[pf.presence]}"></i>${esc(pf.presence)} · ${esc(a)}</span>`;
+    const a = pf.age == null ? (pf.unread ? 'hubs not read' : 'no report') : ageWord(pf.age);
+    return `<span class="pres ${PRES_CLS[pf.presence]}" title="${esc(`${pf.presence}: ${pf.unread ? 'the hubs could not be read, so there is no fact about this drone' : pf.age == null ? 'no hub holds a report from it' : 'last report ' + a + ' ago'}\n${PRES_TIP}`)}"><i class="dot ${PRES_CLS[pf.presence]}"></i>${esc(pf.presence)} · ${esc(a)}</span>`;
   }
   const reconChip = (pf) => `<span class="rc ${pf.rec.cls}" title="${esc(pf.rec.tip + (pf.said ? `\nIts last report (${pf.said}, generation ${pf.r.generation}) is older than the desired generation ${pf.d.generation}: it has not acted on the newer one yet.` : '') + (pf.r && pf.r.reason && !pf.superseded ? '\nReason: ' + pf.r.reason : pf.hold ? '\nUnmet: ' + pf.hold : ''))}">${pf.rec.icon} ${esc(pf.rec.word)}</span>`;
   const genChip = (pf) => (pf.d ? `<span class="gen" title="${esc(`Generation ${pf.d.generation} of the desired state${pf.r ? `; the drone has acted on ${pf.r.generation} and seen ${pf.r.seen_generation}` : ''}. It only goes up; the highest one wins.`)}">gen ${pf.d.generation}${pf.r && pf.r.generation !== pf.d.generation ? `<i> · acted ${pf.r.generation}</i>` : ''}</span>` : '');
 
   // desired against actual, readable without words: equal = one green tick, different = amber "want ≠ runs".
   function wantRuns(pf, long) {
+    if (pf.unread) return '<span class="wr idle" title="The hubs could not be read, so what is desired and what runs is not known to this page">hubs not read: desired and installed unknown</span>';
     if (!pf.d) return pf.key === 'held' ? `<span class="wr idle" title="${esc(pf.hold)}">held: nothing was written for it</span>` : pf.direct ? '<span class="wr idle" title="rii run puts the release on the drone itself; the hubs hold no desired state for it">installed directly, not through the hubs</span>' : '<span class="wr idle">nothing desired, nothing installed</span>';
     const rel = (id) => `<span class="wv">${esc(long ? relName(id) : shortId(id))}</span>`;
     const mod = (m) => `<span class="wv">${esc(m ? modelName(m) : '—')}</span>`;
@@ -593,6 +596,7 @@
     const { d, r } = pf;
     const row = (k, v, t) => `<div class="kv"><span class="k">${k}</span><span class="v wrap" ${t ? `title="${esc(t)}"` : ''}>${v}</span></div>`;
     let h = row('state', `${reconChip(pf)} ${presChip(pf)}`);
+    if (pf.unread) return h + row('hubs', '<span class="tx-warn">not read: ' + esc(Object.entries(S.pull.hubs || {}).filter(([, x]) => !x.ok).map(([n, x]) => `${n}: ${x.error || 'no answer'}`).join(' · ')) + '</span>');
     h += row('desired', !d && pf.direct ? '<span class="d">none: installed directly, not through the hubs</span>' : d ? `${esc(relName(d.release))}${d.model ? ` · model ${esc(modelName(d.model))}` : ''} <span class="d">· gen ${d.generation}${d.rollout ? ` · rollout #${d.rollout}${d.wave ? ` wave ${d.wave}` : ''}` : ' · by hand'}</span>` : '<span class="d">none on any hub</span>', d && d.note);
     h += row('actual', r ? `${esc(relName(r.release))}${r.model ? ` · model ${esc(modelName(r.model))}` : ''} <span class="d">· ${r.running ? 'running' : 'stopped'} · ${r.docked ? 'on pad' : 'away'}</span>` : '<span class="d">no report</span>');
     h += row('match', wantRuns(pf, true));
@@ -757,7 +761,7 @@
         const { hp, behind } = hpl;
         c += hp.ok
           ? `<div class="pl"><span class="rc idle" title="Desired-state records this hub holds, one per drone. The CLI writes them to every hub; the drones read them.">${hp.desired} desired</span><span class="rc idle" title="Reports this hub holds: what each drone says it runs. Drones write them to their hubs.">${hp.reports} reports</span>${behind.length ? `<span class="rc warn" title="${esc('Older or missing records here, against another hub: ' + behind.map((b) => `${b.dev} has ${b.has ?? 'none'}, newest ${b.newest}`).join('; ') + '. A drone that reads both hubs writes the newest back (read repair).')}">↺ ${behind.length} behind</span>` : ''}</div>`
-          : `<div class="pl"><span class="rc bad" title="${esc(hp.error || '')}">✗ hub not answering</span></div>`;
+          : `<div class="pl"><span class="rc bad" title="${esc((hp.error || 'no reason given') + '\nThe hub was asked for its desired records and reports and the answer could not be used.')}">✗ hub not read</span></div>`;
       }
       const lr = latestRollout();
       if (lr && verdictOf(lr) === 'running') {
@@ -2186,7 +2190,7 @@
       const { hp, behind, fetchedBy } = hpl;
       const st = (S.fleet[name] || {}).state;
       const row = (k, v) => `<div class="kv"><span class="k">${k}</span><span class="v wrap">${v}</span></div>`;
-      let b = row('holds', `${hp.desired} desired records · ${hp.reports} reports`);
+      let b = row('holds', hp.ok ? `${hp.desired} desired records · ${hp.reports} reports${hp.rejected ? ` · <span class="tx-warn" title="Listed by the hub but not signed by a key this page trusts, or for another device or fleet">${hp.rejected} not trusted</span>` : ''}` : `<span class="tx-warn">not read: ${esc(hp.error || 'no answer')}</span>`);
       if (st && st.cache) b += row('releases', `${st.cache.releases} release(s) · ${st.cache.models} model(s) · ${esc(bytes(st.cache.bytes))}`);
       b += row('fetched by', fetchedBy.length ? esc(fetchedBy.join(' · ')) : '<span class="d">nobody for the current generation</span>');
       b += row('repair', behind.length ? `<span class="tx-warn">${esc(behind.map((x) => `${x.dev} has gen ${x.has ?? 'none'}, newest ${x.newest}`).join(' · '))}</span>` : '<span class="d">in step with the other hubs</span>');

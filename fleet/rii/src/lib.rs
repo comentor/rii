@@ -525,18 +525,49 @@ impl Fleet {
         best
     }
 
+    /// What one hub holds, read the way the CLI reads it: the hub lists signed envelopes, and a record counts only when the
+    /// right key signed it (an operator key for a desired record, the device's enrolled key for a report). What does not
+    /// count is only counted in `rejected`. A hub that does not answer, or answers with something else, is in `error`.
+    pub async fn hub_holds(&self, hub: &Device) -> HubHolds {
+        let mut out = HubHolds::default();
+        match self.hub_get::<Vec<Signed>>(hub, "/desired").await {
+            Ok(list) => {
+                for env in list.unwrap_or_default() {
+                    match self.read_desired(&env) {
+                        Ok(d) => out.desired.push(d),
+                        Err(_) => out.rejected += 1,
+                    }
+                }
+            }
+            Err(e) => out.error = Some(format!("/desired: {e:#}")),
+        }
+        match self.hub_get::<Vec<Signed>>(hub, "/reports").await {
+            Ok(list) => {
+                for env in list.unwrap_or_default() {
+                    match self.read_report(&env) {
+                        Ok(r) => out.reports.push(r),
+                        Err(_) => out.rejected += 1,
+                    }
+                }
+            }
+            Err(e) => {
+                out.error.get_or_insert(format!("/reports: {e:#}"));
+            }
+        }
+        out
+    }
+
     /// Every device's newest desired record and report, read from the hubs only; what is not signed by the right key is left out.
     pub async fn pull_view(&self) -> (BTreeMap<String, Desired>, BTreeMap<String, Report>) {
         let (mut desired, mut reports): (BTreeMap<String, Desired>, BTreeMap<String, Report>) = Default::default();
         for hub in self.hubs() {
-            for env in self.hub_get::<Vec<Signed>>(hub, "/desired").await.ok().flatten().unwrap_or_default() {
-                let Ok(d) = self.read_desired(&env) else { continue };
+            let held = self.hub_holds(hub).await;
+            for d in held.desired {
                 if desired.get(&d.device).is_none_or(|c| d.wins_over(c)) {
                     desired.insert(d.device.clone(), d);
                 }
             }
-            for env in self.hub_get::<Vec<Signed>>(hub, "/reports").await.ok().flatten().unwrap_or_default() {
-                let Ok(r) = self.read_report(&env) else { continue };
+            for r in held.reports {
                 if reports.get(&r.device).is_none_or(|c| r.at > c.at) {
                     reports.insert(r.device.clone(), r);
                 }
@@ -589,6 +620,17 @@ impl Fleet {
         let _ = std::fs::write(seen_path, serde_json::to_string(&seen).unwrap());
         rows
     }
+}
+
+/// What one hub holds (see [`Fleet::hub_holds`]).
+#[derive(Default)]
+pub struct HubHolds {
+    pub desired: Vec<Desired>,
+    pub reports: Vec<Report>,
+    /// Records the hub listed that did not count: wrong signer, wrong device or fleet, a later protocol.
+    pub rejected: usize,
+    /// Why the hub could not be read (no answer, an error status, a reply that is not a list of envelopes).
+    pub error: Option<String>,
 }
 
 /// One line of `rii status` read through the hubs.

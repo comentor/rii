@@ -244,7 +244,7 @@ async fn run(a: Args) -> Result<()> {
         let fleet_name = rii_proto::trust::fleet_name_in(&std::fs::read_to_string(&fleet_path).unwrap_or_default());
         let fleet = Arc::new(rii::Fleet::new(fleet_path.parent().unwrap_or(&root).to_path_buf(), devices.clone(), tls.clone().expect("the fleet plane is on")).with_fleet_name(&fleet_name).with_trust_from_env("RII_OPERATOR_KEY")?);
         agents::spawn(bus.clone(), fleet.clone(), tls.clone().expect("the fleet plane is on"), bounds.clone());
-        pull::spawn(bus.clone(), fleet.clone(), tls.clone().expect("the fleet plane is on"));
+        pull::spawn(bus.clone(), fleet.clone());
         rollouts::spawn(bus.clone(), fleet_path.parent().unwrap_or(&root).join("rollouts"));
         fleet_ref = Some(fleet);
     }
