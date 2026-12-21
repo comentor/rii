@@ -38,7 +38,7 @@ No GPU is needed.
 ```
 git clone https://github.com/comentor/rii && cd rii
 pixi install --locked
-pixi run rii preflight payloads/brain-v3 --seeds 1-3   # the pre-flight alone: no fleet, takes seconds after the build
+pixi run rii preflight payloads/brain-v3 --seeds 1-3   # the pre-flight alone, no fleet: about a second after the build; it prints RED
 pixi run demo-three      # six agents on localhost, seven rollouts, a table of expected against got
 pixi run demo-three down # stops the agents
 pixi run ui --fresh      # the same kind of fleet on a map, with a replay of a twin run
@@ -46,7 +46,8 @@ pixi run ui --fresh      # the same kind of fleet on a map, with a replay of a t
 
 The first build compiles the Rust workspace (several minutes; network needed). `pixi run rii preflight` is the quickest
 thing that shows real work: it flies the candidate release in the twin, seed by seed, and prints a verdict for each seed
-(`rii preflight` in [`docs/rii.md`](docs/rii.md)). `demo-three` then takes about 9 minutes. It prints a table of the verdict each rollout got against
+(`rii preflight` in [`docs/rii.md`](docs/rii.md)). `brain-v3` is the demo's deliberately bad release (`docs/limits.md`), so all three seeds come out RED and
+the line below the table names the first red run, which is why a rollout of it would not start. `demo-three` then takes about 9 minutes. It prints a table of the verdict each rollout got against
 the one expected, and exits 1 if any differs; CI runs it on every push, on both systems (the badge above). Records of five rollouts of an earlier run
 (433 s, before the model packages: a model file instead of a package) are in [`docs/evidence/demo-three/`](docs/evidence/demo-three);
 the other two and the logs hold a home directory path and are not published.
