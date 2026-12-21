@@ -58,14 +58,14 @@ const R: &str = "rollout";
 
 /// The demo's steps (scripts/demo-three.sh), in its order.
 pub const PRESETS: &[Preset] = &[
-    Preset { id: "setup", group: "Set-up", label: "brain v1 on every drone", line: "run payloads/brain-v1 --node d1 --node d2 --node d3 --node d4", expect: None, kind: D, tip: "Brain v1 straight onto all four drones, no hubs and no waves; takes about 2 s.", action: None },
-    Preset { id: "code-v2", group: "Brain code", label: "brain v2", line: "rollout payloads/brain-v2 --waves 1,3", expect: Some("GREEN"), kind: R, tip: "Brain v2 through the hubs, canary d1 first then d2-d4, pre-flight in the twin; expect GREEN in about 20 s.", action: None },
-    Preset { id: "code-v3", group: "Brain code", label: "brain v3 (no wind on the way home)", line: "rollout payloads/brain-v3 --waves 1,3", expect: Some("RED-PREFLIGHT"), kind: R, tip: "Brain v3 through the hubs; its pre-flight in the twin fails (no wind on the way home), so nothing is rolled out; a few seconds.", action: None },
-    Preset { id: "model-good", group: "Model weights (on v2)", label: "boat-good", line: "rollout payloads/brain-v2 --model payloads/models/boat-good.toml --waves 1,3", expect: Some("GREEN"), kind: R, tip: "The good detector model (the manifest payloads/models/boat-good.toml and the network it names), onto v2 through the hubs, canary first; each drone checks the signature and hashes, then installs it beside the old one. Expect GREEN in about 10 s.", action: None },
-    Preset { id: "model-blind", group: "Model weights (on v2)", label: "boat-evening-blind", line: "rollout payloads/brain-v2 --model payloads/models/boat-evening-blind.toml --waves 1,3", expect: Some("ROLLED-BACK"), kind: R, tip: "A detector model that fails in the evening (the manifest payloads/models/boat-evening-blind.toml), through the hubs: the canary goes red and is rolled back; about 10 s.", action: None },
-    Preset { id: "env-131", group: "Environment", label: "onnxruntime 1.31", line: "rollout payloads/perception-ort131 --waves 1,3", expect: Some("GREEN"), kind: R, tip: "A new onnxruntime environment (1.31) through the hubs, canary first; expect GREEN, tens of seconds.", action: None },
-    Preset { id: "env-132", group: "Environment", label: "onnxruntime 1.32 (pixi.lock only)", line: "rollout payloads/perception-ort132 --waves 1,3", expect: Some("GREEN"), kind: R, tip: "onnxruntime 1.32 whose environment comes from pixi.lock only, through the hubs; expect GREEN, tens of seconds.", action: None },
-    Preset { id: "env-111", group: "Environment", label: "onnxruntime 1.11 (bad lock)", line: "rollout payloads/perception-ort111 --waves 1,3", expect: Some("ROLLED-BACK"), kind: R, tip: "onnxruntime 1.11 (2022) with a bad lock, through the hubs: it cannot load the network (ONNX opset 17), the canary goes red on golden_match and is rolled back; tens of seconds.", action: None },
+    Preset { id: "setup", group: "Set-up", label: "brain v1 on every drone", line: "run payloads/brain-v1 --node d1 --node d2 --node d3 --node d4", expect: None, kind: D, tip: "Brain v1 straight onto all four drones, no hubs and no waves; takes about a second.", action: None },
+    Preset { id: "code-v2", group: "Brain code", label: "brain v2", line: "rollout payloads/brain-v2 --waves 1,3", expect: Some("GREEN"), kind: R, tip: "Brain v2 through the hubs, canary d1 first then d2-d4, pre-flight in the twin; expect GREEN; measured 1-2 min on a laptop (longer when it is busy).", action: None },
+    Preset { id: "code-v3", group: "Brain code", label: "brain v3 (no wind on the way home)", line: "rollout payloads/brain-v3 --waves 1,3", expect: Some("RED-PREFLIGHT"), kind: R, tip: "Brain v3 through the hubs; its pre-flight in the twin fails (no wind on the way home), so nothing is rolled out; measured about 3 s.", action: None },
+    Preset { id: "model-good", group: "Model weights (on v2)", label: "boat-good", line: "rollout payloads/brain-v2 --model payloads/models/boat-good.toml --waves 1,3", expect: Some("GREEN"), kind: R, tip: "The good detector model (the manifest payloads/models/boat-good.toml and the network it names), onto v2 through the hubs, canary first; each drone checks the signature and hashes, then installs it beside the old one. Expect GREEN; measured 1-2 min on a laptop (longer when it is busy).", action: None },
+    Preset { id: "model-blind", group: "Model weights (on v2)", label: "boat-evening-blind", line: "rollout payloads/brain-v2 --model payloads/models/boat-evening-blind.toml --waves 1,3", expect: Some("ROLLED-BACK"), kind: R, tip: "A detector model that fails in the evening (the manifest payloads/models/boat-evening-blind.toml), through the hubs: the canary goes red and is rolled back; measured 1-2 min on a laptop (longer when it is busy).", action: None },
+    Preset { id: "env-131", group: "Environment", label: "onnxruntime 1.31", line: "rollout payloads/perception-ort131 --waves 1,3", expect: Some("GREEN"), kind: R, tip: "A new onnxruntime environment (1.31) through the hubs, canary first; expect GREEN; measured 1-3 min on a laptop (longer when it is busy).", action: None },
+    Preset { id: "env-132", group: "Environment", label: "onnxruntime 1.32 (pixi.lock only)", line: "rollout payloads/perception-ort132 --waves 1,3", expect: Some("GREEN"), kind: R, tip: "onnxruntime 1.32 whose environment comes from pixi.lock only, through the hubs; expect GREEN; measured about 1 min on a laptop.", action: None },
+    Preset { id: "env-111", group: "Environment", label: "onnxruntime 1.11 (bad lock)", line: "rollout payloads/perception-ort111 --waves 1,3", expect: Some("ROLLED-BACK"), kind: R, tip: "onnxruntime 1.11 (2022) with a bad lock, through the hubs: it cannot load the network (ONNX opset 17), the canary goes red on golden_match and is rolled back; measured 15-60 s on a laptop.", action: None },
 ];
 
 /// The box's steps, in show order: the DEMO releases (docs/rii.md, "The demo profile: a rollout in ten minutes") on d2, d3, d4
@@ -146,6 +146,11 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// Whether it can do nothing without the box (`RII_BOX`): only QGroundControl opens on this Mac by itself.
+    pub fn needs_box(self) -> bool {
+        !matches!(self, Kind::Qgc)
+    }
+
     /// Only the box's own mission control commands the box's drones.
     fn box_only(self) -> bool {
         matches!(self, Kind::Fleet(_) | Kind::Setup)

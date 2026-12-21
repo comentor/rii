@@ -210,7 +210,7 @@ async fn run(a: Args) -> Result<()> {
         // is shown as interrupted, unless the release's own timeouts say it may take longer.
         "stale_after_s": match a.profile { term::Profile::Local => 240, term::Profile::Box => 3000 },
         "presets": presets,
-        "live": {"group": term::LIVE_GROUP, "host": term::box_host().unwrap_or_default(), "actions": term::LIVE.iter().filter(|a| a.available(a_profile)).map(|a| json!({"id": a.id, "label": a.label, "tip": a.tip, "confirm": a.confirm})).collect::<Vec<_>>()},
+        "live": {"group": term::LIVE_GROUP, "host": term::box_host().unwrap_or_default(), "actions": term::LIVE.iter().filter(|a| a.available(a_profile)).map(|a| json!({"id": a.id, "label": a.label, "tip": a.tip, "confirm": a.confirm, "needs_box": a.what.needs_box()})).collect::<Vec<_>>()},
         "sources": {
             "fleet": if fleet_on { "agents" } else { "off" },
             "fleet_registry": shown(&root, &fleet_path),
