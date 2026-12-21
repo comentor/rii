@@ -161,6 +161,10 @@ async fn run(a: Args) -> Result<()> {
     };
     let fleet_path = rel(&root, &a.fleet);
     let site_dir = rel(&root, &a.site);
+    // Folders of this machine never reach the page: the repository and the root become relative, the home folder `~`.
+    let (repo_s, root_s) = (repo.to_string_lossy().into_owned(), root.to_string_lossy().into_owned());
+    let state_s = fleet_path.parent().map(|p| p.to_string_lossy().into_owned());
+    bus::set_tidy(bus::Tidy::new(std::env::var("HOME").ok().as_deref(), &[&repo_s, &root_s], state_s.as_deref()));
     let bounds = load_bounds(&rel(&repo, &a.policy));
     let site = twin::load_site(&site_dir).map_err(|e| anyhow::anyhow!("the site {}: {e}", site_dir.display()))?;
     let site_json = site::describe(&site, &site_dir)?;
@@ -449,8 +453,8 @@ async fn system_route(State(s): State<AppState>, UrlPath(device): UrlPath<String
         return (StatusCode::NOT_FOUND, Json(json!({"error": format!("no device '{device}' in the registry")}))).into_response();
     };
     match fleet.system(d, true).await {
-        Ok(r) => ([(header::CACHE_CONTROL, "no-store")], Json(r)).into_response(),
-        Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({"error": format!("{e:#}")}))).into_response(),
+        Ok(r) => ([(header::CACHE_CONTROL, "no-store")], Json(bus::tidy(serde_json::to_value(r).unwrap_or_default()))).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, Json(bus::tidy(json!({"error": format!("{e:#}")})))).into_response(),
     }
 }
 
