@@ -130,7 +130,7 @@ impl App {
     /// Says that a record of the store cannot be read: in the log and as an event, once per problem (the
     /// callers are asked again every few seconds by every drone). The file is not touched.
     async fn store_broken(&self, problem: &str) {
-        if self.fetch_said.lock().unwrap().insert(format!("store|{problem}")) {
+        if self.fetch_said.locked().insert(format!("store|{problem}")) {
             self.say(format!("[agent] STORE BROKEN: {problem}")).await;
             self.event("error", "state.corrupt", format!("the hub's store is broken: {problem}"), serde_json::json!({"error": problem}));
         }
@@ -177,7 +177,7 @@ async fn put_desired(State(app): State<App>, axum::extract::Path(device): axum::
     // A hub keeps no record that the operator did not sign for this device: what it would serve could only be refused.
     let d = trust::open_desired(&env, &app.cfg.operator_keys, &device, &app.cfg.fleet).map_err(|e| fail(StatusCode::FORBIDDEN, format!("this hub stores only what the operator signed for {device}: {e}")))?;
     let kept = {
-        let _one = app.store_lock.lock().unwrap();
+        let _one = app.store_lock.locked();
         match app.store_get::<Signed>("desired", &device).and_then(|c| c.map(|c| desired_inside(&c).map(|d| (c, d))).transpose()) {
             Err(e) => Err(e),
             Ok(Some((c, cd))) if !d.wins_over(&cd) => Ok((c, cd, false)),
@@ -236,7 +236,7 @@ async fn put_report(State(app): State<App>, axum::extract::Path(device): axum::e
     // A report is what the device says now, and it says it again every few seconds: unlike a desired record
     // nobody wrote it by hand, so a broken one is replaced by the next (and said, so it is not silent).
     let (winner, was_broken) = {
-        let _one = app.store_lock.lock().unwrap();
+        let _one = app.store_lock.locked();
         let (cur, was_broken) = match app.store_get::<Signed>("reports", &device) {
             Ok(c) => (c, None),
             Err(e) => (None, Some(e)),
@@ -351,13 +351,13 @@ impl App {
             }
         }
         if let Some(why) = &unreadable {
-            if self.fetch_said.lock().unwrap().insert(format!("proto|{why}")) {
+            if self.fetch_said.locked().insert(format!("proto|{why}")) {
                 self.say(format!("[agent] {why}")).await;
                 let (kind, level) = if why.contains("REFUSES") { ("release.desired_refused", "error") } else { ("release.desired_unreadable", "warn") };
                 self.event(level, kind, why.clone(), serde_json::json!({"why": why}));
             }
         }
-        *self.unreadable.lock().unwrap() = unreadable;
+        *self.unreadable.locked() = unreadable;
         let (_, winner) = answers.iter().filter_map(|(_, d)| d.clone()).reduce(|a, b| if b.1.wins_over(&a.1) { b } else { a })?;
         let winner_env = answers.iter().filter_map(|(_, d)| d.as_ref()).find(|(_, d)| *d == winner).map(|(e, _)| e.clone())?;
         for (hub, d) in &answers {
@@ -425,7 +425,7 @@ async fn make_report(app: &App) -> Report {
     };
     let seen_gen = rs.seen.as_ref().map(|d| d.generation).unwrap_or(0);
     // A record this agent cannot read is something the operator wrote that it has not made so.
-    let unreadable = app.unreadable.lock().unwrap().clone();
+    let unreadable = app.unreadable.locked().clone();
     let state = if st.error.is_some() || rs_error.is_some() {
         "broken".to_string()
     } else if app.installing.load(Ordering::SeqCst) {
@@ -479,7 +479,7 @@ pub(super) async fn reconcile_tick(app: &App) {
         Ok(rs) => rs,
         Err(e) => {
             // Said once, not every tick; the report says it to the hubs all the time (`broken`).
-            if app.fetch_said.lock().unwrap().insert(format!("{RSTATE}|{e}")) {
+            if app.fetch_said.locked().insert(format!("{RSTATE}|{e}")) {
                 app.say(format!("[agent] STATE BROKEN, nothing is reconciled: {e}")).await;
                 app.event("error", "state.corrupt", format!("the reconcile progress is broken, nothing is reconciled: {e}"), serde_json::json!({"error": e}));
             }
@@ -638,7 +638,7 @@ async fn apply(app: &App, rs: &mut RState, d: &Desired, st: &DeviceState) {
     }
     // Taken before the switch: a report the new payload writes at once must not look older than it.
     let switched_at = now();
-    *app.last_fetch.lock().unwrap() = None;
+    *app.last_fetch.locked() = None;
     let mut result: Result<(), Fail> = Ok(());
     if let Some(r) = want_release {
         let h = app.history("history.json").unwrap_or_default();
@@ -654,11 +654,11 @@ async fn apply(app: &App, rs: &mut RState, d: &Desired, st: &DeviceState) {
         Ok(()) => {
             rs.switching = false;
             // The wait for the first report counts from the switch itself, not from before the install.
-            rs.switched_at = switched_at.max(*app.activated_at.lock().unwrap());
+            rs.switched_at = switched_at.max(*app.activated_at.locked());
             rs.handled = d.generation;
             rs.phase = "settling".into();
             rs.reason = None;
-            if let Some(f) = app.last_fetch.lock().unwrap().clone() {
+            if let Some(f) = app.last_fetch.locked().clone() {
                 rs.fetched = Some(f);
             }
         }
@@ -712,7 +712,7 @@ async fn settle(app: &App, rs: &mut RState, st: &DeviceState) {
     let why = if !st.running && st.docked {
         return; // stopped on purpose: nothing to judge
     } else if !st.running {
-        Some(format!("the new payload is not running ({})", app.starts.lock().unwrap().last_exit.clone().unwrap_or_else(|| "it never came up".into())))
+        Some(format!("the new payload is not running ({})", app.starts.locked().last_exit.clone().unwrap_or_else(|| "it never came up".into())))
     } else {
         // A model switch restarts nothing: its report must name the new model.
         let report = app.current_health(st.release.as_ref(), rs.switched_at).filter(|h| {

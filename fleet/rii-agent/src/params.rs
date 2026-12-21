@@ -7,6 +7,7 @@
 //! the agent writes it to `work/command.json` and the brain's answer is in `work/command-ack.json`.
 //! Every refusal is said: as the answer, as an event, and in `GET /params`.
 
+use super::lock::Locked;
 use super::{fail, now, oops, plain_name, write_atomic, App, Fail};
 use axum::extract::{Path as AxPath, Query, State};
 use axum::http::StatusCode;
@@ -58,7 +59,7 @@ impl App {
     }
 
     fn refuse_params(&self, generation: u64, why: &str) {
-        let _one = self.store_lock.lock().unwrap();
+        let _one = self.store_lock.locked();
         let mut s = self.params_state();
         s.seen = s.seen.max(generation);
         s.refused.push((generation, why.to_string(), now()));
@@ -92,7 +93,7 @@ impl App {
         let mut why = check_values(&to_check, &envelope, flying, None);
         // An unknown name is refused even when it would be "in force".
         why.extend(r.values.keys().filter(|k| rii_proto::params::lookup(k).is_none() && !to_check.contains_key(*k)).map(|k| format!("'{k}' is not a parameter")));
-        let _one = self.store_lock.lock().unwrap();
+        let _one = self.store_lock.locked();
         let mut st = self.params_state();
         // The same record twice (the hub's copy and the operator's own POST race each other) is taken once and is no refusal.
         if r.generation == st.accepted {
@@ -152,7 +153,7 @@ impl App {
             let Ok(p) = peek_params(&env) else { continue };
             // A record no operator key signed is said once, not at every poll.
             if let Err(e) = open_params(&env, &self.cfg.operator_keys, &self.cfg.name, &self.cfg.fleet) {
-                if self.fetch_said.lock().unwrap().insert(format!("params|{}|{}", hub.name, p.generation)) {
+                if self.fetch_said.locked().insert(format!("params|{}|{}", hub.name, p.generation)) {
                     self.refuse_params(0, &format!("hub {} holds a record this device REFUSES: {e}", hub.name));
                 }
                 continue;
@@ -185,7 +186,7 @@ async fn put_params_of(State(app): State<App>, AxPath(device): AxPath<String>, J
     // A hub keeps no record that the operator did not sign for this device: what it would serve could only be refused.
     let r = open_params(&env, &app.cfg.operator_keys, &device, &app.cfg.fleet).map_err(|e| fail(StatusCode::FORBIDDEN, format!("this hub stores only what the operator signed for {device}: {e}")))?;
     let (winner, stored) = {
-        let _one = app.store_lock.lock().unwrap();
+        let _one = app.store_lock.locked();
         match app.store_get::<Signed>("params", &device) {
             Err(e) => return Err(fail(StatusCode::CONFLICT, format!("{e}; this hub stores nothing over it"))),
             Ok(Some(cur)) if peek_params(&cur).is_ok_and(|c| c.generation >= r.generation) => (cur, false),

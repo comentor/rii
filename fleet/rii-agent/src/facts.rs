@@ -6,6 +6,7 @@
 use rii_proto::facts::{parse_set, Facts};
 use std::collections::BTreeMap;
 use std::path::Path;
+use crate::lock::Locked;
 use std::sync::{Mutex, OnceLock};
 
 static DETECTED: OnceLock<Facts> = OnceLock::new();
@@ -14,7 +15,7 @@ static FLAGS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 /// Facts given on the command line (`--fact l4t=36.4`) or in `RII_FACTS`; call before serving.
 pub fn set_from_flags(items: &[String]) -> Result<(), String> {
     let m = parse_set(items).map_err(|e| e.to_string())?;
-    *FLAGS.lock().unwrap() = m;
+    *FLAGS.locked() = m;
     Ok(())
 }
 
@@ -45,7 +46,7 @@ fn detect(pixi: &Path) -> Facts {
 /// The device's facts now. Blocking (the first call runs pixi): call from `spawn_blocking`.
 pub fn current(pixi: &Path, root: &Path) -> Facts {
     let mut f = DETECTED.get_or_init(|| detect(pixi)).clone();
-    f.set.extend(FLAGS.lock().unwrap().clone());
+    f.set.extend(FLAGS.locked().clone());
     let detected = f.platform.clone();
     if let Ok(text) = std::fs::read_to_string(root.join("facts.json")) {
         match serde_json::from_str::<BTreeMap<String, String>>(&text) {

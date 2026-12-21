@@ -47,6 +47,8 @@ use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt;
 
 mod facts;
+mod lock;
+use lock::Locked;
 mod params;
 mod reconcile;
 mod tls_listener;
@@ -550,7 +552,7 @@ impl App {
             let why = match got {
                 Ok(b) if sha256_hex(&b) == sha256 => {
                     let info = FetchInfo { artifact: id.into(), hub: hub.name.clone(), bytes: b.len() as u64, ms: t0.elapsed().as_millis() as u64, skipped: skipped.clone() };
-                    self.fetch_said.lock().unwrap().clear();
+                    self.fetch_said.locked().clear();
                     self.say(format!("[agent] fetched {id} from {} ({} bytes, {} ms)", hub.name, info.bytes, info.ms)).await;
                     self.event(
                         "info",
@@ -565,7 +567,7 @@ impl App {
             };
             // The reconcile loop asks again every tick: each way of failing is said once until a fetch works.
             let new = {
-                let mut said = self.fetch_said.lock().unwrap();
+                let mut said = self.fetch_said.locked();
                 if said.len() >= 64 {
                     said.clear();
                 }
@@ -602,7 +604,7 @@ impl App {
     fn event(&self, level: &str, kind: &str, text: impl Into<String>, data: serde_json::Value) {
         let e = FleetEvent::new(&self.cfg.name, now(), level, kind, text, data);
         let Ok(json) = serde_json::to_string(&e) else { return };
-        let mut ev = self.events.lock().unwrap();
+        let mut ev = self.events.locked();
         if ev.0.len() >= EVENTS_KEPT {
             ev.0.pop_front();
         }
@@ -613,14 +615,14 @@ impl App {
     /// The state as the last change left it. Does not take the lock of `inner`: a stop or a start in
     /// progress does not hold it up (the payload that is being stopped shows as running until it has gone).
     async fn state(&self) -> DeviceState {
-        let seen = self.view.lock().unwrap().clone();
+        let seen = self.view.locked().clone();
         self.state_with(&seen)
     }
 
     /// Makes what `inner` holds visible to the readers of [`App::view`]. Called by whoever changed `inner`,
     /// while still holding it.
     fn publish(&self, inner: &Inner) {
-        *self.view.lock().unwrap() = inner.clone();
+        *self.view.locked() = inner.clone();
     }
 
     /// The state, read while the caller holds `inner`, so that a check made right before a switch
@@ -651,7 +653,7 @@ impl App {
             .map(|h| h.versions)
             .unwrap_or_default();
         if let (Some(r), false) = (rel.last(), libs.is_empty()) {
-            *self.known_libs.lock().unwrap() = Some((r.clone(), libs.clone()));
+            *self.known_libs.locked() = Some((r.clone(), libs.clone()));
         }
         DeviceState {
             name: self.cfg.name.clone(),
@@ -670,7 +672,7 @@ impl App {
             uptime_s: self.started.elapsed().as_secs(),
             error,
             cache: self.cache_info(),
-            last_fetch: self.last_fetch.lock().unwrap().clone(),
+            last_fetch: self.last_fetch.locked().clone(),
         }
     }
 
@@ -978,11 +980,11 @@ impl App {
                 _ => "error",
             };
             let said = status.map(|s| s.to_string()).unwrap_or_else(|e| e.to_string());
-            app.starts.lock().unwrap().last_exit = Some(said.clone());
+            app.starts.locked().last_exit = Some(said.clone());
             app.event(level, "release.exited", format!("the payload exited: {said}"), serde_json::json!({"release": rid}));
             app.say(format!("[agent] the payload exited: {said}")).await;
         });
-        self.starts.lock().unwrap().count += 1;
+        self.starts.locked().count += 1;
         inner.running = Some(Running { pid, stop_timeout, done, command: argv, started_at: now() });
         self.publish(inner);
         Ok(())
@@ -1086,7 +1088,7 @@ impl App {
     /// device, so that nobody has to guess whether it still flies.
     async fn activate(&self, inner: &mut Inner, id: &str, env: &Env, old_h: &[String], new_h: &[String]) -> Result<(), String> {
         self.save_history("history.json", new_h).map_err(|e| format!("cannot write history.json ({e}); nothing was stopped"))?;
-        *self.activated_at.lock().unwrap() = now();
+        *self.activated_at.locked() = now();
         self.stop(inner).await;
         let Err(e) = self.start(inner, id, env).await else { return Ok(()) };
         let mut msg = format!("release {id} could not be started: {e:#}");
@@ -1122,7 +1124,7 @@ async fn post_runs(State(app): State<App>, Query(q): Query<RunQ>, body: Bytes) -
     if let Some(said) = q.hash.as_ref().filter(|h| **h != id) {
         return Err(fail(StatusCode::BAD_REQUEST, format!("the archive hashes to {id}, the request says {said}")));
     }
-    *app.last_fetch.lock().unwrap() = None;
+    *app.last_fetch.locked() = None;
     let sha = sha256_hex(&body);
     install_release(&app, &body, id, &sha, q.start.unwrap_or(true), false).await
 }
@@ -1247,13 +1249,13 @@ async fn do_install(app: &App, kind: &str, id: String, sha256: &str) -> Result<(
     if app.cfg.hubs.is_empty() {
         return Err(fail(StatusCode::CONFLICT, "this agent has no hub to fetch from (start it with --hub name=url), send it the bytes directly instead"));
     }
-    *app.last_fetch.lock().unwrap() = None;
+    *app.last_fetch.locked() = None;
     if kind == "releases" && app.cfg.root.join("releases").join(&id).join("pixi.toml").exists() {
         app.say(format!("[agent] release {id} is already on the disk, nothing to fetch")).await;
         return install_release(app, &[], id, sha256, true, true).await.map(|_| ());
     }
     let (bytes, info) = app.fetch(kind, &id, sha256).await.map_err(|e| fail(StatusCode::BAD_GATEWAY, e))?;
-    *app.last_fetch.lock().unwrap() = Some(info);
+    *app.last_fetch.locked() = Some(info);
     if kind == "releases" {
         install_release(app, &bytes, id, sha256, true, true).await.map(|_| ())
     } else {
@@ -1376,7 +1378,7 @@ struct ModelQ {
 
 async fn post_models(State(app): State<App>, Query(q): Query<ModelQ>, body: Bytes) -> Result<Json<DeviceState>, Fail> {
     app.guard()?;
-    *app.last_fetch.lock().unwrap() = None;
+    *app.last_fetch.locked() = None;
     if !plain_name(&q.name) {
         return Err(fail(StatusCode::BAD_REQUEST, "the model name must be a plain file name"));
     }
@@ -1399,7 +1401,7 @@ async fn refuse_model(app: &App, id: &str, why: String) -> Fail {
 
 /// Adds one fetch of a model's file to what the drone tells of this install (`last_fetch`: one line for the whole model).
 fn note_model_fetch(app: &App, id: &str, info: FetchInfo) {
-    let mut g = app.last_fetch.lock().unwrap();
+    let mut g = app.last_fetch.locked();
     match g.as_mut() {
         Some(f) => {
             f.bytes += info.bytes;
@@ -1441,7 +1443,7 @@ async fn install_model(app: &App, body: &[u8], name: &str) -> Result<Json<Device
     // The ground check: what the drone's payload says it runs, against what the model needs. Before any file is fetched.
     if app.cfg.kind == Kind::Drone {
         let st = app.state().await;
-        let libs = match (st.libs.is_empty(), app.known_libs.lock().unwrap().clone()) {
+        let libs = match (st.libs.is_empty(), app.known_libs.locked().clone()) {
             (true, Some((rel, known))) if st.release.as_ref() == Some(&rel) => known,
             _ => st.libs,
         };
@@ -1618,7 +1620,7 @@ async fn get_logs(State(app): State<App>, Query(q): Query<LogQ>) -> impl IntoRes
 /// `follow=false`. Every `data:` line is one JSON event.
 async fn get_events(State(app): State<App>, Query(q): Query<LogQ>) -> impl IntoResponse {
     let (past, live) = {
-        let ev = app.events.lock().unwrap();
+        let ev = app.events.locked();
         let n = q.tail.unwrap_or(100);
         (ev.0.iter().skip(ev.0.len().saturating_sub(n)).cloned().collect::<Vec<String>>(), ev.1.subscribe())
     };
@@ -1641,10 +1643,10 @@ struct SystemQ {
 async fn get_system(State(app): State<App>, Query(q): Query<SystemQ>) -> Result<Json<rii_proto::system::SystemReport>, Fail> {
     let inputs = {
         // The copy, not the lock: a stop in progress must not hold up the report.
-        let inner = app.view.lock().unwrap().clone();
+        let inner = app.view.locked().clone();
         let run = inner.running.as_ref();
         let (starts, last_exit) = {
-            let s = app.starts.lock().unwrap();
+            let s = app.starts.locked();
             (s.count, s.last_exit.clone())
         };
         system::Inputs {
@@ -1777,7 +1779,7 @@ async fn auth(State(app): State<App>, req: Request, next: Next) -> Response {
         Err(why) => return refused(&app, &why, &method, &path),
     };
     {
-        let mut seen = app.nonces.lock().unwrap();
+        let mut seen = app.nonces.locked();
         seen.retain(|_, until| *until >= t);
         if seen.insert(c.nonce.clone(), c.expires_at).is_some() {
             drop(seen);
@@ -1967,6 +1969,34 @@ mod tests {
         for (m, path) in [(M::PUT, "/reports/d2"), (M::PUT, "/desired/d2"), (M::GET, "/desired/d2"), (M::POST, "/runs"), (M::POST, "/install"), (M::POST, "/stop"), (M::POST, "/rollback"), (M::PUT, "/scenario"), (M::GET, "/logs"), (M::GET, "/events"), (M::GET, "/state"), (M::GET, "/desired"), (M::GET, "/reports/d2"), (M::DELETE, "/desired/d1")] {
             assert!(may("d1", &m, path).is_err(), "{m} {path} is not for a device");
         }
+    }
+
+    /// Panics in a thread that holds `m`, and joins it: `m` is poisoned afterwards.
+    fn poison<T: Send + 'static>(m: &Arc<std::sync::Mutex<T>>) {
+        let m = m.clone();
+        let _ = std::thread::spawn(move || {
+            let _held = m.lock().unwrap();
+            panic!("a thread dies holding the lock (expected in this test)");
+        })
+        .join();
+    }
+
+    #[tokio::test]
+    async fn an_agent_whose_mutexes_were_poisoned_by_a_panic_still_answers() {
+        let (d, app) = test_app("poisoned", Kind::Drone, vec![]);
+        poison(&app.events);
+        poison(&app.view);
+        poison(&app.starts);
+        poison(&app.last_fetch);
+        poison(&app.fetch_said);
+        assert!(app.events.lock().is_err() && app.view.lock().is_err(), "the mutexes are poisoned");
+        app.event("info", "release.test", "after the panic", serde_json::json!({}));
+        assert_eq!(app.events.locked().0.len(), 1, "an event is still logged");
+        let state = get_state(State(app.clone())).await;
+        assert_eq!(state.0.name, "d", "the state is still served");
+        let report = get_system(State(app.clone()), Query(SystemQ { packages: Some(false) })).await.map_err(|e| e.1);
+        assert!(report.is_ok(), "the system report is still served: {report:?}");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// The drone's payload says what it runs on: a current release and a health report of it that names `libs`.
@@ -2499,7 +2529,7 @@ esac
         }
         let log = std::fs::read_to_string(app.work().join("run.log")).unwrap();
         assert_eq!(log.matches("did not serve it").count(), 1, "{log}");
-        assert_eq!(app.events.lock().unwrap().0.iter().filter(|e| e.contains("release.fetch_failed")).count(), 1);
+        assert_eq!(app.events.locked().0.iter().filter(|e| e.contains("release.fetch_failed")).count(), 1);
         // Another reason is news again.
         app.fetch("releases", "fedcba9876543210", &"0".repeat(64)).await.unwrap_err();
         assert_eq!(std::fs::read_to_string(app.work().join("run.log")).unwrap().matches("did not serve it").count(), 2);

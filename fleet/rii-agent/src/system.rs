@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::ffi::CStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use crate::lock::Locked;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -68,49 +69,49 @@ pub(crate) struct Cache {
 
 impl Cache {
     fn statics(&self, pixi: &Path) -> Statics {
-        if let Some((at, s)) = self.statics.lock().unwrap().as_ref() {
+        if let Some((at, s)) = self.statics.locked().as_ref() {
             if at.elapsed() < STATIC_FOR {
                 return s.clone();
             }
         }
         let (gpus, gpu_source) = gpus();
         let s = Statics { host: host(), cpu: cpu(), memory_total: memory_total(), gpus, gpu_source, pixi_version: pixi_version(pixi) };
-        *self.statics.lock().unwrap() = Some((Instant::now(), s.clone()));
+        *self.statics.locked() = Some((Instant::now(), s.clone()));
         s
     }
 
     fn network(&self) -> NetworkInfo {
-        if let Some((at, n)) = self.net.lock().unwrap().as_ref() {
+        if let Some((at, n)) = self.net.locked().as_ref() {
             if at.elapsed() < NET_FOR {
                 return n.clone();
             }
         }
         let n = network();
-        *self.net.lock().unwrap() = Some((Instant::now(), n.clone()));
+        *self.net.locked() = Some((Instant::now(), n.clone()));
         n
     }
 
     fn store(&self, root: &Path) -> (Option<u64>, Option<u64>) {
-        if let Some((at, r, m)) = self.store.lock().unwrap().as_ref() {
+        if let Some((at, r, m)) = self.store.locked().as_ref() {
             if at.elapsed() < SIZES_FOR {
                 return (*r, *m);
             }
         }
         let (r, m) = (dir_bytes(&root.join("releases")), dir_bytes(&root.join("models")));
-        *self.store.lock().unwrap() = Some((Instant::now(), r, m));
+        *self.store.locked() = Some((Instant::now(), r, m));
         (r, m)
     }
 
     fn env_bytes(&self, prefix: &str) -> Option<u64> {
         if !Path::new(prefix).is_dir() {
-            self.envs.lock().unwrap().remove(prefix);
+            self.envs.locked().remove(prefix);
             return None;
         }
-        if let Some(b) = self.envs.lock().unwrap().get(prefix) {
+        if let Some(b) = self.envs.locked().get(prefix) {
             return Some(*b);
         }
         let b = dir_bytes(Path::new(prefix))?;
-        self.envs.lock().unwrap().insert(prefix.to_string(), b);
+        self.envs.locked().insert(prefix.to_string(), b);
         Some(b)
     }
 
@@ -120,7 +121,7 @@ impl Cache {
         let sha = sha256_hex(text.as_bytes());
         let key = format!("{sha}/{environment}");
         let parsed = {
-            let mut locks = self.locks.lock().unwrap();
+            let mut locks = self.locks.locked();
             locks.entry(key).or_insert_with(|| this_platform().and_then(|p| lock_packages(&text, environment, p))).clone()
         };
         Some(match parsed {
