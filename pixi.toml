@@ -48,6 +48,14 @@ view = { cmd = "python patrol/view.py", description = "Show a twin run in the Re
 # the whole workspace is built first: a workspace `cargo test` builds the binaries only of packages that have
 # tests (rii, twin, brain), and fleet/rii/tests/story.rs flies the real rii-agent, brain and twin
 test = { cmd = "cargo build --locked --release --manifest-path fleet/Cargo.toml && cargo test --locked --release --manifest-path fleet/Cargo.toml", description = "Build the workspace and run every test: the brain, the fleet manager and the whole fleet in the twin" }
+# Format and lint of the Rust workspace. The commands are `cargo-fmt fmt` and `cargo-clippy clippy`, the binaries of this
+# environment, not `cargo fmt` / `cargo clippy`: cargo looks for a subcommand in ~/.cargo/bin first, where a machine with
+# rustup may keep an older rustfmt or clippy (it did here: 1.78), and the check would then judge by another toolchain.
+# fleet/vendor is a patch of an upstream crate, kept byte-identical, so rustfmt is run per package and never reaches it
+# (it is outside the workspace; clippy lints the workspace members only).
+fmt-check = { cmd = "cargo-fmt fmt --manifest-path fleet/Cargo.toml -p patrol-core -p twin -p rii-proto -p rii-tls -p rii-agent -p rii -p brain -p rii-ui -- --check", description = "rustfmt --check over the workspace crates (fleet/vendor excluded)" }
+fmt = { cmd = "cargo-fmt fmt --manifest-path fleet/Cargo.toml -p patrol-core -p twin -p rii-proto -p rii-tls -p rii-agent -p rii -p brain -p rii-ui", description = "Format the workspace crates with rustfmt (fleet/vendor excluded)" }
+lint = { cmd = "cargo-clippy clippy --manifest-path fleet/Cargo.toml --workspace --all-targets --locked -- -D warnings", description = "clippy over the whole workspace, tests included; every warning is an error" }
 # the health report of the perception payload (standard library unittest; onnxruntime is faked)
 test-payloads = { cmd = "python -m unittest discover -s payloads/perception-boat -p 'test_*.py' && python -m unittest discover -s detector -p 'test_*.py'", description = "Test the health report and the golden-frame check of the boat detector's perception payload (payloads/perception-boat/app/infer.py), and the parts of detector/eval.py and detector/train.py that run without torch" }
 
