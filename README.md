@@ -51,14 +51,18 @@ the other two and the logs hold a home directory path and are not published.
 
 What is real and what is not:
 
-| Part | Real software | Simulated world | Stand-in | Measured | Not run |
-|---|---|---|---|---|---|
-| Fleet manager: CLI, agents, hubs, pull rollouts, rollback | real processes, HTTP, `pixi install --locked` | | | `pixi run test`: 284 Rust tests passed in 962 s, one run on a Mac (log not in the repo) | any device that is not a laptop |
-| The brain: auctions, energy rule, Zenoh | one process per drone | kinematic body; battery and wind are the twin's | | three drones in PX4 SITL for 15 min, once (`docs/brain.md`, "What the box runs showed"); a rollout over three PX4 SIH drones every night (`docs/brain.md`, "The nightly flight on PX4 SIH") | longer runs, more than three drones |
-| Pre-flight | the twin, own code | the canary layout (the release as one drone, the old logic on the rest) in the policy's wind and gusts, the whole fleet on the release under a steady wind from each of 8 compass points, and, in a milder wind, with 30 % lost mail, with a drone silenced at 700 s, and with eight boats found by a detector model; on seeds 1001-1005, none of which a bound was chosen on | | `the_stress_scenario_catches_v3_and_passes_v2_and_v1`, `fleet/twin/tests/patrol.rs`; held-out seeds 1001-1020: v1 0 red, v2 1 red, v3 20 red (`docs/patrol-design.md`) | whether a killed drone's sector is retaken (no good release meets a bound); a defect of mail or boats (none exists to catch) |
-| Boat detector network (1.86 M parameters) | trained from scratch | Gazebo frames only | | [`docs/evidence/detector/`](docs/evidence/detector) | any real camera |
-| Aircraft, camera, flight controller | | PX4 SITL and Gazebo, optional, on a Linux GPU machine | | | any real one |
-| Compatibility gate | the check | | faked device facts | tests only | a real Jetson |
+| Part | Real | Simulated, or not run |
+|---|---|---|
+| Fleet manager: CLI, agents, hubs, pull rollouts, rollback | Real processes over HTTPS with mutual TLS; `pixi install --locked` | Run on localhost only; not run on any device that is not a laptop |
+| The brain: auctions, energy rule, Zenoh | One real process per drone | A kinematic body; battery and wind come from the twin. PX4 flights: see the full table |
+| Pre-flight | The twin, own code, with a stress scene, held-out seeds and a test that fails on a bad release | The scenes are simulated; two defect kinds cannot be caught (see the full table) |
+| Boat detector network | Trained from scratch (1.86 M parameters) | Gazebo frames only; no real camera |
+| Aircraft, camera, flight controller | Nothing | PX4 SITL and Gazebo, optional, on a Linux GPU machine; no real one |
+| Compatibility gate | The check | Device facts are faked in tests; not run on a real Jetson |
+
+Every cell in full, with the tests and logs behind it: [`docs/limits.md`](docs/limits.md#what-is-real-in-detail). The
+pre-flight's test is `the_stress_scenario_catches_v3_and_passes_v2_and_v1` in `fleet/twin/tests/patrol.rs`; the detector's
+evidence is in [`docs/evidence/detector/`](docs/evidence/detector).
 
 ## Main cases and side explorations
 
