@@ -91,7 +91,7 @@ least 120 s, counted back from the last one. So the first one goes to a hub long
 | `min_airborne_after_first_minute`, `seconds_with_fewer_than_two_airborne` | the rule "at least 2 in the air" |
 | `sector_double_owner_s` | how many seconds a sector had two owners |
 | `pad_overbooked_steps` | a hub had more drones standing than it had pads |
-| `drones[].charges`, `drones[].sorties` | the charges and sorties of each drone |
+| `drones[].charges`, `drones[].sorties` | the charges and flights of each drone |
 | `drones[].return_cost_error` | actual minus forecast charge for the way home: `returns`, `median`, `max`, `each` (below) |
 | `drones[].detector`, `detector` | the boat detector: per drone and for the fleet (below); `null` if there is no detector |
 
@@ -116,11 +116,11 @@ knows the wind (the mean), not the gusts.
 
 The minus in calm is the 10 s reserve plus the landing. The distributions of v2 and v3 **overlap**: v3 is wrong
 only on the ways that go against the wind. On seed 3 its ways went sideways, and the error is +0.002, as for v2.
-The threshold for `return_cost_error` (the worst return of a sortie) is in the fleet policy `payloads/fleet-policy.toml` (0.025 when this was measured),
+The threshold for `return_cost_error` (the worst return of a flight) is in the fleet policy `payloads/fleet-policy.toml` (0.025 when this was measured),
 `[health]`, the single place for all bounds; the brain manifests only refer to it (`[tool.rii] policy`). The
 worst v2 over 320 drone runs (wind (-4,-3) and (4,3)) is 0.018; v1 once in 280 is 0.027. The v3 canary (v3 +
 3 x v2) on 20 seeds: the threshold catches 7, together with `min_landing_charge < 0.18` it is 9. On run seeds
-1/2/3: 0.032 / 0.018 / 0.002, that is, it catches only seed 1. The threshold holds for sorties of 30 min:
+1/2/3: 0.032 / 0.018 / 0.002, that is, it catches only seed 1. The threshold holds for flights of 30 min:
 in 90 min v2 reaches 0.042 (a long way against the wind, gusts stronger than the mean wind).
 
 ## Stress scenario
@@ -185,7 +185,7 @@ data they were chosen on. Two changes follow (`payloads/fleet-policy.toml`, `[pr
   policy was set on seeds 1-20 (the tuning seeds); `rii preflight payloads/brain-vN --seeds 1-20` still flies them. The seeds
   of a rollout are in its record (`preflight_seeds`) and in the `preflight.start` step.
 - **Three scenes on every seed**, besides the canary layout and the eight stress winds: lost and late mail, one drone silenced
-  mid-sortie, and boats. Each has the whole fleet on the candidate; the twin options are the ones it already had (`--loss`,
+  mid-flight, and boats. Each has the whole fleet on the candidate; the twin options are the ones it already had (`--loss`,
   `--delay`, `--kill`, `--detector`, `--boats`). A scene says what the world does (`World` in `fleet/rii/src/lib.rs`); the fleet
   list (`v3,v3,v3,v3`) is the only place that says how the candidate is flown, so a later release that is a built binary
   changes that one place.
@@ -207,7 +207,7 @@ v3 run, as a wind two thirds of the stress run's.
 |---|---|---|---|
 | lost mail 30 %, delay 0.5-3 s (the peer window is 5 s) | `auction_conflicts` 0 to 7.2 s for both (10 % lost: 3.2 s, 50 %: 5.7 s; 2 to 6 s late and nothing lost: 10.3 s) | `auction_conflicts` at most 15 s in this scene instead of 0 | 2.1 x the worst good value |
 | drone 2 silenced at 700 s | survivors' landing charge at least 0.199, `return_cost_error` at most 0.0094; no drone in the air at some moment on 1 seed of 20 (v2) | `airborne_min` has no lower bound here (0); the rest as in `[health]` | none to give: the number is not judged |
-| 8 boats, `boat-good`, evening | v1 found 6 to 8 of 8 (at least 0.75), v2 7 to 8 (at least 0.875); false alarms per sortie at most 1.5 (bound 2) | `boats_found` at least 0.5 | 0.25 (two boats of eight) under the worse good release |
+| 8 boats, `boat-good`, evening | v1 found 6 to 8 of 8 (at least 0.75), v2 7 to 8 (at least 0.875); false alarms per flight at most 1.5 (bound 2) | `boats_found` at least 0.5 | 0.25 (two boats of eight) under the worse good release |
 
 What the silenced-drone scene does **not** judge: whether its sector is retaken. After the silence v2 retook it on 1 seed of 20
 and v1 on 13 of 20 (`retake_s` is printed; a sector nobody took counts as the rest of the run), so no bound can be set from the good
@@ -253,7 +253,7 @@ releases; the silenced drone's sector is reported and not judged.
 
 *Cons:* the stress scenario and the three scenes are still chosen by a person who knew v3's defect, so only the seeds are held out, not
 the scenes; five seeds stop a good release in about one rollout of four to five (estimate above, 23 %); the weather of the scenes, the loss
-share and the kill time were picked once, without a sweep over them; `boats_found` 0.5 and `auction_conflicts` 15 s rest on 40 runs of good
+share and the time a drone is stopped were picked once, without a sweep over them; `boats_found` 0.5 and `auction_conflicts` 15 s rest on 40 runs of good
 releases each and a margin chosen by hand.
 
 *Rejected:* (1) moving the held-out seeds or the bounds after seeing seed 1020 (it would make the check a fit again); (2) setting the new
@@ -284,9 +284,9 @@ were invented when this section was written and are now the detector's measured 
 - **Numbers:** `detected`, `missed`, `mean_time_to_detect_s` (from the boat's appearance), `false_alarms`,
   `false_alarms_per_sortie`, `circling_s`. For rii it is the drone's `false_alarms_per_sortie`.
 
-4 x v2, 20 seeds of 30 min (8 boats per run, 160 in all); false alarms per sortie are per drone (80):
+4 x v2, 20 seeds of 30 min (8 boats per run, 160 in all); false alarms per flight are per drone (80):
 
-| | alarms per sortie: median (max) | > 2 | found · time to detect | age, s (p95) |
+| | alarms per flight: median (max) | > 2 | found · time to detect | age, s (p95) |
 |---|---|---|---|---|
 | calm, no detector | | | | 292 (915) |
 | calm, any model, day | 0 (1.0) | 0 | 142 · 287 s | 323 (1202) |
@@ -309,7 +309,7 @@ a terminal and `NO_COLOR` is not set. A finished run exits 0 whatever the verdic
 
 - **Kinematics, not dynamics.** A drone is a point with a constant airspeed of 10 m/s. No acceleration,
   braking, turn radius, or position-hold error.
-- **The battery is a linear timer** of 18 min + the cost of the climb (a goto and the way-home forecast charge it; the take-off climb itself costs its time only, about 36 s of battery per sortie at 0.6 s/m and 60 m, kept as a known gap). No dependence on speed, headwind,
+- **The battery is a linear timer** of 18 min + the cost of the climb (a goto and the way-home forecast charge it; the take-off climb itself costs its time only, about 36 s of battery per flight at 0.6 s/m and 60 m, kept as a known gap). No dependence on speed, headwind,
   temperature, or voltage sag.
 - **The wind is known exactly** and is the same over the whole harbour area; the gusts are one random process for
   everyone. A real drone estimates the wind itself, with error.

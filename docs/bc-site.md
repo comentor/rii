@@ -1,6 +1,6 @@
 # The bc world: Nanaimo harbour, British Columbia (Protection Island + Newcastle Island / Saysutshun)
 
-A real place. A swarm of 4 drones patrols a 1.5 x 1.5 km square over Mark
+A real place. A fleet of 4 drones patrols a 1.5 x 1.5 km square over Mark
 Bay. In the frame: the village on Protection Island with a floating pub, the park's docks on Newcastle Island /
 Saysutshun, the downtown Nanaimo marinas along Newcastle Island Passage, and hundreds of boats at anchor. The
 terrain is from 1 m lidar, the colour from the city's 4 cm orthophoto.
@@ -279,7 +279,7 @@ Data limits:
   the canopy. In the simulation there is no collision with the forest.
 - **The photo is from 2020, at low tide.** The shoals near the "beach" hub are land on the photo, but in the
   terrain they are ≤ 0, that is, water.
-- **The hundreds of boats on the photo do not move.** A "find a boat" detector will fire on every one of them.
+- **The hundreds of boats on the photo do not move.** A "find a boat" detector will raise an alarm on every one of them.
   A demo needs moving boat models and probably a mask of the moorings. Without that, "found a boat" means nothing.
 - **The Sentinel-2 seam in the north-east** (10 m, colour matched) is visible on `preview.png` but lies outside
   the patrol square.
@@ -294,7 +294,7 @@ about 84 m (0.31 m/px). That is still coarser than the 0.5 m texel, so the resol
 texture: an 8-12 m boat is 16-24 texels long. So one camera sees the boats, but either one must fly at ~85 m,
 or the twin must be run with `--swath 140`. The box rule is one camera in the whole sim, drones added one at a
 time. Since 2026-11-20 four drones run in one Gazebo (`docs/multi-drone-sim.md`), but only drone 1
-carries the camera, so the swarm's camera coverage is still checked only in the twin.
+carries the camera, so the fleet's camera coverage is still checked only in the twin.
 
 ## The default site, the operating point and the page's map
 
