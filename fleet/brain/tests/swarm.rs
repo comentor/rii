@@ -339,10 +339,13 @@ fn a_person_takes_a_drone_over_its_peers_hear_it_and_the_brain_rejoins_when_give
     let took_over = events.iter().find(|e| e["kind"] == "human.took_over").expect("d3 said a person flies it");
     assert_eq!(took_over["data"]["sector"].as_u64(), Some(sector), "the sector given up: {took_over}");
 
-    // Every peer heard it within a couple of seconds, both ways.
+    // Every peer heard it within a couple of seconds, both ways. The lag runs from the pilot's own events, logged at the
+    // moment it happened: state.jsonl is sampled periodically, so its first `human` change can come after a peer's event.
+    let released = events.iter().find(|e| e["kind"] == "human.released").expect("d3 said the brain flies it again");
+    let (took_at, gave_at) = (took_over["sim_t"].as_f64().unwrap(), released["sim_t"].as_f64().unwrap());
     for d in DRONES.iter().filter(|d| **d != pilot) {
         let ev = s.lines(d, "events.jsonl");
-        for (kind, at) in [("human.peer_took_over", took), ("human.peer_released", gave)] {
+        for (kind, at) in [("human.peer_took_over", took_at), ("human.peer_released", gave_at)] {
             let e = ev.iter().find(|e| e["kind"] == kind && e["data"]["peer"] == pilot).unwrap_or_else(|| panic!("{d}: no {kind}"));
             let lag = e["sim_t"].as_f64().unwrap() - at;
             assert!((0.0..=3.0).contains(&lag), "{d}: {kind} {lag:.2} s after it happened");
