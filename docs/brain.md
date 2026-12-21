@@ -508,7 +508,7 @@ The script flies the real brain on PX4's own physics (SIH, headless, no Gazebo) 
 What it does, in order:
 
 1. PX4 v1.17.0 (`sim/sih/PX4_TAG`) is built by `scripts/sitl-px4-build.sh` in the pixi environment `px4` (`pixi run -e px4 sitl-build`).
-   SIH is part of the default `px4_sitl_default` target. Build time, first build with no cache: 175 s (run 50634770796, the
+   The target is PX4's own `px4_sitl_nolockstep` (SIH in real time, no lockstep scheduler; see "Why the nightly builds without lockstep" below). Build times below are of the earlier `px4_sitl_default` target; the first nolockstep build with no cache was not timed separately. First build with no cache: 175 s (run 50634770796, the
    `PX4 build` notice). With the ccache cache only: 63 s and 35 s to 39 s in later runs. The cache of the finished build (`out/px4`)
    is keyed by the tag, the build script and `pixi.lock`; its hit case was seen in run 50668669967 (`PX4 build` notice: restored from the cache, not built).
 2. Three PX4 instances start (`px4 -i N`, model `sihsim_quadx`). Drone N is instance N-1, `MAV_SYS_ID` N, the brain listens on UDP
@@ -567,6 +567,21 @@ that its rollout is rolled back and that the reason names `return_cost_error` or
 rolled back with `min_landing_charge` 0.163 and `return_cost_error` 0.0549. `v3` (the forecast ignores the wind) cannot be the negative
 here: SIH has no wind, and in calm air `v3` and `v2` forecast the same (`v4_leaves_the_descent_out...` asserts it). The earlier release C
 (a logic version that does not exist, so the brain exits at start) tested only the rollback path and is no longer flown.
+
+### Why the nightly builds without lockstep
+
+With the default target `px4_sitl_default` (SIH under PX4's lockstep scheduler) one instance in several runs lost its baro, compass and battery data
+at its first arm. Runs 50671300669, 50679254967 and 50683112038 were red for it: `Preflight Fail: No valid data from Baro 0`, `... Compass 0`, `Battery unhealthy`,
+then `Arming denied: Resolve system health failures first`, `Failsafe: blind land`, and the rollout of B was PARTIAL (a drone that never docked). The annotations of the
+last of them name the instance (`commander check` FAILED on one of three). It was reproduced on a Mac under a load average of 13 to 15, where `px4-work_queue status` showed,
+on the failing instance, the items of the `wq:hp_default` thread running at 0.7 to 3.4 Hz (`sensor_baro_sim` 0.7 instead of 20, `sensor_mag_sim` 1.6 instead of 50, `battery_simulator` 3.2 instead of 100)
+while the healthy instance ran at the nominal rates, and `sensor_accel` stayed fresh while baro, mag and battery data stood still. The decoded `health_report` flags named the
+absolute pressure, battery and magnetometer. This was a stall of the simulated sensors, not a real health fault of the vehicle, and it began when the lockstep started (first actuator output, the first arm).
+The root cause inside PX4's lockstep was not found; the nightly avoids it by building PX4's own `px4_sitl_nolockstep` target.
+After the change the nightly was green on runs 50687507410 (commit 276b686) and 50690633867 (commit b7abf97, merged with the TLS fleet).
+
+What it costs: without lockstep SIH runs in real time (it cannot be sped up), it is not deterministic, and its timing depends on the load of the machine, so a very loaded
+machine can still starve it. Not run: a count of how often the lockstep stall happens, and a run of the old target on the new commit.
 
 ### Run it locally
 
