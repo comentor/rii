@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Ship a model update as the fewest bytes (scripts/model-delivery.sh). Standard library + the `zstd` program only.
 
-  model_delivery.py stage  MODEL.toml OUT_DIR           OUT_DIR/model.onnx + model.toml: what the conda package holds
-  model_delivery.py send   OLD.onnx NEW.onnx OUT_DIR    encode the update three ways, print the real bytes, keep the smallest
+  model_delivery.py send   OLD.onnx NEW.onnx MANIFEST OUT_DIR  encode the update three ways, print the real bytes, keep the smallest
   model_delivery.py apply  OLD.onnx PAYLOAD_DIR OUT     the receiving side: rebuild the new file from the old one
-  model_delivery.py check  FILE.onnx MODEL.toml         exit 0 only when FILE's SHA-256 is the one MODEL.toml names
+  model_delivery.py check  FILE.onnx MANIFEST         exit 0 only when FILE's SHA-256 is the one MANIFEST names
 
 The three ways (a "payload" is exactly the files that would cross the network):
   full      NEW compressed alone with zstd -19                          full.zst
@@ -127,26 +126,12 @@ def toml_sha(path):
     return m.group(1)
 
 
-def stage(toml, out):
-    """The package's files: the model under a fixed name and its config (threshold and the rest) pointing at it."""
-    text = read(toml).decode()
-    src = re.search(r'^file\s*=\s*"([^"]+)"', text, re.M).group(1)
-    onnx = os.path.join(os.path.dirname(toml), src)
-    if sha(read(onnx)) != toml_sha(toml):
-        sys.exit("%s does not match the sha256 in %s" % (onnx, toml))
-    text = re.sub(r'^file\s*=\s*"[^"]+"', 'file = "model.onnx"', text, flags=re.M)
-    text = re.sub(r'^golden(_sha256)?\s*=.*\n', "", text, flags=re.M)   # the golden frame is not part of this package
-    os.makedirs(out, exist_ok=True)
-    write(os.path.join(out, "model.onnx"), read(onnx))
-    write(os.path.join(out, "model.toml"), text.encode())
-
-
-def send(old_p, new_p, out):
+def send(old_p, new_p, manifest, out):
     old, new = read(old_p), read(new_p)
     os.makedirs(out, exist_ok=True)
-    want = toml_sha(os.path.join(os.path.dirname(new_p), "model.toml"))   # what the new model's own config says
+    want = toml_sha(manifest)   # what the new model's own manifest says
     if sha(new) != want:
-        sys.exit("%s does not match the sha256 in its model.toml" % new_p)
+        sys.exit("%s does not match the sha256 in its manifest" % new_p)
     cands = {}
     cands["full"] = {"full.zst": zstd(["-19", "--ultra"], new)}
     cands["patch"] = {"patch.zst": zstd(["-19", "--ultra", "--long=27", "--patch-from=" + old_p, new_p])}
@@ -205,10 +190,8 @@ if __name__ == "__main__":
     if len(a) == 3 and a[0] == "check":
         check(a[1], a[2])
         sys.exit(0)
-    if len(a) == 3 and a[0] == "stage":
-        stage(a[1], a[2])
-    elif len(a) == 4 and a[0] == "send":
-        send(a[1], a[2], a[3])
+    if len(a) == 5 and a[0] == "send":
+        send(a[1], a[2], a[3], a[4])
     elif len(a) == 4 and a[0] == "apply":
         apply(a[1], a[2], a[3])
     else:

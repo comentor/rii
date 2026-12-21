@@ -59,15 +59,14 @@ step "Layer 1: brain code. v3 (ignores the headwind on the way home): must stop 
 rollout "Layer 1 · brain code" "brain-v3 (no wind in the cost of the way home)" RED-PREFLIGHT payloads/brain-v3 --waves 1,3
 status
 
-step "Layer 2: model weights, on the v2 fleet. The two models are the conda packages boat-detector-model 2.0.0 (boat-good) and 1.0.0 (boat-evening-blind), built here with rattler-build; each drone installs the one it is sent with pixi and checks the ONNX file against the SHA-256 in the package"
-bash scripts/model-packages.sh > /dev/null   # builds them once; the files are out/model-packages/channel/noarch/boat-detector-model-<version>-0.conda
-ls -l out/model-packages/channel/noarch/boat-detector-model-2.0.0-0.conda out/model-packages/channel/noarch/boat-detector-model-1.0.0-0.conda
+step "Layer 2: model weights, on the v2 fleet. A model is a manifest (model.toml: the SHA-256 of the ONNX network and golden frames, what it needs to run, who trained it) plus its files; the drone checks the signed record, the manifest hash, the file hashes and the compatibility, then places the model beside the old one"
+ls -l payloads/models/boat-good.toml payloads/models/boat-evening-blind.toml
 
-step "Layer 2: model weights, on the v2 fleet. The good model boat-good (package 2.0.0) in waves 1+3: the canary's brain flies it over the twin's boats in the evening, with the alarm rates in the package's model.toml; the brain code does not change"
-rollout "Layer 2 · model weights" "boat-good (good model, package 2.0.0)" GREEN payloads/brain-v2 --model out/model-packages/channel/noarch/boat-detector-model-2.0.0-0.conda --waves 1,3
+step "Layer 2: model weights, on the v2 fleet. The good model boat-good in waves 1+3: the canary's brain flies it over the twin's boats in the evening, with the alarm rates in the manifest; the brain code does not change"
+rollout "Layer 2 · model weights" "boat-good (good model)" GREEN payloads/brain-v2 --model payloads/models/boat-good.toml --waves 1,3
 
-step "Layer 2: model weights, on the v2 fleet. boat-evening-blind (package 1.0.0): the canary counts its false alarms, the model is rolled back, the code stays"
-rollout "Layer 2 · model weights" "boat-evening-blind (blind in the evening, package 1.0.0)" ROLLED-BACK payloads/brain-v2 --model out/model-packages/channel/noarch/boat-detector-model-1.0.0-0.conda --waves 1,3
+step "Layer 2: model weights, on the v2 fleet. boat-evening-blind: the canary counts its false alarms, the model is rolled back, the code stays"
+rollout "Layer 2 · model weights" "boat-evening-blind (blind in the evening)" ROLLED-BACK payloads/brain-v2 --model payloads/models/boat-evening-blind.toml --waves 1,3
 status
 
 step "Layer 3: environment. The starting point: the real boat network (payloads/perception-boat) on onnxruntime 1.31, in the own pixi environment of every release, checked on 4 golden frames, waves 1+3"

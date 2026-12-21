@@ -62,8 +62,6 @@ else
   build
   echo "the local fleet is running (pixi run ui --fresh for a clean one)"
 fi
-# The two model packages that the page's model buttons roll out (built once, reused while the models are unchanged).
-[ "$NO_FLEET" = 1 ] || bash "$ROOT/scripts/model-packages.sh" > /dev/null || echo "the model packages could not be built: the model buttons of the page will fail (scripts/model-packages.sh says why)" >&2
 
 ARGS=(--root "$ROOT" --listen "127.0.0.1:${RII_UI_PORT:-7800}")
 if [ "$ZENOH" = 1 ]; then
