@@ -16,6 +16,7 @@ rii is a personal experiment, and a contribution is welcome as a small, tested c
 - A claim in the docs names the test or the file behind it. What was not run is said to be not run.
 - Commit style, as in `git log`: one subject of at most 72 characters in the imperative mood, then a body in plain
   sentences that says what changed and why. One change per commit.
-- CI runs on every push to any branch. `cargo fmt` and `clippy` checks are being introduced; until they are in CI, do not
-  reformat files you do not otherwise change.
+- CI runs on every push to any branch, and checks `pixi run fmt-check` (rustfmt) and `pixi run lint` (clippy, warnings
+  are errors). Run `pixi run fmt` before you commit; `fleet/vendor` is third-party code and is never formatted or linted.
+  A reformatting commit is listed in `.git-blame-ignore-revs`.
 - Never commit a key, a certificate or a home-directory path (CI runs a secret scan over the history).

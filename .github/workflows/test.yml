@@ -40,6 +40,11 @@ jobs:
           pixi-version: v0.86.0
           locked: true
           cache: true
+      # Format and lint first: they are cheap, so a mistake fails in a minute and not after the tests. Linux only (the
+      # same sources on macOS would say the same). `pixi run fmt-check` and `pixi run lint` are in pixi.toml.
+      - name: Format (rustfmt)
+        if: matrix.platform == 'linux-64'
+        run: pixi run fmt-check
       # a cold build of the workspace is the slow part; the cache keeps the crates and the release target. The key ends
       # in a hash of the sources: actions/cache never overwrites a key, so a key made of the lock files alone would keep
       # the first target for ever. Now a change of sources saves a new one, and restore-keys start from the latest
@@ -55,6 +60,9 @@ jobs:
           restore-keys: |
             cargo-${{ runner.os }}-${{ hashFiles('fleet/Cargo.lock', 'pixi.lock') }}-
             cargo-${{ runner.os }}-
+      - name: Clippy (warnings are errors)
+        if: matrix.platform == 'linux-64'
+        run: pixi run lint
       - name: Rust tests of the whole workspace
         run: set -o pipefail; pixi run test 2>&1 | tee test.log
       # the job log needs a login, the check-run annotations do not: name the tests that failed and say why
