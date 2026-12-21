@@ -3,7 +3,11 @@ name = "patrol-core"
 description = "The drone's patrol brain: pure, deterministic, no I/O. The twin and the real brain both run it unchanged."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+
+[lints]
+workspace = true
 
 [dependencies]
 serde.workspace = true

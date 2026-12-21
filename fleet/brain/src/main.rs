@@ -353,6 +353,10 @@ fn main() {
 
 fn run() -> Result<()> {
     let cli = Cli::parse();
+    // SAFETY: `signal` takes a signal number and a handler address and touches no memory of ours. `on_signal` is an
+    // `extern "C" fn(c_int)` that only stores to an atomic (async-signal-safe), which is what `sighandler_t` stands for
+    // here. This runs once, first in `run`, before any thread of the brain exists, so no other thread is racing the
+    // handler table.
     unsafe {
         libc::signal(libc::SIGTERM, on_signal as *const () as libc::sighandler_t);
         // A process started in the background of a script inherits SIGINT ignored: Ctrl-C on the

@@ -381,14 +381,18 @@ fn proc_started(pid: i32) -> Option<String> {
 /// SIGnal a whole process group. Refuses what could hit the wrong target: a group id of 1 or less
 /// (0 would be our own group, -1 every process) and the agent's own group.
 fn signal_group(pgid: i32, sig: i32) -> bool {
+    // SAFETY: getpgrp takes no arguments, cannot fail and reads only this process's own group id.
     if pgid <= 1 || pgid == unsafe { libc::getpgrp() } {
         return false;
     }
+    // SAFETY: kill takes two integers and touches no memory; `pgid > 1` was checked above, so `-pgid` is a real
+    // process group that is not the agent's own, never "every process" (-1) or "our own group" (0).
     unsafe { libc::kill(-pgid, sig) == 0 }
 }
 
 /// Is `rec` still the very process it was written for?
 fn is_same_process(rec: &PayloadPid) -> bool {
+    // SAFETY: getpgid takes one integer and touches no memory; an unknown pid just returns -1, which never equals a recorded group.
     rec.pid > 1 && unsafe { libc::getpgid(rec.pid) } == rec.pgid && proc_started(rec.pid).as_deref() == Some(rec.started.as_str())
 }
 
@@ -1924,7 +1928,9 @@ mod tests {
         assert!(!signal_group(0, 0), "group 0 would be the agent's own");
         assert!(!signal_group(-1, 0), "-1 would be every process");
         assert!(!signal_group(1, 0), "1 is init");
-        assert!(!signal_group(unsafe { libc::getpgrp() }, 0), "the agent's own group");
+        // SAFETY: getpgrp takes no arguments and cannot fail.
+        let own = unsafe { libc::getpgrp() };
+        assert!(!signal_group(own, 0), "the agent's own group");
     }
 
     #[test]
@@ -2205,7 +2211,9 @@ mod tests {
     fn a_reused_pid_is_not_the_payload() {
         let me = std::process::id() as i32;
         let started = proc_started(me).expect("ps knows this process");
-        let real = PayloadPid { pid: me, pgid: unsafe { libc::getpgid(me) }, started: started.clone(), release: "r".into(), stop_timeout: 1 };
+        // SAFETY: getpgid takes one integer and touches no memory.
+        let pgid = unsafe { libc::getpgid(me) };
+        let real = PayloadPid { pid: me, pgid, started: started.clone(), release: "r".into(), stop_timeout: 1 };
         assert!(is_same_process(&real));
         assert!(!is_same_process(&PayloadPid { started: "Thu Jan  1 00:00:00 1970".into(), ..real.clone() }), "same pid, other start time");
         assert!(!is_same_process(&PayloadPid { pid: 0, ..real }), "pid 0 is never a payload");

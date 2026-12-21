@@ -3,7 +3,11 @@ name = "rii"
 description = "The fleet CLI of the rii fleet manager: status, run, logs, rollback, rollouts in waves."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+
+[lints]
+workspace = true
 
 [dependencies]
 rii-proto = { path = "../rii-proto" }

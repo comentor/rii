@@ -111,6 +111,8 @@ impl Swarm {
 
     fn stop(&mut self) {
         for (_, c) in self.kids.iter_mut() {
+            // SAFETY: kill takes two integers and touches no memory; the pid is of a child this test started and has
+            // not yet waited for, so it cannot have been reused, and a child that already exited just gives ESRCH.
             unsafe {
                 libc::kill(c.id() as i32, libc::SIGTERM);
             }

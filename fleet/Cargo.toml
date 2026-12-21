@@ -11,7 +11,13 @@ zenoh-link-tls = { path = "vendor/zenoh-link-tls" }
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
+# The toolchain pixi.toml pins (rust >=1.100.0,<1.101), the only one this workspace is built and tested with.
+rust-version = "1.100"
 license = "MIT"
+
+[workspace.lints.clippy]
+# every `unsafe` block says why it is sound (a `// SAFETY:` comment on it)
+undocumented_unsafe_blocks = "warn"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }

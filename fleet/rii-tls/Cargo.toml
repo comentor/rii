@@ -3,7 +3,11 @@ name = "rii-tls"
 description = "The fleet's mutual TLS: a small CA, one certificate per device, and the one place that builds a pinned client or server."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+
+[lints]
+workspace = true
 
 [dependencies]
 anyhow.workspace = true

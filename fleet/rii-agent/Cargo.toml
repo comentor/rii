@@ -3,7 +3,11 @@ name = "rii-agent"
 description = "The device agent of the rii fleet manager: takes releases and models, runs the entrypoint, rolls back."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+
+[lints]
+workspace = true
 
 [dependencies]
 rii-proto = { path = "../rii-proto" }

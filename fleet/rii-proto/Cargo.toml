@@ -3,7 +3,11 @@ name = "rii-proto"
 description = "What the fleet CLI and the device agent share: the manifest, the release archive, device state, health checks."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+
+[lints]
+workspace = true
 
 [dependencies]
 serde.workspace = true

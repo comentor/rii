@@ -259,13 +259,19 @@ fn find_tool(name: &str) -> Option<PathBuf> {
     path.split(':').filter(|d| !d.is_empty()).map(|d| Path::new(d).join(name)).find(|p| p.is_file())
 }
 
+/// The text of a C string in a fixed buffer, up to the first NUL or the end of the buffer. Not `CStr::from_ptr`: a
+/// buffer a libc call filled to the brim without a terminating NUL (gethostname does so for a name that is too long)
+/// would be read past its end.
 fn cstr(b: &[libc::c_char]) -> Option<String> {
-    let s = unsafe { CStr::from_ptr(b.as_ptr()) }.to_string_lossy().trim().to_string();
+    let bytes: Vec<u8> = b.iter().take_while(|c| **c != 0).map(|c| *c as u8).collect();
+    let s = String::from_utf8_lossy(&bytes).trim().to_string();
     (!s.is_empty()).then_some(s)
 }
 
 fn hostname() -> Option<String> {
     let mut buf = [0 as libc::c_char; 256];
+    // SAFETY: `buf` is a live, writable array and the length passed is its own, so libc writes at most 256 bytes into it.
+    // The name may fill it without a NUL, which `cstr` copes with.
     (unsafe { libc::gethostname(buf.as_mut_ptr(), buf.len()) } == 0).then(|| cstr(&buf)).flatten()
 }
 
@@ -273,10 +279,14 @@ fn hostname() -> Option<String> {
 fn sysctl_raw(name: &str) -> Option<Vec<u8>> {
     let c = std::ffi::CString::new(name).ok()?;
     let mut len: libc::size_t = 0;
+    // SAFETY: `c` is a NUL-terminated string that outlives the call; a null `oldp` only asks for the size, which libc
+    // writes into `len`, a live `size_t`; no new value is set (`newp` null, length 0).
     if unsafe { libc::sysctlbyname(c.as_ptr(), std::ptr::null_mut(), &mut len, std::ptr::null_mut(), 0) } != 0 || len == 0 {
         return None;
     }
     let mut buf = vec![0u8; len];
+    // SAFETY: as above, and `buf` is `len` writable bytes: libc writes at most `len` bytes into it and stores the
+    // number it wrote back into `len`, which is then used to truncate.
     if unsafe { libc::sysctlbyname(c.as_ptr(), buf.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) } != 0 {
         return None;
     }
@@ -308,7 +318,9 @@ fn os_release(text: &str) -> BTreeMap<String, String> {
 }
 
 fn host() -> HostInfo {
+    // SAFETY: `utsname` is plain C data (arrays of c_char) for which all-zero bytes are a valid value.
     let mut u: libc::utsname = unsafe { std::mem::zeroed() };
+    // SAFETY: `u` is a live, writable `utsname`, which is all uname writes to.
     let ok = unsafe { libc::uname(&mut u) } == 0;
     let mut h = HostInfo {
         hostname: hostname(),
@@ -374,6 +386,7 @@ fn cpu() -> CpuInfo {
 
 fn load() -> Option<[f64; 3]> {
     let mut l = [0f64; 3];
+    // SAFETY: `l` has room for the 3 doubles that are asked for.
     (unsafe { libc::getloadavg(l.as_mut_ptr(), 3) } == 3).then(|| l.map(|x| (x * 100.0).round() / 100.0))
 }
 
@@ -414,7 +427,9 @@ fn memory_available() -> (Option<u64>, Option<String>) {
 
 fn disk(root: &Path) -> Option<DiskInfo> {
     let c = std::ffi::CString::new(root.as_os_str().as_encoded_bytes()).ok()?;
+    // SAFETY: `statvfs` is plain C data for which all-zero bytes are a valid value.
     let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `c` is a NUL-terminated path that outlives the call and `s` is a live, writable `statvfs`.
     if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
         return None;
     }
@@ -513,24 +528,37 @@ fn network() -> NetworkInfo {
     let mut list: Vec<Interface> = Vec::new();
     let mut tail = None;
     let mut ifa: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: `ifa` is a live pointer slot that getifaddrs fills with the head of a list it allocates; on failure
+    // nothing was allocated and the list is not touched. The list is walked below and freed once, at the end,
+    // by the only owner (this function): no reference taken from it outlives `freeifaddrs`.
     if unsafe { libc::getifaddrs(&mut ifa) } != 0 {
         return NetworkInfo::default();
     }
     let mut p = ifa;
     while !p.is_null() {
+        // SAFETY: `p` is not null (loop condition) and is either the head returned by getifaddrs or an `ifa_next`
+        // of a node of that list, which stays allocated and unchanged until freeifaddrs below.
         let a = unsafe { &*p };
         p = a.ifa_next;
+        if a.ifa_name.is_null() {
+            continue;
+        }
+        // SAFETY: `ifa_name` is not null (checked) and is a NUL-terminated string that getifaddrs allocated with the node.
         let name = unsafe { CStr::from_ptr(a.ifa_name) }.to_string_lossy().into_owned();
         let flags = a.ifa_flags as libc::c_int;
         let addr = if a.ifa_addr.is_null() {
             None
         } else {
+            // SAFETY: `ifa_addr` is not null (checked above) and points to a sockaddr that getifaddrs allocated; its
+            // `sa_family` says which struct it is, which is what the two casts below rely on.
             match unsafe { (*a.ifa_addr).sa_family } as libc::c_int {
                 libc::AF_INET => {
+                    // SAFETY: the family is AF_INET, so the sockaddr is a `sockaddr_in` (same allocation, suitably aligned).
                     let sin = unsafe { &*(a.ifa_addr as *const libc::sockaddr_in) };
                     Some(std::net::IpAddr::V4(std::net::Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr))))
                 }
                 libc::AF_INET6 => {
+                    // SAFETY: the family is AF_INET6, so the sockaddr is a `sockaddr_in6` (same allocation, suitably aligned).
                     let sin6 = unsafe { &*(a.ifa_addr as *const libc::sockaddr_in6) };
                     Some(std::net::IpAddr::V6(std::net::Ipv6Addr::from(sin6.sin6_addr.s6_addr)))
                 }
@@ -551,6 +579,8 @@ fn network() -> NetworkInfo {
             list[k].addresses.push(ad.to_string());
         }
     }
+    // SAFETY: `ifa` is the head that getifaddrs returned, not freed before, and nothing points into the list any more
+    // (`name` and the addresses were copied out into owned values).
     unsafe { libc::freeifaddrs(ifa) };
     // Interfaces with no address (and no use to a reader) are left out.
     list.retain(|i| !i.addresses.is_empty());
@@ -608,6 +638,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn a_c_string_buffer_without_a_nul_is_read_only_as_far_as_it_goes() {
+        // gethostname fills the buffer to the brim, with no terminator, for a name that is too long.
+        let full = [b'h' as libc::c_char; 8];
+        assert_eq!(cstr(&full).as_deref(), Some("hhhhhhhh"));
+        let short = [b'a' as libc::c_char, b'b' as libc::c_char, 0, b'z' as libc::c_char];
+        assert_eq!(cstr(&short).as_deref(), Some("ab"), "it stops at the first NUL");
+        assert_eq!(cstr(&[0; 4]), None);
     }
 
     #[test]
