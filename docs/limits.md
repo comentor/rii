@@ -1,6 +1,22 @@
 # Limits
 
-What the code does not do, and what was not verified. The README keeps a short list.
+What the code does not do, and what was not verified. The README keeps a short list. The table is the short form of the list below it; the numbers of durations are in [Durations](#durations).
+
+| Limit | Who it affects | Test or doc |
+|---|---|---|
+| All simulated: no real aircraft, camera or footage; one world, one site | anyone reading the results as evidence about real flights | this file, first item; [`detector.md`](detector.md) "Not verified" |
+| The pre-flight's scenes were fitted to the defect it catches | anyone who reads "v3 red, v2 green" as a general guarantee | `the_stress_scenario_catches_v3_and_passes_v2_and_v1` in `fleet/twin/tests/patrol.rs`; second item below |
+| Trust: keys are files, the operator's laptop holds all of them, no revocation list, no outside review | anyone who would run it on real devices | [`security.md`](security.md); third item below |
+| Rollouts on a laptop judge the twin and a kinematic brain, not a flight | readers of the demo's verdicts | `fleet/rii/tests/story.rs`; [`brain.md`](brain.md) |
+| The detector's false-alarm intervals are too narrow | readers of the detector's rates | `detector/eval.py`; [`detector.md`](detector.md) "Not verified" |
+| No wind in the Gazebo world or in SIH | anyone flying the brain on PX4 | [`brain.md`](brain.md) |
+| Mission control has no login (it listens on `127.0.0.1` only) | anyone who exposes the page | [`security.md`](security.md); the "control plane" item below |
+| The orchestrator is the CLI: if it stops, nobody continues the rollout | operators of long rollouts | [`rii.md`](rii.md) "Known limits" |
+| Environments come from the public conda channels, not from the hub; no offline bundle | fleets without network | [`rii.md`](rii.md) |
+| The compatibility gate is untested on a real Jetson | edge-device users | tests with faked device facts in `fleet/rii/tests` |
+| Live parameters: the envelope is the author's claim and is not flown | users of `rii set` | [`params.md`](params.md) |
+| An orphaned sector may stay unpatrolled; the sector-age bound catches nothing yet | patrol coverage after a drone is lost | `fleet/brain/tests/swarm.rs`; [`brain.md`](brain.md) |
+| The brain on PX4 has known holes (landing off a pad, no "not ready" report) | SITL users | [`brain.md`](brain.md) "Known gaps" |
 
 The first three are the ones that most limit what this repository shows. Why these: the first says what the whole evidence is about (a simulator, one coast); the second says that the demo's central result, the pre-flight stopping `brain-v3`, was tuned on the very defect it catches, so it shows the mechanism and not that gates catch unknown defects (the seeds are held out now, the scenes are not); the third says that a tool which puts code onto devices has keys that are files and an operator laptop that holds all of them.
 
@@ -48,7 +64,18 @@ The first three are the ones that most limit what this repository shows. Why the
 - **A take-off's climb is not charged to the battery** in the kinematic body (and so in the twin): about 36 s of battery per flight at 0.6 s/m and 60 m. A goto and the way-home forecast do charge it. Known, left as it is (`docs/patrol-design.md`).
 - **The twin raises one alarm per look.** A look is one step of 0.1 s (about 1 m). If a real detection and a false alarm are drawn in the same step, the false one is dropped (the drone circles once either way), and so is a second boat that comes under the footprint in the same step (its pass is spent without an attempt). The false alarms the twin counts are short by about `p_false(step)` per detection: at most `--boats` detections a run, and `p_false` of one step is 0.0002 by day and 0.03 in the evening at the measured rates, so a run loses well under one false alarm on average. Not changed: a run loses under one false alarm, and counting the dropped ones would change the false-alarm numbers that were reported.
 - **The emulated boat detector is not a model.** Its `model_latency_ms` is the emulation's own run time (0.001 in the demo), so a bound on it passes trivially, and so does a ratio to it: a reading under `min_baseline` in `payloads/fleet-policy.toml` is no baseline, and the first perception release, which replaces that detector, is judged by the absolute bound alone (the record and the CLI say "no baseline: the relative bound was not applied"). The absolute bound is loose on purpose (the perception releases, which do run the network, read 15.5 to 39.6 ms on the Mac with two readings near 70, and 103 to 559 ms on the CI machines: every device is a process on one shared machine, so the number measures its load as much as the release), and the bound that gates is the one relative to the old release, in the same rollout on the same machine (`[relative]`; chosen from the good releases of one demo run, where the canary read 0.8 to 1.2 times the median of the old release, so it catches a release several times slower, and not a slight slowdown; a test makes one slow on purpose), and each take-off of a drone replays the same random stream of misses and false alarms.
-- **Real flights** would need permission from the park (Newcastle Island is a provincial marine park), the private community on Protection Island, and the city. The harbour has a seaplane aerodrome.
+
+## Durations
+
+The one place for how long things take, on an Apple M4 Max Mac that runs nothing else (other docs say "about N minutes" and point here). A loaded machine is slower, and the time-scaled tests then fail.
+
+| What | About | Where it was measured |
+|---|---|---|
+| `pixi run demo-three` | 9 minutes (524 s in the run of [`evidence/runs.md`](evidence/runs.md); 472 to 536 s in four earlier runs) | `evidence/demo-three/verdicts.txt` |
+| `fleet/rii/tests/story.rs` (the same story as a test) | 11 minutes | `fleet/rii/tests/story.rs` inside `pixi run test` |
+| `pixi run test` (the whole workspace) | 16 to 18 minutes | CI runs it on every push, on both systems |
+| `pixi run test-payloads` | under a minute | |
+| `rii preflight payloads/brain-v3 --seeds 1-3` | about a second after the build | |
 
 ## What is real, in detail
 
@@ -56,13 +83,16 @@ The README has the short form of this table (Part, Real, Simulated or not run). 
 
 | Part | Real software | Simulated world | Stand-in | Measured (test, doc or log) | Not run |
 |---|---|---|---|---|---|
-| Fleet manager: CLI, agents, hubs, pull rollouts, rollback | real processes, HTTP, `pixi install --locked` | | | `pixi run test` runs in CI on every push (the badge in the README) and takes about 15-20 minutes | any device that is not a laptop |
+| Fleet manager: CLI, agents, hubs, pull rollouts, rollback | real processes, HTTP, `pixi install --locked` | | | `pixi run test` runs in CI on every push (the badge in the README); how long: [Durations](#durations) | any device that is not a laptop |
 | The brain: auctions, energy rule, Zenoh | one process per drone | kinematic body; battery and wind are the twin's | | three drones in PX4 SITL for 15 min, once (`docs/brain.md`, "What the box runs showed"); a rollout over three PX4 SIH drones every night (`docs/brain.md`, "The nightly flight on PX4 SIH") | longer runs, more than three drones |
 | Pre-flight | the twin, own code | the canary layout (the release as one drone, the old logic on the rest) in the policy's wind and gusts, the whole fleet on the release under a steady wind from each of 8 compass points, and, in a milder wind, with 30 % lost mail, with a drone silenced at 700 s, and with eight boats found by a detector model; on seeds 1001-1005, none of which a bound was chosen on | | `the_stress_scenario_catches_v3_and_passes_v2_and_v1`, `fleet/twin/tests/patrol.rs`; held-out seeds 1001-1020: v1 0 red, v2 1 red, v3 20 red (`docs/patrol-design.md`) | whether a stopped drone's sector is retaken (no good release meets a bound); a defect of mail or boats (none exists to catch) |
 | Boat detector network (1.86 M parameters) | trained from scratch | Gazebo frames only | | [`docs/evidence/detector/`](evidence/detector) | any real camera |
 | Aircraft, camera, flight controller | | PX4 SITL and Gazebo, optional, on a Linux GPU machine | | | any real one |
 | Compatibility gate | the check | | faked device facts | tests only | a real Jetson |
 
-The first screenshot in the README is of an earlier `demo-three` with a stand-in brain, so its numbers differ from today's. In its rollout #4 the canary d1 read `false_alarms` 13.3, over its bound in `payloads/fleet-policy.toml`.
 
 More limits of the fleet manager itself (clocks, disk, memory): `rii.md`, "Known limits". Of the brain: `brain.md`, "Known gaps". Of the detector: `detector.md`, "Not verified".
+
+## Outside the software
+
+Real flights would need permission from the park (Newcastle Island is a provincial marine park), the private community on Protection Island, and the city. The harbour has a seaplane aerodrome. These are conditions of a real flight, not limits of the code.

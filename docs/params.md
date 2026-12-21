@@ -154,5 +154,5 @@ the hard limits, and no review of the release would stand between a typo and a d
 path that is not tied to a release id, so a rollback would not undo it.
 
 **Rejected: rollout only.** Every change goes through a release, as before. It is the safest and the slowest: a height
-change is a canary sortie and a new release, which is too slow for the small changes a person on the ground makes. It
+change is a canary flight and a new release, which is too slow for the small changes a person on the ground makes. It
 stays the route for anything outside the envelope.

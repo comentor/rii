@@ -26,6 +26,30 @@ Numbers come from `out/detector/metrics.json` (copied from `box:~/rii-detector/o
 | Perception release with the real model | `payloads/perception-boat/` (health check on the golden frames) |
 | Results fetched to the laptop | `out/detector/` (metrics, bench, overlays, demo video and strips, models) |
 
+## In short
+
+`detector/` holds a boat detector for a down camera: a small CenterNet-style network (own code, from scratch, no pretrained
+weights). It takes a 640 x 480 frame, returns boat boxes, and is exported to ONNX (7.45 MB). It was trained on frames Gazebo
+rendered over the Nanaimo world, with ground truth from the simulator's poses and procedural boats. Two models share
+architecture, recipe and steps; `boat-good` saw day and evening frames (4200), `boat-evening-blind` day frames only (2100).
+Each is measured at its own threshold, chosen on the validation split.
+
+| Model | Trained on | Day: seen on a pass, false alarms per km | Evening: seen on a pass, false alarms per km |
+|---|---|---|---|
+| `boat-good` | day and evening | 0.981, 0.0 | 0.934, 0.04 |
+| `boat-evening-blind` | day only | 0.998, 0.21 | 0.929, 30.1 |
+
+Test split: 40 scenes held out from training, 24 km of track per light, same coast and same procedural boats.
+`boat-good`'s 0.0 and 0.04 are 0 and 1 false alarms in 24 km (95 % upper bounds 0.15 and 0.23 per km). The blind model still
+finds boats at dusk but takes glint, foam and boats painted on the photo for boats. The twin draws boats and alarms from these
+rates, so its rollout is rolled back on the evening canary flight. Source of every number: [`evidence/detector/metrics.json`](evidence/detector/metrics.json).
+
+Latency per frame: 0.84 ms median with TensorRT fp16 on the GPU machine (`bench-box.json`, same folder), 13 ms on a laptop CPU
+(Apple M4 Max; file not published); on the GPU machine's CPU under heavy load p95 reaches 72 to 127 ms (the policy's bound was 50 ms,
+now 100). A live node (`detector/live/`) runs the ONNX on a simulated drone's camera in the running Gazebo world (filmstrips
+`strip-day.png`, `strip-evening.png` in the evidence folder; the 2.4 MB clip is not published). `payloads/perception-boat` is the
+network as a `rii` release; its health check ran by hand and a rollout of it is not shown. Method and limits: the sections below.
+
 ## Data recipe
 
 **World.** Any world dir made by `sim/world/build_world.py` works. The final one is `sim/world/bc/`, copied

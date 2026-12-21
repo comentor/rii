@@ -1,138 +1,140 @@
 {
   "n": 4,
   "kind": "model",
-  "artifact": "2f0d463ef9593c48-boat-evening-blind.toml",
+  "artifact": "83d14179f7d057dd-boat-evening-blind.toml",
   "project": "payloads/brain-v2",
-  "started": 1797727848.604354,
-  "finished": 1797727919.396418,
+  "started": 1797833916.980996,
+  "finished": 1797833989.033943,
   "waves": [
     1,
     3
   ],
   "preflight": "not run: a model goes straight to the canary, which flies it in the twin",
   "preflight_checks": [],
+  "preflight_seeds": "",
+  "preflight_scene_numbers": {},
   "steps": [
     {
-      "at": 1797727848.604854,
+      "at": 1797833917.02132,
       "device": "",
-      "what": "rollout 4: model 2f0d463ef9593c48-boat-evening-blind.toml, waves [1, 3]",
+      "what": "rollout 4: model 83d14179f7d057dd-boat-evening-blind.toml, waves [1, 3]",
       "kind": "rollout.start"
     },
     {
-      "at": 1797727848.605148,
+      "at": 1797833917.021539,
       "device": "",
       "what": "pre-flight: none for a model; the canary flies it in the twin (evening light)",
       "kind": "preflight.skipped"
     },
     {
-      "at": 1797727848.615891,
+      "at": 1797833917.118913,
       "device": "hub-beach",
-      "what": "model stored in the hub's cache (it holds 1 release(s), 2 model(s), 8180 bytes)",
+      "what": "model stored in the hub's cache (it holds 1 release(s), 6 model(s), 17228874 bytes)",
       "kind": "hub.cached"
     },
     {
-      "at": 1797727848.626759,
+      "at": 1797833917.212231,
       "device": "hub-hill",
-      "what": "model stored in the hub's cache (it holds 1 release(s), 2 model(s), 8180 bytes)",
+      "what": "model stored in the hub's cache (it holds 1 release(s), 6 model(s), 17228874 bytes)",
       "kind": "hub.cached"
     },
     {
-      "at": 1797727848.630387,
+      "at": 1797833917.216058,
       "device": "",
       "what": "wave 1 of 2: d1",
       "kind": "wave.start"
     },
     {
-      "at": 1797727848.64852,
+      "at": 1797833917.234138,
       "device": "d1",
-      "what": "desired generation 4 written to 2 hub(s): release c242847b00eb83f0, model 2f0d463ef9593c48-boat-evening-blind.toml",
+      "what": "desired generation 4 written to 2 hub(s): release 85be5167d09f4263, model 83d14179f7d057dd-boat-evening-blind.toml",
       "kind": "release.desired"
     },
     {
-      "at": 1797727890.833525,
+      "at": 1797833960.752087,
       "device": "d1",
-      "what": "the drone judged itself and went back on its own: its health is red under the new release: false_alarms = 22, must be ≤ 2; back on release c242847b00eb83f0",
+      "what": "the drone judged itself and went back on its own: its health is red under the new release: false_alarms = 28, must be ≤ 2; back on release 85be5167d09f4263",
       "kind": "rollback.self"
     },
     {
-      "at": 1797727890.834275,
+      "at": 1797833960.752757,
       "device": "d1",
-      "what": "health RED — its health is red under the new release: false_alarms = 22, must be ≤ 2; back on release c242847b00eb83f0",
+      "what": "health RED — its health is red under the new release: false_alarms = 28, must be ≤ 2; back on release 85be5167d09f4263",
       "kind": "health.red"
     },
     {
-      "at": 1797727890.858485,
+      "at": 1797833960.776969,
       "device": "d1",
-      "what": "desired generation 5 written to 2 hub(s): release c242847b00eb83f0, model a2e62886b14f5211-boat-good.toml",
+      "what": "desired generation 5 written to 2 hub(s): release 85be5167d09f4263, model 4183fb6603579764-boat-good.toml",
       "kind": "release.desired"
     },
     {
-      "at": 1797727919.391494,
+      "at": 1797833989.03134,
       "device": "d1",
-      "what": "rolled back → a2e62886b14f5211-boat-good.toml (generation 5)",
+      "what": "rolled back → 4183fb6603579764-boat-good.toml (generation 5)",
       "kind": "rollback.done"
     },
     {
-      "at": 1797727919.392476,
+      "at": 1797833989.031733,
       "device": "",
       "what": "stopped; the rest was not touched",
       "kind": "rollout.stopped"
     }
   ],
   "verdict": "rolled-back",
-  "reason": "d1 (wave 1): its health is red under the new release: false_alarms = 22, must be ≤ 2; back on release c242847b00eb83f0",
+  "reason": "d1 (wave 1): its health is red under the new release: false_alarms = 28, must be ≤ 2; back on release 85be5167d09f4263",
   "canary": "d1",
   "canary_checks": [],
   "devices": [
     {
       "device": "d1",
       "generation": 5,
-      "desired_release": "c242847b00eb83f0",
-      "desired_model": "a2e62886b14f5211-boat-good.toml",
-      "actual_release": "c242847b00eb83f0",
-      "actual_model": "a2e62886b14f5211-boat-good.toml",
+      "desired_release": "85be5167d09f4263",
+      "desired_model": "4183fb6603579764-boat-good.toml",
+      "actual_release": "85be5167d09f4263",
+      "actual_model": "4183fb6603579764-boat-good.toml",
       "state": "converged",
       "reason": null,
-      "last_seen": 1797727919.349785,
+      "last_seen": 1797833988.936347,
       "fetched_from": "hub-beach",
       "held": null
     },
     {
       "device": "d2",
       "generation": 3,
-      "desired_release": "c242847b00eb83f0",
-      "desired_model": "a2e62886b14f5211-boat-good.toml",
-      "actual_release": "c242847b00eb83f0",
-      "actual_model": "a2e62886b14f5211-boat-good.toml",
+      "desired_release": "85be5167d09f4263",
+      "desired_model": "4183fb6603579764-boat-good.toml",
+      "actual_release": "85be5167d09f4263",
+      "actual_model": "4183fb6603579764-boat-good.toml",
       "state": "converged",
       "reason": null,
-      "last_seen": 1797727917.421529,
+      "last_seen": 1797833988.240006,
       "fetched_from": "hub-beach",
       "held": null
     },
     {
       "device": "d3",
       "generation": 3,
-      "desired_release": "c242847b00eb83f0",
-      "desired_model": "a2e62886b14f5211-boat-good.toml",
-      "actual_release": "c242847b00eb83f0",
-      "actual_model": "a2e62886b14f5211-boat-good.toml",
+      "desired_release": "85be5167d09f4263",
+      "desired_model": "4183fb6603579764-boat-good.toml",
+      "actual_release": "85be5167d09f4263",
+      "actual_model": "4183fb6603579764-boat-good.toml",
       "state": "converged",
       "reason": null,
-      "last_seen": 1797727919.346541,
+      "last_seen": 1797833987.129739,
       "fetched_from": "hub-hill",
       "held": null
     },
     {
       "device": "d4",
       "generation": 3,
-      "desired_release": "c242847b00eb83f0",
-      "desired_model": "a2e62886b14f5211-boat-good.toml",
-      "actual_release": "c242847b00eb83f0",
-      "actual_model": "a2e62886b14f5211-boat-good.toml",
+      "desired_release": "85be5167d09f4263",
+      "desired_model": "4183fb6603579764-boat-good.toml",
+      "actual_release": "85be5167d09f4263",
+      "actual_model": "4183fb6603579764-boat-good.toml",
       "state": "converged",
       "reason": null,
-      "last_seen": 1797727917.42383,
+      "last_seen": 1797833988.242881,
       "fetched_from": "hub-hill",
       "held": null
     }

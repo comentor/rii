@@ -210,7 +210,7 @@ over the three runs. Wall time is from the first line of the rollout to its end,
 | 7 | `perception-ort120` | ROLLED-BACK | ROLLED-BACK, 3 of 3 | "the new payload is not running (exit status: 1)", back on the previous release | 10, 8, 8 |
 
 Rows 3 to 7 are from the tree before the model manifests (a toml model; a 3 KB network in the perception releases; `perception-ort120`
-as the bad one). On the current tree (four runs, `pixi run demo-three`, all seven verdicts as wanted, 472, 520, 513 and 536 s): rows 3 and 4 roll the
+as the bad one). On the current tree (four runs, `pixi run demo-three`, all seven verdicts as wanted; durations: `docs/limits.md`, "Durations"): rows 3 and 4 roll the
 packages 2.0.0 and 1.0.0, the blind model's `false_alarms` are 24, 22, 22 and 18; rows 5 and 6 run the real network on four golden frames,
 `golden_match` 1, `model_latency_ms` p95 15.5 to 39.6 ms in most reads, 70.5 and 69.6 ms once each in two runs (the bound is in `payloads/fleet-policy.toml`; CI machines read 103 to 559 ms); row 7 is `perception-ort111`
 (onnxruntime 1.11, which does not know opset 17), "the new payload is not running (exit status: 1)". The logs are not in the repo.
@@ -250,7 +250,7 @@ within 60 s". The timeouts are the only thing tuned; no bound in `fleet-policy.t
 - Run 1 of demo-three (before `empty_battery_landings` was reported): 5 of 7. `brain-v2` and `boat-good` rolled back for the missing number
   (a right verdict class, a wrong reason, and the reason was a bug of the brain, not of the demo). `boat-evening-blind` was rolled back for
   `false_alarms` and, wrongly, for the missing number too. Fixed as above; run 2 (timeouts 240 s) gave 7 of 7.
-- `story.rs` first run: 3 passed, 1 failed (ort131, timeout above), 654 s. After the timeouts moved: 4 passed, 538.6 s alone and 599.8 to 602.5 s inside `pixi run test` (two runs) (the stand-in needed 161 s for the three tests it had). The test
+- `story.rs` first run: 3 passed, 1 failed (ort131, timeout above), about 11 minutes (`docs/limits.md`, "Durations"). After the timeouts moved: 4 passed, in about 10 minutes alone and a little more inside `pixi run test`. The test
   `dropping_the_agents_stops_the_brains_they_started` checks that stopping the agents stops the brain they started and that the brain says
   it is stopped (the agents get SIGTERM first, SIGKILL only after 30 s). With a SIGKILL-only drop it fails: the four brains of the world
   were still flying 5 s after their agents were stopped (and were gone a minute later). Before and after the runs of `story.rs` the machine
@@ -269,8 +269,7 @@ no age can exceed 30 minutes. The twin itself crossed the bound on longer runs (
 That cause is removed: the brain and the twin measure `sector_age_p95` with `Site::worst_sector_p95_age` over a rolling window of
 `HEALTH_WINDOW_S` (patrol-core, 1800 s): a cell not seen within the window counts as exactly 1800 s old, however long the brain has been up. So the same
 number means the same thing in a brain and in the twin and does not grow with uptime. The other side of it: it cannot exceed 1800 either, so the bound can no
-longer fail, on a run of any length (README, "Limits", the bullet "The sector-age bound catches nothing yet"; the long list is
-[`docs/limits.md`](limits.md)).
+longer fail, on a run of any length ([`docs/limits.md`](limits.md), the bullet "Sector age").
 
 ### Not run
 

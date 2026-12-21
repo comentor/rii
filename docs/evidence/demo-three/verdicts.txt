@@ -1,0 +1,23 @@
+━━ 10. Summary
+EXPECTED       GOT            LAYER — WHAT: MATCHED?
+GREEN          GREEN          Layer 1 · brain code — brain-v2: yes
+RED-PREFLIGHT  RED-PREFLIGHT  Layer 1 · brain code — brain-v3 (no wind in the cost of the way home): yes
+GREEN          GREEN          Layer 2 · model weights — boat-good (good model): yes
+ROLLED-BACK    ROLLED-BACK    Layer 2 · model weights — boat-evening-blind (blind in the evening): yes
+GREEN          GREEN          Layer 3 · environment — perception, onnxruntime 1.31 (start): yes
+GREEN          GREEN          Layer 3 · environment — perception, onnxruntime 1.32 (lock): yes
+ROLLED-BACK    ROLLED-BACK    Layer 3 · environment — perception, onnxruntime 1.11 (bad): yes
+
+N    KIND   ARTIFACT                           WAVES    VERDICT        WHY
+1    code   85be5167d09f4263                   1,3      green          
+2    code   e1f7601653b616ad                   1,3      red-preflight  pre-flight in the twin, seed 1001, from N 5 m/s, drone 1: min_landing_charge = 0.174, must be ≥ 0.18; return_cost_error = 0.0264, must be ≤ 0.025
+3    model  4183fb6603579764-boat-good.toml    1,3      green          
+4    model  83d14179f7d057dd-boat-evening-blind.toml 1,3      rolled-back    d1 (wave 1): its health is red under the new release: false_alarms = 28, must be ≤ 2; back on release 85be5167d09f4263
+5    code   f3bd6dd942adcf2e                   1,3      green          
+6    code   6c34fba568cbc99c                   1,3      green          
+7    code   864aef797bdaf2db                   1,3      rolled-back    d1 (wave 1): the new payload is not running (exit status: 1); back on release 6c34fba568cbc99c
+
+release environments on the drones' disks (one du call: files shared with the pixi cache are hard links, counted once):
+692M	total
+in 524 s; the six agents are still running: pixi run rii status; stop them with: pixi run demo-three down
+all 7 rollouts gave the expected verdict

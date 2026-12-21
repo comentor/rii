@@ -1,219 +1,221 @@
 {
   "n": 3,
   "kind": "model",
-  "artifact": "a2e62886b14f5211-boat-good.toml",
+  "artifact": "4183fb6603579764-boat-good.toml",
   "project": "payloads/brain-v2",
-  "started": 1797727764.075219,
-  "finished": 1797727848.590386,
+  "started": 1797833832.917318,
+  "finished": 1797833916.969076,
   "waves": [
     1,
     3
   ],
   "preflight": "not run: a model goes straight to the canary, which flies it in the twin",
   "preflight_checks": [],
+  "preflight_seeds": "",
+  "preflight_scene_numbers": {},
   "steps": [
     {
-      "at": 1797727764.075418,
+      "at": 1797833832.947337,
       "device": "",
-      "what": "rollout 3: model a2e62886b14f5211-boat-good.toml, waves [1, 3]",
+      "what": "rollout 3: model 4183fb6603579764-boat-good.toml, waves [1, 3]",
       "kind": "rollout.start"
     },
     {
-      "at": 1797727764.075556,
+      "at": 1797833832.947536,
       "device": "",
       "what": "pre-flight: none for a model; the canary flies it in the twin (evening light)",
       "kind": "preflight.skipped"
     },
     {
-      "at": 1797727764.086175,
+      "at": 1797833833.040315,
       "device": "hub-beach",
-      "what": "model stored in the hub's cache (it holds 1 release(s), 1 model(s), 6063 bytes)",
+      "what": "model stored in the hub's cache (it holds 1 release(s), 3 model(s), 8616668 bytes)",
       "kind": "hub.cached"
     },
     {
-      "at": 1797727764.096096,
+      "at": 1797833833.1352,
       "device": "hub-hill",
-      "what": "model stored in the hub's cache (it holds 1 release(s), 1 model(s), 6063 bytes)",
+      "what": "model stored in the hub's cache (it holds 1 release(s), 3 model(s), 8616668 bytes)",
       "kind": "hub.cached"
     },
     {
-      "at": 1797727764.09839,
+      "at": 1797833833.138892,
       "device": "",
       "what": "wave 1 of 2: d1",
       "kind": "wave.start"
     },
     {
-      "at": 1797727764.116796,
+      "at": 1797833833.157016,
       "device": "d1",
-      "what": "desired generation 3 written to 2 hub(s): release c242847b00eb83f0, model a2e62886b14f5211-boat-good.toml",
+      "what": "desired generation 3 written to 2 hub(s): release 85be5167d09f4263, model 4183fb6603579764-boat-good.toml",
       "kind": "release.desired"
     },
     {
-      "at": 1797727803.049953,
+      "at": 1797833869.594984,
       "device": "d1",
-      "what": "fetched a2e62886b14f5211-boat-good.toml from hub-beach (1967 bytes, 0 ms)",
+      "what": "fetched 4183fb6603579764-boat-good.toml from hub-beach (8612060 bytes, 26 ms)",
       "kind": "release.fetch"
     },
     {
-      "at": 1797727803.053314,
+      "at": 1797833869.595552,
       "device": "d1",
-      "what": "reconciled on the pad → model a2e62886b14f5211-boat-good.toml (generation 3)",
+      "what": "reconciled on the pad → model 4183fb6603579764-boat-good.toml (generation 3)",
       "kind": "device.updated"
     },
     {
-      "at": 1797727803.054304,
+      "at": 1797833869.595869,
       "device": "d1",
       "what": "the payload runs on backend kinematic · brain 0.1.0",
       "kind": "health.libs"
     },
     {
-      "at": 1797727803.055106,
+      "at": 1797833869.596249,
       "device": "d1",
       "what": "the payload says: the real brain (v2-stale-greedy, kinematic body); numbers from this drone's view of the fleet",
       "kind": "health.note"
     },
     {
-      "at": 1797727803.055779,
+      "at": 1797833869.596591,
       "device": "d1",
       "what": "skipped (the report has no such number): golden_match"
     },
     {
-      "at": 1797727803.05634,
+      "at": 1797833869.596859,
       "device": "d1",
-      "what": "health green after sortie 4: airborne_min 3 · auction_conflicts 0 · empty_battery_landings 0 · false_alarms 0 · min_landing_charge 0.214 · model_latency_ms 0.001 · return_cost_error -0.0142 · sector_age_p95 1665.5",
+      "what": "health green after sortie 4: airborne_min 2 · auction_conflicts 0 · empty_battery_landings 0 · false_alarms 0 · min_landing_charge 0.216 · model_latency_ms 0.001 · return_cost_error -0.0158 · sector_age_p95 1635.3",
       "kind": "health.green"
     },
     {
-      "at": 1797727803.057005,
+      "at": 1797833869.597232,
       "device": "",
       "what": "wave 2 of 2: d2, d3, d4",
       "kind": "wave.start"
     },
     {
-      "at": 1797727803.08994,
+      "at": 1797833869.621782,
       "device": "d2",
-      "what": "desired generation 3 written to 2 hub(s): release c242847b00eb83f0, model a2e62886b14f5211-boat-good.toml",
+      "what": "desired generation 3 written to 2 hub(s): release 85be5167d09f4263, model 4183fb6603579764-boat-good.toml",
       "kind": "release.desired"
     },
     {
-      "at": 1797727803.114048,
+      "at": 1797833869.643837,
       "device": "d3",
-      "what": "desired generation 3 written to 2 hub(s): release c242847b00eb83f0, model a2e62886b14f5211-boat-good.toml",
+      "what": "desired generation 3 written to 2 hub(s): release 85be5167d09f4263, model 4183fb6603579764-boat-good.toml",
       "kind": "release.desired"
     },
     {
-      "at": 1797727803.137186,
+      "at": 1797833869.666912,
       "device": "d4",
-      "what": "desired generation 3 written to 2 hub(s): release c242847b00eb83f0, model a2e62886b14f5211-boat-good.toml",
+      "what": "desired generation 3 written to 2 hub(s): release 85be5167d09f4263, model 4183fb6603579764-boat-good.toml",
       "kind": "release.desired"
     },
     {
-      "at": 1797727848.568137,
+      "at": 1797833916.958295,
       "device": "d2",
-      "what": "fetched a2e62886b14f5211-boat-good.toml from hub-beach (1967 bytes, 0 ms)",
+      "what": "fetched 4183fb6603579764-boat-good.toml from hub-beach (8612060 bytes, 28 ms)",
       "kind": "release.fetch"
     },
     {
-      "at": 1797727848.569375,
+      "at": 1797833916.958882,
       "device": "d2",
-      "what": "reconciled on the pad → model a2e62886b14f5211-boat-good.toml (generation 3)",
+      "what": "reconciled on the pad → model 4183fb6603579764-boat-good.toml (generation 3)",
       "kind": "device.updated"
     },
     {
-      "at": 1797727848.57081,
+      "at": 1797833916.959323,
       "device": "d2",
       "what": "the payload runs on backend kinematic · brain 0.1.0",
       "kind": "health.libs"
     },
     {
-      "at": 1797727848.571987,
+      "at": 1797833916.959692,
       "device": "d2",
       "what": "the payload says: the real brain (v2-stale-greedy, kinematic body); numbers from this drone's view of the fleet",
       "kind": "health.note"
     },
     {
-      "at": 1797727848.572624,
+      "at": 1797833916.960043,
       "device": "d2",
       "what": "skipped (the report has no such number): golden_match"
     },
     {
-      "at": 1797727848.573684,
+      "at": 1797833916.960398,
       "device": "d2",
-      "what": "health green after sortie 4: airborne_min 2 · auction_conflicts 0 · empty_battery_landings 0 · false_alarms 0 · min_landing_charge 0.207 · model_latency_ms 0.001 · return_cost_error -0.0067 · sector_age_p95 1482.2",
+      "what": "health green after sortie 4: airborne_min 2 · auction_conflicts 0 · empty_battery_landings 0 · false_alarms 0 · min_landing_charge 0.209 · model_latency_ms 0.001 · return_cost_error -0.0094 · sector_age_p95 1516.5",
       "kind": "health.green"
     },
     {
-      "at": 1797727848.576797,
+      "at": 1797833916.961435,
       "device": "d3",
-      "what": "fetched a2e62886b14f5211-boat-good.toml from hub-hill (1967 bytes, 0 ms)",
+      "what": "fetched 4183fb6603579764-boat-good.toml from hub-hill (8612060 bytes, 25 ms)",
       "kind": "release.fetch"
     },
     {
-      "at": 1797727848.577639,
+      "at": 1797833916.961745,
       "device": "d3",
-      "what": "reconciled on the pad → model a2e62886b14f5211-boat-good.toml (generation 3)",
+      "what": "reconciled on the pad → model 4183fb6603579764-boat-good.toml (generation 3)",
       "kind": "device.updated"
     },
     {
-      "at": 1797727848.578425,
+      "at": 1797833916.962061,
       "device": "d3",
       "what": "the payload runs on backend kinematic · brain 0.1.0",
       "kind": "health.libs"
     },
     {
-      "at": 1797727848.579138,
+      "at": 1797833916.962355,
       "device": "d3",
       "what": "the payload says: the real brain (v2-stale-greedy, kinematic body); numbers from this drone's view of the fleet",
       "kind": "health.note"
     },
     {
-      "at": 1797727848.579807,
+      "at": 1797833916.962647,
       "device": "d3",
       "what": "skipped (the report has no such number): golden_match"
     },
     {
-      "at": 1797727848.580483,
+      "at": 1797833916.962979,
       "device": "d3",
-      "what": "health green after sortie 4: airborne_min 1 · auction_conflicts 0 · empty_battery_landings 0 · false_alarms 0 · min_landing_charge 0.254 · model_latency_ms 0.001 · return_cost_error -0.0097 · sector_age_p95 1478.8",
+      "what": "health green after sortie 4: airborne_min 2 · auction_conflicts 0 · empty_battery_landings 0 · false_alarms 0 · min_landing_charge 0.306 · model_latency_ms 0.001 · return_cost_error -0.0083 · sector_age_p95 1451.5",
       "kind": "health.green"
     },
     {
-      "at": 1797727848.58229,
+      "at": 1797833916.964018,
       "device": "d4",
-      "what": "fetched a2e62886b14f5211-boat-good.toml from hub-hill (1967 bytes, 8 ms)",
+      "what": "fetched 4183fb6603579764-boat-good.toml from hub-hill (8612060 bytes, 25 ms)",
       "kind": "release.fetch"
     },
     {
-      "at": 1797727848.583071,
+      "at": 1797833916.964469,
       "device": "d4",
-      "what": "reconciled on the pad → model a2e62886b14f5211-boat-good.toml (generation 3)",
+      "what": "reconciled on the pad → model 4183fb6603579764-boat-good.toml (generation 3)",
       "kind": "device.updated"
     },
     {
-      "at": 1797727848.583744,
+      "at": 1797833916.964842,
       "device": "d4",
       "what": "the payload runs on backend kinematic · brain 0.1.0",
       "kind": "health.libs"
     },
     {
-      "at": 1797727848.584552,
+      "at": 1797833916.965188,
       "device": "d4",
       "what": "the payload says: the real brain (v2-stale-greedy, kinematic body); numbers from this drone's view of the fleet",
       "kind": "health.note"
     },
     {
-      "at": 1797727848.585534,
+      "at": 1797833916.96551,
       "device": "d4",
       "what": "skipped (the report has no such number): golden_match"
     },
     {
-      "at": 1797727848.586287,
+      "at": 1797833916.965919,
       "device": "d4",
-      "what": "health green after sortie 4: airborne_min 1 · auction_conflicts 0 · empty_battery_landings 0 · false_alarms 1 · min_landing_charge 0.195 · model_latency_ms 0.001 · return_cost_error 0.0047 · sector_age_p95 1482.1",
+      "what": "health green after sortie 4: airborne_min 2 · auction_conflicts 0 · empty_battery_landings 0 · false_alarms 0 · min_landing_charge 0.209 · model_latency_ms 0.001 · return_cost_error -0.009 · sector_age_p95 1370.3",
       "kind": "health.green"
     },
     {
-      "at": 1797727848.586983,
+      "at": 1797833916.966196,
       "device": "",
       "what": "rollout green: the whole fleet is on the new artifact",
       "kind": "rollout.green"
@@ -225,7 +227,7 @@
   "canary_checks": [
     {
       "name": "airborne_min",
-      "value": 3.0,
+      "value": 2.0,
       "min": 1.0,
       "max": null,
       "verdict": "green",
@@ -265,7 +267,7 @@
     },
     {
       "name": "min_landing_charge",
-      "value": 0.214,
+      "value": 0.216,
       "min": 0.18,
       "max": null,
       "verdict": "green",
@@ -275,13 +277,13 @@
       "name": "model_latency_ms",
       "value": 0.001,
       "min": null,
-      "max": 50.0,
+      "max": 2000.0,
       "verdict": "green",
       "required": false
     },
     {
       "name": "return_cost_error",
-      "value": -0.0142,
+      "value": -0.0158,
       "min": null,
       "max": 0.025,
       "verdict": "green",
@@ -289,63 +291,63 @@
     },
     {
       "name": "sector_age_p95",
-      "value": 1665.5,
+      "value": 1635.3,
       "min": null,
       "max": 1800.0,
       "verdict": "green",
-      "required": true
+      "required": false
     }
   ],
   "devices": [
     {
       "device": "d1",
       "generation": 3,
-      "desired_release": "c242847b00eb83f0",
-      "desired_model": "a2e62886b14f5211-boat-good.toml",
-      "actual_release": "c242847b00eb83f0",
-      "actual_model": "a2e62886b14f5211-boat-good.toml",
+      "desired_release": "85be5167d09f4263",
+      "desired_model": "4183fb6603579764-boat-good.toml",
+      "actual_release": "85be5167d09f4263",
+      "actual_model": "4183fb6603579764-boat-good.toml",
       "state": "converged",
       "reason": null,
-      "last_seen": 1797727848.025894,
+      "last_seen": 1797833916.057398,
       "fetched_from": "hub-beach",
       "held": null
     },
     {
       "device": "d2",
       "generation": 3,
-      "desired_release": "c242847b00eb83f0",
-      "desired_model": "a2e62886b14f5211-boat-good.toml",
-      "actual_release": "c242847b00eb83f0",
-      "actual_model": "a2e62886b14f5211-boat-good.toml",
+      "desired_release": "85be5167d09f4263",
+      "desired_model": "4183fb6603579764-boat-good.toml",
+      "actual_release": "85be5167d09f4263",
+      "actual_model": "4183fb6603579764-boat-good.toml",
       "state": "converged",
       "reason": null,
-      "last_seen": 1797727848.393238,
+      "last_seen": 1797833916.918629,
       "fetched_from": "hub-beach",
       "held": null
     },
     {
       "device": "d3",
       "generation": 3,
-      "desired_release": "c242847b00eb83f0",
-      "desired_model": "a2e62886b14f5211-boat-good.toml",
-      "actual_release": "c242847b00eb83f0",
-      "actual_model": "a2e62886b14f5211-boat-good.toml",
+      "desired_release": "85be5167d09f4263",
+      "desired_model": "4183fb6603579764-boat-good.toml",
+      "actual_release": "85be5167d09f4263",
+      "actual_model": "4183fb6603579764-boat-good.toml",
       "state": "converged",
       "reason": null,
-      "last_seen": 1797727848.032558,
+      "last_seen": 1797833916.275837,
       "fetched_from": "hub-hill",
       "held": null
     },
     {
       "device": "d4",
       "generation": 3,
-      "desired_release": "c242847b00eb83f0",
-      "desired_model": "a2e62886b14f5211-boat-good.toml",
-      "actual_release": "c242847b00eb83f0",
-      "actual_model": "a2e62886b14f5211-boat-good.toml",
+      "desired_release": "85be5167d09f4263",
+      "desired_model": "4183fb6603579764-boat-good.toml",
+      "actual_release": "85be5167d09f4263",
+      "actual_model": "4183fb6603579764-boat-good.toml",
       "state": "converged",
       "reason": null,
-      "last_seen": 1797727848.370997,
+      "last_seen": 1797833916.913382,
       "fetched_from": "hub-hill",
       "held": null
     }

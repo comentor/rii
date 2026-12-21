@@ -23,13 +23,13 @@ A release is a pixi manifest + lock + entrypoint; the schema here (`[tool.rii]` 
 ## Try it
 
 ```
-pixi run demo-three            # the three update layers in a row, about 8 to 9 min (472, 520, 513 and 536 s in four runs on a Mac); --step pauses (Enter) before every step
+pixi run demo-three            # the three update layers in a row, about 9 minutes (`docs/limits.md`, "Durations"); --step pauses (Enter) before every step
 pixi run demo-three down       # stop the six agents
 pixi run demo-local            # the older story: v1, v2 GREEN, v3 stopped, v3 past the pre-flight, boat-good, the blind model; exits 1 if a verdict is not the expected one
 ```
 
 The verdicts of the buttons on Nanaimo (v2 GREEN, v3 RED-PREFLIGHT, boat-good GREEN, boat-evening-blind ROLLED-BACK,
-onnxruntime 1.31 / 1.32 GREEN, 1.11 ROLLED-BACK) are guarded by the slow test `fleet/rii/tests/story.rs` (about 11 min: 660 and 690 s inside `pixi run test` with the model manifests and the real network, 904 and 962 s for the whole task; it was 539 s alone and 600 s before this change,
+onnxruntime 1.31 / 1.32 GREEN, 1.11 ROLLED-BACK) are guarded by the slow test `fleet/rii/tests/story.rs` (about 11 minutes, `docs/limits.md`, "Durations"; it was shorter before the model manifests and the real network,
 six real agents, the pull path; run it with `pixi run test`, or with a plain `cargo test`, which builds the workspace first so that the binaries it flies are not older than the source). A model rolled back on a fleet that had no model goes back
 to "no model": in the desired state that is `model = "none"` (`rii_proto::NO_MODEL`), while `model: null` means "leave
 the model alone".
@@ -46,13 +46,7 @@ anything did not match:
 The agents keep running afterwards (`pixi run rii status`); the environments are in
 `out/rii/<device>/releases/`, and the next `up` wipes everything.
 
-![Mission control with rollout #2 picked from the history: brain-v3 is red in the pre-flight and no device was touched](img/mission-control-preflight.jpg)
-
-Rollout #2 of `demo-three`, picked from the history in mission control (`pixi run ui`). `brain-v3` went red on 23 of 27 runs
-of the pre-flight in the twin (that run was on seeds 1-3, before the pre-flight moved to held-out seeds and three more scenes); the first reason is on the panel: seed 1, wind from the north at 5 m/s, drone 4's
-`return_cost_error` 0.0751 against a bound of 0.025. Neither wave started, so no device was touched. The map is a replay of a
-twin run. Contains information licensed under the Open Government Licence - Canada. Contains information licenced under the
-Open Government Licence - Nanaimo. Contains modified Copernicus Sentinel data 2025.
+Rollout #2 of `demo-three` shows what a red pre-flight looks like (its record is [`evidence/demo-three/rollout-2.json`](evidence/demo-three/rollout-2.json), the table of all seven is [`evidence/demo-three/verdicts.txt`](evidence/demo-three/verdicts.txt)). `brain-v3` went red in the pre-flight in the twin, and the record names the first reason: seed 1001, wind from the north at 5 m/s, drone 1's `min_landing_charge` 0.174 against a bound of at least 0.18, and `return_cost_error` 0.0264 against a bound of 0.025. Neither wave started, so no device was touched.
 
 ## Commands (`pixi run rii <command>`)
 

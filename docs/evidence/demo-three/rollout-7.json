@@ -1,150 +1,158 @@
 {
   "n": 7,
   "kind": "code",
-  "artifact": "e46b7d40ffa7ba21",
-  "project": "payloads/perception-ort120",
-  "started": 1797728044.083547,
-  "finished": 1797728052.061129,
+  "artifact": "864aef797bdaf2db",
+  "project": "payloads/perception-ort111",
+  "started": 1797834226.520465,
+  "finished": 1797834238.768321,
   "waves": [
     1,
     3
   ],
   "preflight": "not run: [tool.rii.preflight] names no candidate logic",
   "preflight_checks": [],
+  "preflight_seeds": "",
+  "preflight_scene_numbers": {},
   "steps": [
     {
-      "at": 1797728044.085586,
+      "at": 1797834226.556443,
       "device": "",
-      "what": "rollout 7: code e46b7d40ffa7ba21, waves [1, 3]",
+      "what": "rollout 7: code 864aef797bdaf2db, waves [1, 3]",
       "kind": "rollout.start"
     },
     {
-      "at": 1797728044.087185,
+      "at": 1797834226.560619,
       "device": "",
       "what": "pre-flight: not run, the project names no candidate logic for the twin (not a brain)",
       "kind": "preflight.skipped"
     },
     {
-      "at": 1797728044.087368,
+      "at": 1797834226.560893,
       "device": "",
       "what": "the release needs: platform linux-64|linux-aarch64|osx-arm64 (pixi.lock), glibc >= 2.28 on linux-64, linux-aarch64 (pixi.lock), linux >= 4.18 on linux-64, linux-aarch64 (pixi.lock), osx >= 13.0 on osx-arm64 (pixi.lock)",
       "kind": "rollout.requires"
     },
     {
-      "at": 1797728044.098657,
+      "at": 1797834226.676552,
       "device": "hub-beach",
-      "what": "release stored in the hub's cache (it holds 4 release(s), 2 model(s), 240116 bytes)",
+      "what": "release stored in the hub's cache (it holds 4 release(s), 6 model(s), 43292746 bytes)",
       "kind": "hub.cached"
     },
     {
-      "at": 1797728044.109672,
+      "at": 1797834226.790436,
       "device": "hub-hill",
-      "what": "release stored in the hub's cache (it holds 4 release(s), 2 model(s), 240116 bytes)",
+      "what": "release stored in the hub's cache (it holds 4 release(s), 6 model(s), 43292746 bytes)",
       "kind": "hub.cached"
     },
     {
-      "at": 1797728044.112629,
+      "at": 1797834226.796956,
+      "device": "",
+      "what": "model_latency_ms: the old release reads d4 34.542, d2 34.831, d1 35.625, d3 41.996 (median 35.228); at most 5x that = 176.1400 is allowed",
+      "kind": "health.relative"
+    },
+    {
+      "at": 1797834226.797264,
       "device": "",
       "what": "wave 1 of 2: d1 (one device at a time: its health is a timing)",
       "kind": "wave.start"
     },
     {
-      "at": 1797728044.131416,
+      "at": 1797834226.816105,
       "device": "d1",
-      "what": "desired generation 10 written to 2 hub(s): release e46b7d40ffa7ba21, model a2e62886b14f5211-boat-good.toml",
+      "what": "desired generation 10 written to 2 hub(s): release 864aef797bdaf2db, model 4183fb6603579764-boat-good.toml",
       "kind": "release.desired"
     },
     {
-      "at": 1797728050.245246,
+      "at": 1797834234.69006,
       "device": "d1",
-      "what": "the drone judged itself and went back on its own: the new payload is not running (exit status: 1); back on release e139077fb5c34309",
+      "what": "the drone judged itself and went back on its own: the new payload is not running (exit status: 1); back on release 6c34fba568cbc99c",
       "kind": "rollback.self"
     },
     {
-      "at": 1797728050.245978,
+      "at": 1797834234.690407,
       "device": "d1",
-      "what": "health RED — the new payload is not running (exit status: 1); back on release e139077fb5c34309",
+      "what": "health RED — the new payload is not running (exit status: 1); back on release 6c34fba568cbc99c",
       "kind": "health.red"
     },
     {
-      "at": 1797728050.271548,
+      "at": 1797834234.71096,
       "device": "d1",
-      "what": "desired generation 11 written to 2 hub(s): release e139077fb5c34309, model a2e62886b14f5211-boat-good.toml",
+      "what": "desired generation 11 written to 2 hub(s): release 6c34fba568cbc99c, model 4183fb6603579764-boat-good.toml",
       "kind": "release.desired"
     },
     {
-      "at": 1797728052.054223,
+      "at": 1797834238.766081,
       "device": "d1",
-      "what": "rolled back → e139077fb5c34309 (generation 11)",
+      "what": "rolled back → 6c34fba568cbc99c (generation 11)",
       "kind": "rollback.done"
     },
     {
-      "at": 1797728052.056498,
+      "at": 1797834238.766399,
       "device": "d1",
-      "what": "e139077fb5c34309 runs again and reports (sortie 2), on onnxruntime 1.32.0 · numpy 2.5.5 · python 3.13.18",
+      "what": "6c34fba568cbc99c runs again and reports (sortie 1), on onnxruntime 1.32.0 · numpy 2.5.5 · providers CPUExecutionProvider · python 3.13.18",
       "kind": "rollback.verified"
     },
     {
-      "at": 1797728052.057042,
+      "at": 1797834238.76657,
       "device": "",
       "what": "stopped; the rest was not touched",
       "kind": "rollout.stopped"
     }
   ],
   "verdict": "rolled-back",
-  "reason": "d1 (wave 1): the new payload is not running (exit status: 1); back on release e139077fb5c34309",
+  "reason": "d1 (wave 1): the new payload is not running (exit status: 1); back on release 6c34fba568cbc99c",
   "canary": "d1",
   "canary_checks": [],
   "devices": [
     {
       "device": "d1",
       "generation": 11,
-      "desired_release": "e139077fb5c34309",
-      "desired_model": "a2e62886b14f5211-boat-good.toml",
-      "actual_release": "e139077fb5c34309",
-      "actual_model": "a2e62886b14f5211-boat-good.toml",
+      "desired_release": "6c34fba568cbc99c",
+      "desired_model": "4183fb6603579764-boat-good.toml",
+      "actual_release": "6c34fba568cbc99c",
+      "actual_model": "4183fb6603579764-boat-good.toml",
       "state": "converged",
       "reason": null,
-      "last_seen": 1797728052.028419,
+      "last_seen": 1797834238.639297,
       "fetched_from": "hub-beach",
       "held": null
     },
     {
       "device": "d2",
       "generation": 7,
-      "desired_release": "e139077fb5c34309",
-      "desired_model": "a2e62886b14f5211-boat-good.toml",
-      "actual_release": "e139077fb5c34309",
-      "actual_model": "a2e62886b14f5211-boat-good.toml",
+      "desired_release": "6c34fba568cbc99c",
+      "desired_model": "4183fb6603579764-boat-good.toml",
+      "actual_release": "6c34fba568cbc99c",
+      "actual_model": "4183fb6603579764-boat-good.toml",
       "state": "converged",
       "reason": null,
-      "last_seen": 1797728050.058757,
+      "last_seen": 1797834238.208283,
       "fetched_from": "hub-beach",
       "held": null
     },
     {
       "device": "d3",
       "generation": 7,
-      "desired_release": "e139077fb5c34309",
-      "desired_model": "a2e62886b14f5211-boat-good.toml",
-      "actual_release": "e139077fb5c34309",
-      "actual_model": "a2e62886b14f5211-boat-good.toml",
+      "desired_release": "6c34fba568cbc99c",
+      "desired_model": "4183fb6603579764-boat-good.toml",
+      "actual_release": "6c34fba568cbc99c",
+      "actual_model": "4183fb6603579764-boat-good.toml",
       "state": "converged",
       "reason": null,
-      "last_seen": 1797728050.038465,
+      "last_seen": 1797834238.635431,
       "fetched_from": "hub-hill",
       "held": null
     },
     {
       "device": "d4",
       "generation": 7,
-      "desired_release": "e139077fb5c34309",
-      "desired_model": "a2e62886b14f5211-boat-good.toml",
-      "actual_release": "e139077fb5c34309",
-      "actual_model": "a2e62886b14f5211-boat-good.toml",
+      "desired_release": "6c34fba568cbc99c",
+      "desired_model": "4183fb6603579764-boat-good.toml",
+      "actual_release": "6c34fba568cbc99c",
+      "actual_model": "4183fb6603579764-boat-good.toml",
       "state": "converged",
       "reason": null,
-      "last_seen": 1797728050.04981,
+      "last_seen": 1797834238.384153,
       "fetched_from": "hub-hill",
       "held": null
     }
