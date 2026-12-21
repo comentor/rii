@@ -3,6 +3,7 @@
 //! state log (state.jsonl, one line per change, exact to the 0.1 s step on the shared clock) and
 //! its events (events.jsonl).
 
+use patrol_core::Params;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -110,6 +111,13 @@ impl Swarm {
 
     fn sim_now(&self) -> f64 {
         (unix() - self.epoch) * self.scale
+    }
+
+    /// How far apart two processes' sim clocks may be. They share one epoch, but each stamps its events from its own
+    /// read of the wall clock, multiplied by the time scale: two processes 10 ms of wall time apart (a loaded runner) are
+    /// 0.3 sim s apart at 30x. The stated tolerance is 50 ms of wall time, so 1.5 sim s at 30x.
+    fn skew(&self) -> f64 {
+        0.05 * self.scale
     }
 
     fn log_tail(&self, dev: &str) -> String {
@@ -405,7 +413,16 @@ fn a_killed_drone_is_dropped_after_the_liveness_window_and_its_sector_is_named_f
     let end = s.sim_now();
     s.stop();
 
-    // Every survivor dropped d2 once it had been silent for the liveness window (5 s) and freed its sector.
+    // Every survivor dropped d2 once it had been silent for the liveness window (5 s) and freed its sector. The window runs
+    // from the last message heard, not from the kill: that message is up to one publish period older than the kill, more
+    // on a loaded machine where the victim was not scheduled (a Linux runner: 4.28 s after the kill, a macOS runner: 3.55 s),
+    // and each survivor stamps its event on its own clock (`Swarm::skew`). So the lower bound is the window less one
+    // period and the skew.
+    let p = Params::default();
+    let (low, high) = (
+        p.peer_timeout - p.pub_period - s.skew(),
+        p.peer_timeout + 1.0,
+    );
     for d in DRONES.iter().filter(|d| **d != victim) {
         let lost = s
             .lines(d, "events.jsonl")
@@ -413,11 +430,10 @@ fn a_killed_drone_is_dropped_after_the_liveness_window_and_its_sector_is_named_f
             .find(|e| e["kind"] == "link.peer_lost" && e["data"]["peer"] == victim)
             .unwrap_or_else(|| panic!("{d} never dropped {victim}"));
         let after = lost["sim_t"].as_f64().unwrap() - killed_at;
-        // The window runs from the last message heard, which on a loaded machine can be well before the kill (a CI
-        // runner: 4.28 s, so the victim's last message was 0.72 sim s, 24 ms of wall time, older than the kill).
         assert!(
-            (4.0..=6.0).contains(&after),
-            "{d} dropped {victim} {after:.2} s after the kill (window 5 s)"
+            (low..=high).contains(&after),
+            "{d} dropped {victim} {after:.2} s after the kill (window {} s, allowed {low:.2} to {high:.2})",
+            p.peer_timeout
         );
         assert_eq!(
             lost["data"]["sector"].as_u64(),
@@ -428,7 +444,7 @@ fn a_killed_drone_is_dropped_after_the_liveness_window_and_its_sector_is_named_f
     }
     match taken {
         Some((by, at)) => {
-            assert!(at - killed_at >= 5.0, "taken over before the liveness window ran out: {:.1} s", at - killed_at);
+            assert!(at - killed_at >= low, "taken over before the liveness window ran out: {:.1} s", at - killed_at);
             println!("sector {sector} taken over by {by} {:.1} s after the kill", at - killed_at);
         }
         None => println!("sector {sector} still ownerless {RETAKE_WATCH_S} s after the kill (free to bid, nobody bid for it: documented limit)"),
@@ -508,10 +524,9 @@ fn a_person_takes_a_drone_over_its_peers_hear_it_and_the_brain_rejoins_when_give
         took_over["sim_t"].as_f64().unwrap(),
         released["sim_t"].as_f64().unwrap(),
     );
-    // The processes share one epoch but each stamps events from its own wall clock read, scaled by `s.scale` (30): two
-    // processes that are 10 ms of wall time apart (a loaded runner) are 0.3 sim s apart, so a peer's event can carry an
-    // earlier sim time than the pilot's. The lower bound is therefore not 0 but a stated wall-clock tolerance of 50 ms.
-    let skew = 0.05 * s.scale;
+    // A peer stamps its event on its own clock, so it can carry an earlier sim time than the pilot's event that caused it:
+    // the lower bound is not 0 but minus the stated skew (`Swarm::skew`).
+    let skew = s.skew();
     for d in DRONES.iter().filter(|d| **d != pilot) {
         let ev = s.lines(d, "events.jsonl");
         for (kind, at) in [
