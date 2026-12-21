@@ -771,7 +771,9 @@ body.rz-drag-h, body.rz-drag-h * { cursor: row-resize !important; }
 .inv-t th:first-child { z-index: 2; }
 
 /* ───────── parameters and commands ───────── */
-.pa { overflow: auto; min-height: 0; padding: 6px 8px 8px; font-size: 11px; }
+.pa { overflow: auto; min-height: 0; padding: 6px 8px 18px; font-size: 11px; }
+/* The view scrolls: its last visible line fades out at the edge, so that a line cut in half reads as "more below", and a scrolled-to-the-end view keeps its closing note whole. */
+.pa:not([hidden]) { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent); }
 .pa-bar { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin-bottom: 6px; }
 .pa-bar select, .pa-in { background: var(--bg2, #10151b); color: var(--text); border: 1px solid var(--border); border-radius: 3px; font: 11px var(--mono); padding: 2px 4px; }
 .pa-in { width: 76px; text-align: right; }

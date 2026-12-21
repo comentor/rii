@@ -2648,11 +2648,12 @@
       pairs.push(`${def.name}=${raw}`);
     }
     const msg = $('#pa-msg');
-    if (bad) { msg.textContent = bad; return; }
-    if (!pairs.length) { msg.textContent = 'type a value first'; return; }
+    if (bad) { msg.textContent = bad; return false; }
+    if (!pairs.length) { msg.textContent = 'type a value first'; return false; }
     msg.textContent = '';
     PA.typed = {};
     runLine(`set ${PA.target} ${pairs.join(' ')}`);
+    return true;
   }
 
   function paWire() {
@@ -2669,7 +2670,9 @@
         const cell = i.closest('tr').querySelector('.why');
         cell.textContent = why;
       });
-      i.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); paSend(); } });
+      // Sent from the keyboard, the focus would stay in the box and the table would not be rebuilt (applied, desired) until the
+      // person clicked away: let go of it, so that the typed values are cleared and the next poll shows the new generation.
+      i.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); if (paSend()) { i.blur(); renderParams(); } } });
     }
     for (const b of $$('button[data-cmd]', box)) {
       b.addEventListener('click', () => {
@@ -2709,10 +2712,19 @@
       if (!failedSteps.has(step)) { failedSteps.add(step); console.error(`rii-ui: ${step} failed`, e); }
     }
   }
+  // Text that a card or the rollout panel cuts (an ellipsis, or a clamp to two lines) carries the whole text as its tooltip,
+  // unless it has a better one already. Run after every render, because a render makes new elements.
+  const CLIPPED = '.wr, .rc, .pres, .cmp-ro, .last, .kv .v, .rp-t, .dt-r, .dt-f, .st .x, .reason, .ro-history .p, .card-h .badge';
+  function clipTitles(root) {
+    for (const e of root.querySelectorAll(CLIPPED)) {
+      if (e.title || !(e.scrollWidth > e.clientWidth + 1 || e.scrollHeight > e.clientHeight + 1)) continue;
+      e.title = e.textContent.trim();
+    }
+  }
   function flush() {
     if (dirty.hdr) { dirty.hdr = false; guard('header', renderHdr); }
-    if (dirty.cards) { dirty.cards = false; guard('cards', () => (S.view === 'inventory' ? renderInv() : S.view === 'params' ? 0 : renderCards())); }
-    if (dirty.ro) { dirty.ro = false; guard('rollout panel', renderRollout); }
+    if (dirty.cards) { dirty.cards = false; guard('cards', () => (S.view === 'inventory' ? renderInv() : S.view === 'params' ? 0 : renderCards())); guard('card tooltips', () => clipTitles($('#cards'))); }
+    if (dirty.ro) { dirty.ro = false; guard('rollout panel', renderRollout); guard('rollout tooltips', () => clipTitles($('.rollout-panel'))); }
     if (dirty.legend) { dirty.legend = false; guard('legend', renderLegend); }
     if (dirty.presets) { dirty.presets = false; guard('presets', renderPresets); }
     if (dirty.job) { dirty.job = false; guard('job line', renderJob); }
