@@ -6,7 +6,7 @@ use crate::detector::Detector;
 use crate::vehicle::{Control, Vehicle, VehicleState};
 use crate::wire::{drone_id, drone_name, hub_name, Envelope, HubMsg};
 use crate::{round1, round3, round4, Event};
-use patrol_core::{circle_goto, Brain, Command, FleetMsg, Logic, OwnState, Params, Phase, ReturnForecast, SectorClaim, Site};
+use patrol_core::{circle_goto, Brain, Command, FleetMsg, LandProfile, Logic, OwnState, Params, Phase, ReturnForecast, SectorClaim, Site};
 use rii_proto::{Health, HEALTH_NUMBERS};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -79,6 +79,8 @@ pub struct DroneCore {
     pub hubs: BTreeMap<u8, (HubMsg, f64)>,
     circle: Option<((f64, f64), f64)>,
     flying_home: Option<ReturnForecast>,
+    /// The landing profile the brain's forecast of the way home uses now (the vehicle's, when it has one).
+    landing: Option<LandProfile>,
     home_since: f64,
     window: Window,
     sortie: Option<Sortie>,
@@ -141,6 +143,7 @@ impl DroneCore {
             hubs: BTreeMap::new(),
             circle: None,
             flying_home: None,
+            landing: None,
             home_since: f64::NEG_INFINITY,
             window: Window::default(),
             // A process that starts with its drone in the air (a restart mid-sortie) reports the
@@ -225,6 +228,14 @@ impl DroneCore {
     pub fn tick(&mut self, now: f64, dt: f64, inbox: Vec<Envelope>) -> Vec<FleetMsg> {
         self.took_off = false;
         let p = self.cfg.params.clone();
+        let landing = self.vehicle.landing_profile();
+        if landing != self.landing {
+            self.landing = landing;
+            self.brain.set_landing(landing);
+            if let Some(l) = landing {
+                self.ev(now, "info", "energy.landing_profile", format!("the way-home forecast lands as the autopilot does: {:.0} s from {} m (fast {} m/s to {} m, slow {} m/s below {} m, settle {} s)", l.time(p.agl), p.agl, l.fast_ms, l.alt1, l.slow_ms, l.alt2, l.settle_s), json!({"profile": l, "land_s": l.time(p.agl)}));
+            }
+        }
 
         // ── gossip in ──
         let mut msgs = vec![];
