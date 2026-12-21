@@ -713,6 +713,11 @@ body.rz-drag-h, body.rz-drag-h * { cursor: row-resize !important; }
 .gl-terms abbr { color: var(--accent); text-decoration: underline dotted; text-underline-offset: 3px; cursor: help; }
 .gl-full { display: none; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px 12px; margin: 5px 0 1px; }
 .gloss.open .gl-full { display: grid; }
+/* On a screen with side-by-side panels the open sentences float over the foot of the cards instead of taking their room. */
+@media (min-width: 1181px) {
+  .gloss { position: relative; }
+  .gloss.open .gl-full { position: absolute; left: 0; right: 0; bottom: 100%; margin: 0; padding: 6px 10px 8px; background: var(--panel); border-top: 1px solid var(--border-2); box-shadow: 0 -6px 14px rgba(0, 0, 0, .35); z-index: 3; }
+}
 .gl-full dt { font: 600 10px var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--accent); }
 .gl-full dd { margin: 1px 0 0; font-size: 11px; line-height: 1.35; color: var(--muted); }
 
