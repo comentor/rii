@@ -94,6 +94,13 @@ impl App {
         why.extend(r.values.keys().filter(|k| rii_proto::params::lookup(k).is_none() && !to_check.contains_key(*k)).map(|k| format!("'{k}' is not a parameter")));
         let _one = self.store_lock.lock().unwrap();
         let mut st = self.params_state();
+        // The same record twice (the hub's copy and the operator's own POST race each other) is taken once and is no refusal.
+        if r.generation == st.accepted {
+            let file = ParamsFile { generation: r.generation, set_at: r.set_at, by: r.by.clone(), values: r.values.clone() };
+            if self.work_json::<ParamsFile>("params.json").is_some_and(|k| k.generation == file.generation && k.set_at == file.set_at && k.by == file.by && k.values == file.values) {
+                return Ok(file);
+            }
+        }
         if r.generation <= st.accepted {
             let e = format!("generation {} is not above {} already accepted", r.generation, st.accepted);
             drop(_one);

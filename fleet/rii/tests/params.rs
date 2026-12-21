@@ -292,3 +292,19 @@ async fn only_the_operators_certificate_may_set_or_command_and_the_ui_may_read()
     let r = ui.get(format!("{}/params", w.drone.url)).send().await.unwrap();
     assert_eq!(r.status().as_u16(), 200, "the UI reads the parameters");
 }
+
+/// The hub's copy and the operator's own POST can arrive in either order: the same record twice is taken once and refuses nothing,
+/// while another record under the same generation is still refused.
+#[tokio::test]
+async fn the_same_record_twice_is_taken_once_and_another_under_the_same_generation_is_refused() {
+    let w = world(ENVELOPE).await;
+    let env = sign_params(&record(1, &[("agl", 70.0)]), &common::operator());
+    assert_eq!(post_direct(&w, &env).await.0, 200);
+    let again = post_direct(&w, &env).await;
+    assert_eq!(again.0, 200, "{}", again.1);
+    assert!(!events(&w).await.contains("param.refused"), "the repeat is no refusal");
+    let other = sign_params(&record(1, &[("agl", 80.0)]), &common::operator());
+    let r = post_direct(&w, &other).await;
+    assert_eq!(r.0, 422, "{}", r.1);
+    assert!(r.1.contains("not above"), "{}", r.1);
+}
