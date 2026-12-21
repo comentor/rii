@@ -313,7 +313,7 @@ fn sysctl_u64(name: &str) -> Option<u64> {
 }
 
 /// `KEY=value` lines of /etc/os-release.
-#[cfg_attr(target_os = "macos", allow(dead_code))] // read on Linux; tested everywhere
+#[cfg(any(test, not(target_os = "macos")))] // read on Linux; compiled for the tests everywhere
 fn os_release(text: &str) -> BTreeMap<String, String> {
     text.lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.trim().to_string(), v.trim().trim_matches('"').to_string())).collect()
 }
@@ -354,7 +354,7 @@ fn host() -> HostInfo {
 }
 
 /// "model name" (x86) or "Model"/"Hardware" (ARM boards) of /proc/cpuinfo, and the physical cores.
-#[cfg_attr(target_os = "macos", allow(dead_code))] // read on Linux; tested everywhere
+#[cfg(any(test, not(target_os = "macos")))] // read on Linux; compiled for the tests everywhere
 fn cpuinfo(text: &str) -> (Option<String>, Option<u32>) {
     let field = |k: &str| text.lines().find_map(|l| l.split_once(':').filter(|(a, _)| a.trim() == k).map(|(_, v)| v.trim().to_string())).filter(|s| !s.is_empty());
     let model = field("model name").or_else(|| field("Model")).or_else(|| field("Hardware"));
@@ -392,14 +392,14 @@ fn load() -> Option<[f64; 3]> {
 }
 
 /// MemTotal and MemAvailable of /proc/meminfo, in bytes.
-#[cfg_attr(target_os = "macos", allow(dead_code))] // read on Linux; tested everywhere
+#[cfg(any(test, not(target_os = "macos")))] // read on Linux; compiled for the tests everywhere
 fn meminfo(text: &str) -> (Option<u64>, Option<u64>) {
     let kb = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)).and_then(|v| v.trim().trim_end_matches("kB").trim().parse::<u64>().ok()).map(|v| v * 1024);
     (kb("MemTotal:"), kb("MemAvailable:"))
 }
 
 /// vm_stat (macOS): free + inactive + speculative pages, in bytes.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // read on macOS; tested everywhere
+#[cfg(any(test, target_os = "macos"))] // read on macOS; compiled for the tests everywhere
 fn vm_stat(text: &str) -> Option<u64> {
     let page: u64 = text.lines().next()?.split("page size of ").nth(1)?.split_whitespace().next()?.parse().ok()?;
     let pages = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)).and_then(|v| v.trim().trim_end_matches('.').parse::<u64>().ok());
