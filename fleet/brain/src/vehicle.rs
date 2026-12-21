@@ -137,13 +137,23 @@ pub const GUST_DT: f64 = 0.1;
 impl Kinematic {
     /// On its start pad, charged; or where `path` (vehicle.json) says it was.
     #[allow(clippy::too_many_arguments)] // one argument per setting of the twin's vehicle (site, params, id, wind, gust, seed, charge, saved path), set at one call in main.rs
-    pub fn new(site: Arc<Site>, p: Params, id: u8, mean_wind: [f64; 2], gust: f64, seed: u64, charge_s: f64, path: Option<PathBuf>) -> Result<Kinematic> {
+    pub fn new(
+        site: Arc<Site>,
+        p: Params,
+        id: u8,
+        mean_wind: [f64; 2],
+        gust: f64,
+        seed: u64,
+        charge_s: f64,
+        path: Option<PathBuf>,
+    ) -> Result<Kinematic> {
         let hub = start_hub(&site, id);
         let mut body = Body::on_pad(site.hub(hub), charge_s);
         body.battery = p.charge_to.min(1.0);
         let mut lost = false;
         if let Some(p) = path.as_ref().filter(|p| p.exists()) {
-            let s: Saved = serde_json::from_str(&std::fs::read_to_string(p)?).with_context(|| format!("{}", p.display()))?;
+            let s: Saved = serde_json::from_str(&std::fs::read_to_string(p)?)
+                .with_context(|| format!("{}", p.display()))?;
             body = s.body;
             lost = s.lost;
         }
@@ -176,7 +186,10 @@ impl Kinematic {
                 self.gust_k += 1;
             }
         }
-        [self.mean_wind[0] + self.gust[0], self.mean_wind[1] + self.gust[1]]
+        [
+            self.mean_wind[0] + self.gust[0],
+            self.mean_wind[1] + self.gust[1],
+        ]
     }
 }
 
@@ -188,8 +201,16 @@ impl Vehicle for Kinematic {
             landed: self.body.landed,
             vel_mps: self.vel,
             heading_deg: self.heading,
-            control: if self.human { Control::Human } else { Control::Brain },
-            control_note: if self.human { "a person holds the drone (control topic)".into() } else { String::new() },
+            control: if self.human {
+                Control::Human
+            } else {
+                Control::Brain
+            },
+            control_note: if self.human {
+                "a person holds the drone (control topic)".into()
+            } else {
+                String::new()
+            },
             link: "none",
             ready: true,
             why_not_ready: None,
@@ -209,7 +230,11 @@ impl Vehicle for Kinematic {
                 &Command::Idle
             } else {
                 let (x, y) = *self.hold.get_or_insert((self.body.x, self.body.y));
-                held = Command::Goto { x, y, agl: self.body.z - self.site.ground(self.body.x, self.body.y) };
+                held = Command::Goto {
+                    x,
+                    y,
+                    agl: self.body.z - self.site.ground(self.body.x, self.body.y),
+                };
                 &held
             }
         } else {
@@ -217,7 +242,11 @@ impl Vehicle for Kinematic {
             cmd
         };
         let (x0, y0) = (self.body.x, self.body.y);
-        let charge_s = if self.hub_charging { f64::INFINITY } else { self.charge_s };
+        let charge_s = if self.hub_charging {
+            f64::INFINITY
+        } else {
+            self.charge_s
+        };
         let m = self.body.step(&self.site, &self.p, cmd, wind, dt, charge_s);
         let (dx, dy) = (self.body.x - x0, self.body.y - y0);
         let moved = (dx * dx + dy * dy).sqrt();
@@ -229,7 +258,12 @@ impl Vehicle for Kinematic {
             self.body.battery = 0.0;
             self.lost = true;
         }
-        Applied { took_off: m.took_off, touched_down: m.touched_down, charged: m.charged, moved_m: moved }
+        Applied {
+            took_off: m.took_off,
+            touched_down: m.touched_down,
+            charged: m.charged,
+            moved_m: moved,
+        }
     }
 
     fn set_hub_charging(&mut self, on: bool) {
@@ -257,7 +291,13 @@ impl Vehicle for Kinematic {
     fn save(&self) -> Result<()> {
         if let Some(p) = &self.path {
             let tmp = p.with_extension("json.tmp");
-            std::fs::write(&tmp, serde_json::to_vec(&Saved { body: self.body, lost: self.lost })?)?;
+            std::fs::write(
+                &tmp,
+                serde_json::to_vec(&Saved {
+                    body: self.body,
+                    lost: self.lost,
+                })?,
+            )?;
             std::fs::rename(&tmp, p)?;
         }
         Ok(())
@@ -269,20 +309,37 @@ mod tests {
     use super::*;
 
     fn site() -> Arc<Site> {
-        twin::load_site(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../patrol/site-bc")).unwrap()
+        twin::load_site(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../patrol/site-bc"),
+        )
+        .unwrap()
     }
 
     #[test]
     fn drones_fill_the_hubs_in_order() {
         let s = site();
-        assert_eq!((1..=4).map(|i| start_hub(&s, i)).collect::<Vec<_>>(), vec![0, 0, 1, 1]);
+        assert_eq!(
+            (1..=4).map(|i| start_hub(&s, i)).collect::<Vec<_>>(),
+            vec![0, 0, 1, 1]
+        );
     }
 
     #[test]
     fn the_same_seed_gives_the_same_gusts_whenever_a_process_starts() {
         let s = site();
-        let mut a = Kinematic::new(s.clone(), Params::default(), 1, [-3.0, 0.0], 1.5, 9, 90.0, None).unwrap();
-        let mut b = Kinematic::new(s, Params::default(), 2, [-3.0, 0.0], 1.5, 9, 90.0, None).unwrap();
+        let mut a = Kinematic::new(
+            s.clone(),
+            Params::default(),
+            1,
+            [-3.0, 0.0],
+            1.5,
+            9,
+            90.0,
+            None,
+        )
+        .unwrap();
+        let mut b =
+            Kinematic::new(s, Params::default(), 2, [-3.0, 0.0], 1.5, 9, 90.0, None).unwrap();
         for k in 0..500 {
             a.wind_at(k as f64 * 0.1);
         }
@@ -298,7 +355,17 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("vehicle.json");
         let _ = std::fs::remove_file(&path);
-        let mut v = Kinematic::new(s.clone(), Params::default(), 1, [0.0; 2], 0.0, 1, 90.0, Some(path.clone())).unwrap();
+        let mut v = Kinematic::new(
+            s.clone(),
+            Params::default(),
+            1,
+            [0.0; 2],
+            0.0,
+            1,
+            90.0,
+            Some(path.clone()),
+        )
+        .unwrap();
         let mut now = 0.0;
         for _ in 0..300 {
             v.apply(now, 0.1, &Command::Takeoff { agl: 60.0 });
@@ -308,14 +375,26 @@ mod tests {
         v.set_human(true);
         let before = v.state().pos;
         for _ in 0..50 {
-            v.apply(now, 0.1, &Command::Goto { x: 0.0, y: 0.0, agl: 60.0 });
+            v.apply(
+                now,
+                0.1,
+                &Command::Goto {
+                    x: 0.0,
+                    y: 0.0,
+                    agl: 60.0,
+                },
+            );
             now += 0.1;
         }
         let after = v.state().pos;
-        assert!((before[0] - after[0]).abs() < 1e-9 && (before[1] - after[1]).abs() < 1e-9, "held in place");
+        assert!(
+            (before[0] - after[0]).abs() < 1e-9 && (before[1] - after[1]).abs() < 1e-9,
+            "held in place"
+        );
         assert_eq!(v.state().control, Control::Human);
         v.save().unwrap();
-        let w = Kinematic::new(s, Params::default(), 1, [0.0; 2], 0.0, 1, 90.0, Some(path)).unwrap();
+        let w =
+            Kinematic::new(s, Params::default(), 1, [0.0; 2], 0.0, 1, 90.0, Some(path)).unwrap();
         assert_eq!(w.state().pos, after);
         assert_eq!(w.state().battery, v.state().battery);
     }

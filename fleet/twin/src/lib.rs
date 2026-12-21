@@ -4,7 +4,10 @@
 //! changes their ground speed, the battery drains with time in the air. What is real here is the
 //! brain ([`patrol_core::Brain`]) and the gossip between brains, with delay and loss.
 
-use patrol_core::{circle_goto, float_order, Body, Brain, FleetMsg, Hub, Logic, OwnState, Params, Phase, ReturnForecast, Site};
+use patrol_core::{
+    circle_goto, float_order, Body, Brain, FleetMsg, Hub, Logic, OwnState, Params, Phase,
+    ReturnForecast, Site,
+};
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::Path;
@@ -27,13 +30,18 @@ pub const DEFAULT_SITE: &str = include_str!("../../../patrol/DEFAULT_SITE");
 /// The operating point a site asks for (`site.json` → `patrol`: `agl_m`, `swath_m`): the height the drones patrol at and the
 /// width of the camera footprint there. A site without the block keeps the brain's own defaults.
 pub fn site_operating_point(dir: &Path) -> Option<(f64, f64)> {
-    let v: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("site.json")).ok()?).ok()?;
-    Some((v["patrol"]["agl_m"].as_f64()?, v["patrol"]["swath_m"].as_f64()?))
+    let v: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("site.json")).ok()?).ok()?;
+    Some((
+        v["patrol"]["agl_m"].as_f64()?,
+        v["patrol"]["swath_m"].as_f64()?,
+    ))
 }
 
 /// Reads `site.json` and the three rasters next to it (written by `patrol/site-bc/pick.py`).
 pub fn load_site(dir: &Path) -> Result<Arc<Site>, String> {
-    let text = std::fs::read_to_string(dir.join("site.json")).map_err(|e| format!("site.json: {e}"))?;
+    let text =
+        std::fs::read_to_string(dir.join("site.json")).map_err(|e| format!("site.json: {e}"))?;
     let v: Value = serde_json::from_str(&text).map_err(|e| format!("site.json: {e}"))?;
     let rows = v["bbox"]["rows"].as_u64().ok_or("bbox.rows")? as usize;
     let cols = v["bbox"]["cols"].as_u64().ok_or("bbox.cols")? as usize;
@@ -41,11 +49,18 @@ pub fn load_site(dir: &Path) -> Result<Arc<Site>, String> {
     let mut hubs = vec![];
     let hubs_json = v["hubs"].as_array().ok_or("hubs")?;
     for (i, h) in hubs_json.iter().enumerate() {
-        let id = u8::try_from(i).map_err(|_| format!("hubs: {} hubs, at most 256 (ids are a byte)", hubs_json.len()))?;
+        let id = u8::try_from(i).map_err(|_| {
+            format!(
+                "hubs: {} hubs, at most 256 (ids are a byte)",
+                hubs_json.len()
+            )
+        })?;
         let pads = match h.get("pads").filter(|p| !p.is_null()) {
             None => 2,
             Some(p) => {
-                let n = p.as_u64().ok_or_else(|| format!("hubs[{i}].pads: {p} is not a whole number"))?;
+                let n = p
+                    .as_u64()
+                    .ok_or_else(|| format!("hubs[{i}].pads: {p} is not a whole number"))?;
                 u8::try_from(n).map_err(|_| format!("hubs[{i}].pads: {n} pads, at most 255"))?
             }
         };
@@ -61,7 +76,9 @@ pub fn load_site(dir: &Path) -> Result<Arc<Site>, String> {
     let sectors = npy::read_u8(&dir.join("sectors.npy"), rows, cols)?;
     let weights = npy::read_f32(&dir.join("weights.npy"), rows, cols)?;
     let heights = npy::read_f32(&dir.join("heights_m.npy"), rows, cols)?;
-    Ok(Arc::new(Site::new(rows, cols, cell_m, sectors, weights, heights, hubs)))
+    Ok(Arc::new(Site::new(
+        rows, cols, cell_m, sectors, weights, heights, hubs,
+    )))
 }
 
 // ───────────────────────────── configuration ─────────────────────────────
@@ -127,7 +144,9 @@ impl Default for Config {
 /// Cells where a boat can turn up: sea within 150 m of the land. The site marks them only by
 /// their numbers — height 0 is sea, and `pick.py` gives the near sea the full weight 1.0.
 pub fn coastal_strip(site: &Site) -> Vec<usize> {
-    (0..site.n()).filter(|&i| site.heights[i] <= 0.0 && site.weights[i] >= 0.99).collect()
+    (0..site.n())
+        .filter(|&i| site.heights[i] <= 0.0 && site.weights[i] >= 0.99)
+        .collect()
 }
 
 // ───────────────────────────── the world ─────────────────────────────
@@ -170,7 +189,11 @@ fn median(v: &[f64]) -> Option<f64> {
     let mut s = v.to_vec();
     s.sort_by(|a, b| float_order(*a, *b));
     let m = s.len() / 2;
-    Some(if s.len() % 2 == 1 { s[m] } else { (s[m - 1] + s[m]) / 2.0 })
+    Some(if s.len() % 2 == 1 {
+        s[m]
+    } else {
+        (s[m - 1] + s[m]) / 2.0
+    })
 }
 
 struct Mail {
@@ -203,10 +226,16 @@ pub struct Outcome {
 pub fn check(site: &Site, cfg: &Config) -> Result<(), String> {
     let pads: usize = site.hubs.iter().map(|h| h.pads as usize).sum();
     if cfg.fleet.len() > pads {
-        return Err(format!("more drones than pads: {} drones, {pads} pads in the site", cfg.fleet.len()));
+        return Err(format!(
+            "more drones than pads: {} drones, {pads} pads in the site",
+            cfg.fleet.len()
+        ));
     }
     if cfg.fleet.len() > u8::MAX as usize {
-        return Err(format!("{} drones, at most 255 (ids are a byte)", cfg.fleet.len()));
+        return Err(format!(
+            "{} drones, at most 255 (ids are a byte)",
+            cfg.fleet.len()
+        ));
     }
     Ok(())
 }
@@ -254,7 +283,13 @@ pub fn run(site: Arc<Site>, cfg: &Config, trace: Option<&mut dyn Write>) -> Outc
                 let id = (slot + 1) as u8;
                 drones.push(Drone {
                     id,
-                    brain: Brain::new(id, cfg.fleet[slot], site.clone(), p.clone(), cfg.initial_age),
+                    brain: Brain::new(
+                        id,
+                        cfg.fleet[slot],
+                        site.clone(),
+                        p.clone(),
+                        cfg.initial_age,
+                    ),
                     alive: true,
                     x: h.x,
                     y: h.y,
@@ -285,8 +320,18 @@ pub fn run(site: Arc<Site>, cfg: &Config, trace: Option<&mut dyn Write>) -> Outc
     let mut gust = [0.0f64; 2];
     let mut bus: Vec<Mail> = vec![];
     let sector_ids: Vec<u8> = site.sector_info.iter().map(|s| s.id).collect();
-    let cell_sector: Vec<usize> = (0..n).map(|i| sector_ids.iter().position(|&s| s == site.sectors[i]).unwrap()).collect();
-    let mut all = Acc { sector_fresh: vec![0; sector_ids.len()], ..Default::default() };
+    let cell_sector: Vec<usize> = (0..n)
+        .map(|i| {
+            sector_ids
+                .iter()
+                .position(|&s| s == site.sectors[i])
+                .unwrap()
+        })
+        .collect();
+    let mut all = Acc {
+        sector_fresh: vec![0; sector_ids.len()],
+        ..Default::default()
+    };
     let mut warm = all.clone();
     let warmup = p.fresh_t;
     let mut conflict_s = 0.0;
@@ -308,7 +353,14 @@ pub fn run(site: Arc<Site>, cfg: &Config, trace: Option<&mut dyn Write>) -> Outc
     let end_s = steps as f64 * dt;
     let mut boats: Vec<Boat> = vec![];
     if cfg.detector.is_some() {
-        boats = draw_boats(&site, cfg.boats, cfg.boat_dwell_s, end_s, drones.len(), &mut drng);
+        boats = draw_boats(
+            &site,
+            cfg.boats,
+            cfg.boat_dwell_s,
+            end_s,
+            drones.len(),
+            &mut drng,
+        );
     }
     let light = cfg.detector.as_ref().map(|d| d.under(cfg.light));
 
@@ -345,7 +397,12 @@ pub fn run(site: Arc<Site>, cfg: &Config, trace: Option<&mut dyn Write>) -> Outc
                     d.alive = false;
                     killed_sector = d.brain.claim().filter(|c| c.owned).map(|c| c.sector);
                     if let Some(w) = trace.as_deref_mut() {
-                        writeln!(w, "{}", json!({"t": now, "ev": "kill", "id": id, "sector": killed_sector})).unwrap();
+                        writeln!(
+                            w,
+                            "{}",
+                            json!({"t": now, "ev": "kill", "id": id, "sector": killed_sector})
+                        )
+                        .unwrap();
                     }
                 }
             }
@@ -370,14 +427,23 @@ pub fn run(site: Arc<Site>, cfg: &Config, trace: Option<&mut dyn Write>) -> Outc
             }
             let own = {
                 let d = &drones[i];
-                OwnState { pos: [d.x, d.y, d.z], battery: d.battery, landed: d.landed, wind: cfg.wind }
+                OwnState {
+                    pos: [d.x, d.y, d.z],
+                    battery: d.battery,
+                    landed: d.landed,
+                    wind: cfg.wind,
+                }
             };
             let (cmd, out) = drones[i].brain.step(now, &own, &inboxes[i]);
             for msg in out {
                 for (to, peer) in drones.iter().enumerate() {
                     if to != i && peer.alive && rng.unit() >= cfg.loss {
                         let delay = cfg.delay.0 + (cfg.delay.1 - cfg.delay.0) * rng.unit();
-                        bus.push(Mail { at: now + delay, to, msg: msg.clone() });
+                        bus.push(Mail {
+                            at: now + delay,
+                            to,
+                            msg: msg.clone(),
+                        });
                     }
                 }
             }
@@ -409,9 +475,23 @@ pub fn run(site: Arc<Site>, cfg: &Config, trace: Option<&mut dyn Write>) -> Outc
 
             // The one motion and energy model (patrol_core::Body), shared with the real brain's kinematic backend.
             let (x0, y0) = (d.x, d.y);
-            let mut body = Body { x: d.x, y: d.y, z: d.z, battery: d.battery, landed: d.landed, charge_t: d.charge_t };
+            let mut body = Body {
+                x: d.x,
+                y: d.y,
+                z: d.z,
+                battery: d.battery,
+                landed: d.landed,
+                charge_t: d.charge_t,
+            };
             let moved = body.step(&site, &p, &cmd, wind, dt, cfg.charge_s);
-            (d.x, d.y, d.z, d.battery, d.landed, d.charge_t) = (body.x, body.y, body.z, body.battery, body.landed, body.charge_t);
+            (d.x, d.y, d.z, d.battery, d.landed, d.charge_t) = (
+                body.x,
+                body.y,
+                body.z,
+                body.battery,
+                body.landed,
+                body.charge_t,
+            );
             if moved.took_off {
                 d.sorties += 1;
             }
@@ -420,7 +500,10 @@ pub fn run(site: Arc<Site>, cfg: &Config, trace: Option<&mut dyn Write>) -> Outc
             }
             if let Some(hub) = moved.touched_down {
                 d.landings.push(d.battery);
-                let err = d.flying_home.take().map(|f| (f.battery - d.battery) - f.cost);
+                let err = d
+                    .flying_home
+                    .take()
+                    .map(|f| (f.battery - d.battery) - f.cost);
                 if let Some(e) = err {
                     d.return_errors.push(e);
                 }
@@ -456,9 +539,12 @@ pub fn run(site: Arc<Site>, cfg: &Config, trace: Option<&mut dyn Write>) -> Outc
         if let Some(lp) = light {
             let r2 = (p.swath / 2.0).powi(2);
             for (k, d) in drones.iter_mut().enumerate() {
-                let looking = d.alive && d.landed.is_none() && d.z - site.ground(d.x, d.y) >= 0.5 * p.agl;
+                let looking =
+                    d.alive && d.landed.is_none() && d.z - site.ground(d.x, d.y) >= 0.5 * p.agl;
                 let busy = d.circle.is_some();
-                let seen = look(&lp, &mut boats, k, d.x, d.y, d.step_m, looking, busy, r2, now, &mut drng);
+                let seen = look(
+                    &lp, &mut boats, k, d.x, d.y, d.step_m, looking, busy, r2, now, &mut drng,
+                );
                 d.surveyed_m += seen.surveyed_m;
                 let alarm = seen.alarm;
                 match alarm {
@@ -480,23 +566,35 @@ pub fn run(site: Arc<Site>, cfg: &Config, trace: Option<&mut dyn Write>) -> Outc
 
         // Ground truth checks, every step.
         for &s in &sector_ids {
-            let owners = drones.iter().filter(|d| d.alive && d.brain.claim().is_some_and(|c| c.owned && c.sector == s)).count();
+            let owners = drones
+                .iter()
+                .filter(|d| d.alive && d.brain.claim().is_some_and(|c| c.owned && c.sector == s))
+                .count();
             if owners > 1 {
                 conflict_s += dt;
             }
         }
         if let (Some(s), None) = (killed_sector, reassigned_at) {
-            if drones.iter().any(|d| d.alive && d.brain.claim().is_some_and(|c| c.owned && c.sector == s)) {
+            if drones
+                .iter()
+                .any(|d| d.alive && d.brain.claim().is_some_and(|c| c.owned && c.sector == s))
+            {
                 reassigned_at = Some(now);
             }
         }
         for h in &site.hubs {
-            let on = drones.iter().filter(|d| d.alive && d.landed == Some(h.id)).count();
+            let on = drones
+                .iter()
+                .filter(|d| d.alive && d.landed == Some(h.id))
+                .count();
             if on > h.pads as usize {
                 pad_overbook += 1;
             }
         }
-        let airborne = drones.iter().filter(|d| d.alive && d.landed.is_none()).count();
+        let airborne = drones
+            .iter()
+            .filter(|d| d.alive && d.landed.is_none())
+            .count();
         if now >= 60.0 {
             min_airborne = min_airborne.min(airborne);
             if airborne < 2 {
@@ -525,11 +623,21 @@ pub fn run(site: Arc<Site>, cfg: &Config, trace: Option<&mut dyn Write>) -> Outc
                     }
                 }
             }
-            let fresh: Vec<bool> = site.sector_info.iter().zip(&fresh_w).map(|(s, f)| *f >= 0.95 * s.weight).collect();
+            let fresh: Vec<bool> = site
+                .sector_info
+                .iter()
+                .zip(&fresh_w)
+                .map(|(s, f)| *f >= 0.95 * s.weight)
+                .collect();
             if now >= target_warmup {
                 target_samples += 1;
                 for (j, fw) in target_w.iter().enumerate() {
-                    let ok: Vec<bool> = site.sector_info.iter().zip(fw).map(|(s, f)| *f >= 0.95 * s.weight).collect();
+                    let ok: Vec<bool> = site
+                        .sector_info
+                        .iter()
+                        .zip(fw)
+                        .map(|(s, f)| *f >= 0.95 * s.weight)
+                        .collect();
                     if ok.iter().all(|f| *f) {
                         target_all_fresh[j] += 1;
                     }
@@ -542,7 +650,13 @@ pub fn run(site: Arc<Site>, cfg: &Config, trace: Option<&mut dyn Write>) -> Outc
             }
             // The age below which 95 % of a sector's priority lies; the worst sector counts.
             let p95 = site.worst_sector_p95_age(now, &last_seen);
-            for acc in [Some(&mut all), if now >= warmup { Some(&mut warm) } else { None }].into_iter().flatten() {
+            for acc in [
+                Some(&mut all),
+                if now >= warmup { Some(&mut warm) } else { None },
+            ]
+            .into_iter()
+            .flatten()
+            {
                 acc.samples += 1;
                 acc.mean_age_sum += asum / wsum;
                 acc.worst_weighted = acc.worst_weighted.max(worst_w);
@@ -563,22 +677,47 @@ pub fn run(site: Arc<Site>, cfg: &Config, trace: Option<&mut dyn Write>) -> Outc
                     .iter()
                     .map(|d| {
                         let c = d.brain.claim();
-                        json!([d.id, round1(d.x), round1(d.y), round1(d.z), round3(d.battery),
-                               if d.alive { d.brain.phase().as_str() } else { "lost" },
-                               c.map_or(0, |c| c.sector), c.is_some_and(|c| c.owned)])
+                        json!([
+                            d.id,
+                            round1(d.x),
+                            round1(d.y),
+                            round1(d.z),
+                            round3(d.battery),
+                            if d.alive {
+                                d.brain.phase().as_str()
+                            } else {
+                                "lost"
+                            },
+                            c.map_or(0, |c| c.sector),
+                            c.is_some_and(|c| c.owned)
+                        ])
                     })
                     .collect();
                 let aux: Vec<Value> = drones
                     .iter()
                     .map(|d| {
-                        let home = matches!(d.brain.phase(), Phase::Handover | Phase::Return | Phase::Land);
-                        json!([d.brain.pad().map(|c| c.hub), d.brain.peers_known(), d.circle.is_some(),
-                               if home { d.brain.return_forecast().map(|f| round4(f.cost)) } else { None }])
+                        let home = matches!(
+                            d.brain.phase(),
+                            Phase::Handover | Phase::Return | Phase::Land
+                        );
+                        json!([
+                            d.brain.pad().map(|c| c.hub),
+                            d.brain.peers_known(),
+                            d.circle.is_some(),
+                            if home {
+                                d.brain.return_forecast().map(|f| round4(f.cost))
+                            } else {
+                                None
+                            }
+                        ])
                     })
                     .collect();
                 writeln!(w, "{}", json!({"t": now, "d": ds, "aux": aux, "wind": [round1(wind[0]), round1(wind[1])], "mean_age": round1(asum / wsum), "fresh": fresh})).unwrap();
                 if step % 100 == 0 {
-                    let ages: Vec<u16> = last_seen.iter().map(|s| (now - *s as f64).clamp(0.0, 65535.0) as u16).collect();
+                    let ages: Vec<u16> = last_seen
+                        .iter()
+                        .map(|s| (now - *s as f64).clamp(0.0, 65535.0) as u16)
+                        .collect();
                     writeln!(w, "{}", json!({"t": now, "age": ages})).unwrap();
                 }
             }
@@ -632,7 +771,10 @@ pub fn run(site: Arc<Site>, cfg: &Config, trace: Option<&mut dyn Write>) -> Outc
             })
         })
         .collect();
-    let min_landing = drones.iter().flat_map(|d| d.landings.iter().cloned()).fold(f64::INFINITY, f64::min);
+    let min_landing = drones
+        .iter()
+        .flat_map(|d| d.landings.iter().cloned())
+        .fold(f64::INFINITY, f64::min);
     let ts = target_samples.max(1) as f64;
     let fresh_targets = json!({
         "window_from_s": target_warmup,
@@ -645,7 +787,10 @@ pub fn run(site: Arc<Site>, cfg: &Config, trace: Option<&mut dyn Write>) -> Outc
     let detector = match &cfg.detector {
         None => Value::Null,
         Some(det) => {
-            let found: Vec<f64> = boats.iter().filter_map(|b| b.found_at.map(|t| t - b.from)).collect();
+            let found: Vec<f64> = boats
+                .iter()
+                .filter_map(|b| b.found_at.map(|t| t - b.from))
+                .collect();
             let sorties: u32 = drones.iter().map(|d| d.sorties).sum();
             let false_alarms: u32 = drones.iter().map(|d| d.false_alarms).sum();
             json!({
@@ -686,7 +831,11 @@ pub fn run(site: Arc<Site>, cfg: &Config, trace: Option<&mut dyn Write>) -> Outc
         "drones": per_drone,
     });
     let trace_error = sink.and_then(|s| s.error).map(|e| e.to_string());
-    Outcome { summary, sim_seconds: steps as f64 * dt, trace_error }
+    Outcome {
+        summary,
+        sim_seconds: steps as f64 * dt,
+        trace_error,
+    }
 }
 
 fn round1(v: f64) -> f64 {

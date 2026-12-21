@@ -6,7 +6,10 @@ use crate::detector::Detector;
 use crate::vehicle::{Control, Vehicle, VehicleState};
 use crate::wire::{drone_id, drone_name, hub_name, Envelope, HubMsg};
 use crate::{round1, round3, round4, Event};
-use patrol_core::{circle_goto, Brain, Command, FleetMsg, LandProfile, Logic, OwnState, Params, Phase, ReturnForecast, SectorClaim, Site};
+use patrol_core::{
+    circle_goto, Brain, Command, FleetMsg, LandProfile, Logic, OwnState, Params, Phase,
+    ReturnForecast, SectorClaim, Site,
+};
 use rii_proto::{Health, HEALTH_NUMBERS};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -126,10 +129,21 @@ fn upper(p: Phase) -> &'static str {
 }
 
 impl DroneCore {
-    pub fn new(cfg: DroneCfg, site: Arc<Site>, vehicle: Box<dyn Vehicle>, initial_age: f64) -> DroneCore {
+    pub fn new(
+        cfg: DroneCfg,
+        site: Arc<Site>,
+        vehicle: Box<dyn Vehicle>,
+        initial_age: f64,
+    ) -> DroneCore {
         // The twin's brains believe every cell was seen `initial_age` before t = 0; this one, before
         // its own start.
-        let brain = Brain::new(cfg.id, cfg.logic, site.clone(), cfg.params.clone(), initial_age - cfg.start_t);
+        let brain = Brain::new(
+            cfg.id,
+            cfg.logic,
+            site.clone(),
+            cfg.params.clone(),
+            initial_age - cfg.start_t,
+        );
         let st = vehicle.state();
         let in_air = !st.lost && st.landed.is_none();
         DroneCore {
@@ -191,8 +205,18 @@ impl DroneCore {
             }
             self.circle = None;
         }
-        let (kind, text) = if on { ("standby.on", "called home: lands and stays on the pad") } else { ("standby.off", "released from stand-down: flies again") };
-        self.ev(now, "info", kind, format!("{} {text}", self.name()), json!({}));
+        let (kind, text) = if on {
+            ("standby.on", "called home: lands and stays on the pad")
+        } else {
+            ("standby.off", "released from stand-down: flies again")
+        };
+        self.ev(
+            now,
+            "info",
+            kind,
+            format!("{} {text}", self.name()),
+            json!({}),
+        );
     }
 
     /// The detector of the sortie that starts now and the model it runs (None: no detector).
@@ -225,12 +249,24 @@ impl DroneCore {
         self.circle.is_some()
     }
 
-    pub(crate) fn ev(&mut self, now: f64, level: &'static str, kind: &'static str, text: String, data: Value) {
+    pub(crate) fn ev(
+        &mut self,
+        now: f64,
+        level: &'static str,
+        kind: &'static str,
+        text: String,
+        data: Value,
+    ) {
         self.events.push(Event::new(now, level, kind, text, data));
     }
 
     fn own(&self, st: &VehicleState) -> OwnState {
-        OwnState { pos: st.pos, battery: st.battery, landed: st.landed, wind: self.vehicle.measured_wind().unwrap_or(self.cfg.wind) }
+        OwnState {
+            pos: st.pos,
+            battery: st.battery,
+            landed: st.landed,
+            wind: self.vehicle.measured_wind().unwrap_or(self.cfg.wind),
+        }
     }
 
     /// One decision step at sim time `now` (the twin's step is `dt` = 0.1 s). `inbox`: the
@@ -253,29 +289,72 @@ impl DroneCore {
         for e in inbox {
             if let (Some(m), Some(id)) = (e.msg, drone_id(&e.device)) {
                 if !self.peers.contains_key(&id) {
-                    self.ev(now, "info", "link.peer_up", format!("hears {}", e.device), json!({"peer": e.device}));
+                    self.ev(
+                        now,
+                        "info",
+                        "link.peer_up",
+                        format!("hears {}", e.device),
+                        json!({"peer": e.device}),
+                    );
                 }
                 let was_human = self.peers.get(&id).is_some_and(|p| p.human);
                 if e.human != was_human {
-                    let (kind, text) = if e.human { ("human.peer_took_over", "a person flies") } else { ("human.peer_released", "the brain flies again:") };
-                    self.ev(now, "info", kind, format!("{text} {}", e.device), json!({"peer": e.device}));
+                    let (kind, text) = if e.human {
+                        ("human.peer_took_over", "a person flies")
+                    } else {
+                        ("human.peer_released", "the brain flies again:")
+                    };
+                    self.ev(
+                        now,
+                        "info",
+                        kind,
+                        format!("{text} {}", e.device),
+                        json!({"peer": e.device}),
+                    );
                 }
-                self.peers.insert(id, Peer { msg: m.clone(), human: e.human, heard_at: now });
+                self.peers.insert(
+                    id,
+                    Peer {
+                        msg: m.clone(),
+                        human: e.human,
+                        heard_at: now,
+                    },
+                );
                 msgs.push(m);
             }
             if let Some(h) = e.hub {
                 // Only the hub itself speaks for its pads: a hub part under any other device name is not taken.
-                if self.site.hubs.iter().any(|s| s.id == h.hub && hub_name(&s.name) == e.device) {
+                if self
+                    .site
+                    .hubs
+                    .iter()
+                    .any(|s| s.id == h.hub && hub_name(&s.name) == e.device)
+                {
                     self.hubs.insert(h.hub, (h, now));
                 }
             }
         }
         let timeout = p.peer_timeout;
-        let gone: Vec<u8> = self.peers.iter().filter(|(_, x)| now - x.heard_at > timeout).map(|(id, _)| *id).collect();
+        let gone: Vec<u8> = self
+            .peers
+            .iter()
+            .filter(|(_, x)| now - x.heard_at > timeout)
+            .map(|(id, _)| *id)
+            .collect();
         for id in gone {
             let x = self.peers.remove(&id).unwrap();
             let sector = x.msg.sector.filter(|c| c.owned).map(|c| c.sector);
-            self.ev(now, "warn", "link.peer_lost", format!("lost {} (silent for {timeout} s){}", drone_name(id), sector.map_or(String::new(), |s| format!("; sector {s} is free"))), json!({"peer": drone_name(id), "sector": sector}));
+            self.ev(
+                now,
+                "warn",
+                "link.peer_lost",
+                format!(
+                    "lost {} (silent for {timeout} s){}",
+                    drone_name(id),
+                    sector.map_or(String::new(), |s| format!("; sector {s} is free"))
+                ),
+                json!({"peer": drone_name(id), "sector": sector}),
+            );
         }
         self.hubs.retain(|_, (_, at)| now - *at <= timeout);
 
@@ -290,10 +369,19 @@ impl DroneCore {
             // The body has not said where it is, or has not said so for too long (a PX4 still starting, its link down, its
             // position invalid): no decision on a guess, no gossip, and so no new sector (a bid is made in a decision).
             // The peers drop this drone after `peer_timeout` and its sector is free to them. The cause is said once.
-            let why = st.why_not_ready.clone().unwrap_or_else(|| "the vehicle is not ready".into());
+            let why = st
+                .why_not_ready
+                .clone()
+                .unwrap_or_else(|| "the vehicle is not ready".into());
             if self.unready.as_ref() != Some(&why) {
                 let level = if self.was_ready { "warn" } else { "info" };
-                self.ev(now, level, "link.not_ready", format!("{} decides nothing: {why}", self.name()), json!({"why": why}));
+                self.ev(
+                    now,
+                    level,
+                    "link.not_ready",
+                    format!("{} decides nothing: {why}", self.name()),
+                    json!({"why": why}),
+                );
                 self.unready = Some(why);
             }
             // What the telemetry says about the link (`waiting`, `lost`) is this state, not the last one of a decision step.
@@ -302,7 +390,13 @@ impl DroneCore {
         }
         self.was_ready = true;
         if self.unready.take().is_some() {
-            self.ev(now, "info", "link.ready", format!("{} knows where it is again and decides again", self.name()), json!({}));
+            self.ev(
+                now,
+                "info",
+                "link.ready",
+                format!("{} knows where it is again and decides again", self.name()),
+                json!({}),
+            );
         }
         let own = self.own(&st);
         match (st.control, self.brain.phase() == Phase::Manual) {
@@ -314,11 +408,28 @@ impl DroneCore {
                 if let Some(s) = self.sortie.as_mut() {
                     s.manual = true;
                 }
-                self.ev(now, "warn", "human.took_over", format!("a person flies {} ({}){}", self.name(), st.control_note, freed.map_or(String::new(), |s| format!("; sector {s} given up"))), json!({"note": st.control_note, "sector": freed}));
+                self.ev(
+                    now,
+                    "warn",
+                    "human.took_over",
+                    format!(
+                        "a person flies {} ({}){}",
+                        self.name(),
+                        st.control_note,
+                        freed.map_or(String::new(), |s| format!("; sector {s} given up"))
+                    ),
+                    json!({"note": st.control_note, "sector": freed}),
+                );
             }
             (Control::Brain, true) => {
                 self.brain.release_manual(&own);
-                self.ev(now, "info", "human.released", format!("the brain flies {} again", self.name()), json!({}));
+                self.ev(
+                    now,
+                    "info",
+                    "human.released",
+                    format!("the brain flies {} again", self.name()),
+                    json!({}),
+                );
             }
             _ => {}
         }
@@ -333,7 +444,9 @@ impl DroneCore {
         }
         let on_duty = matches!(self.brain.phase(), Phase::Transit | Phase::Patrol);
         let cmd = match self.circle {
-            Some((c, until)) if on_duty && now < until => circle_goto(c, st.pos[0], st.pos[1], p.agl),
+            Some((c, until)) if on_duty && now < until => {
+                circle_goto(c, st.pos[0], st.pos[1], p.agl)
+            }
             Some(_) => {
                 self.circle = None;
                 cmd
@@ -347,7 +460,11 @@ impl DroneCore {
         if let Some(hub) = st.landed {
             let heard = self.cfg.hub_charging.then(|| self.hubs.get(&hub)).flatten();
             self.vehicle.set_hub_charging(heard.is_some());
-            let full = heard.is_some_and(|(h, _)| h.pads.iter().any(|x| x.drone == Some(self.cfg.id) && x.full));
+            let full = heard.is_some_and(|(h, _)| {
+                h.pads
+                    .iter()
+                    .any(|x| x.drone == Some(self.cfg.id) && x.full)
+            });
             if full && self.vehicle.hub_charged() {
                 self.charges += 1;
             }
@@ -371,7 +488,10 @@ impl DroneCore {
         }
         if let Some(hub) = a.touched_down {
             self.landings.push(st2.battery);
-            let err = self.flying_home.take().map(|f| (f.battery - st2.battery) - f.cost);
+            let err = self
+                .flying_home
+                .take()
+                .map(|f| (f.battery - st2.battery) - f.cost);
             let name = hub_name(&self.site.hub(hub).name);
             self.ev(now, "info", "energy.landed", format!("landed at {name} with {:.0}% (way home off by {})", st2.battery * 100.0, err.map_or("—".into(), |e| format!("{e:+.4}"))), json!({"hub": name, "battery": round3(st2.battery), "return_cost_error": err.map(round4)}));
             self.report(now, st2.battery, err, None);
@@ -379,14 +499,32 @@ impl DroneCore {
         if st2.lost && !self.lost {
             self.lost = true;
             let err = self.flying_home.take().map(|f| f.battery - f.cost);
-            self.ev(now, "error", "energy.empty", format!("battery empty in the air at ({:.0}, {:.0}); the drone is lost", st2.pos[0], st2.pos[1]), json!({"x": round1(st2.pos[0]), "y": round1(st2.pos[1])}));
+            self.ev(
+                now,
+                "error",
+                "energy.empty",
+                format!(
+                    "battery empty in the air at ({:.0}, {:.0}); the drone is lost",
+                    st2.pos[0], st2.pos[1]
+                ),
+                json!({"x": round1(st2.pos[0]), "y": round1(st2.pos[1])}),
+            );
             self.report(now, 0.0, err, Some("the battery ran out in the air".into()));
         }
 
         // ── the camera ──
         if let Some(det) = self.detector.as_mut() {
-            let looking = !self.lost && st2.landed.is_none() && st2.pos[2] - self.site.ground(st2.pos[0], st2.pos[1]) >= 0.5 * p.agl;
-            let seen = det.look(now, st2.pos[0], st2.pos[1], self.step_m, looking, self.circle.is_some());
+            let looking = !self.lost
+                && st2.landed.is_none()
+                && st2.pos[2] - self.site.ground(st2.pos[0], st2.pos[1]) >= 0.5 * p.agl;
+            let seen = det.look(
+                now,
+                st2.pos[0],
+                st2.pos[1],
+                self.step_m,
+                looking,
+                self.circle.is_some(),
+            );
             if let Some((c, boat)) = seen.alarm {
                 if boat {
                     self.detections += 1;
@@ -400,18 +538,34 @@ impl DroneCore {
                 if turn {
                     self.circle = Some((c, now + self.cfg.circle_s));
                 }
-                self.ev(now, if boat { "info" } else { "warn" }, "detect.alarm", format!("alarm at ({:.0}, {:.0}){}", c.0, c.1, if turn { ", circling" } else { "" }), json!({"x": round1(c.0), "y": round1(c.1), "boat": boat, "circles": turn}));
+                self.ev(
+                    now,
+                    if boat { "info" } else { "warn" },
+                    "detect.alarm",
+                    format!(
+                        "alarm at ({:.0}, {:.0}){}",
+                        c.0,
+                        c.1,
+                        if turn { ", circling" } else { "" }
+                    ),
+                    json!({"x": round1(c.0), "y": round1(c.1), "boat": boat, "circles": turn}),
+                );
             }
         }
 
         // ── what the twin measures as ground truth, here from this drone's view ──
         if let Some(mine) = self.brain.claim().filter(|c| c.owned) {
-            if self.peers.values().any(|x| x.msg.sector.is_some_and(|c| c.owned && c.sector == mine.sector)) {
+            if self.peers.values().any(|x| {
+                x.msg
+                    .sector
+                    .is_some_and(|c| c.owned && c.sector == mine.sector)
+            }) {
                 self.window.conflict_s += dt;
             }
         }
         if now - self.cfg.start_t >= 60.0 {
-            let n = st2.landed.is_none() as usize + self.peers.values().filter(|x| x.airborne()).count();
+            let n = st2.landed.is_none() as usize
+                + self.peers.values().filter(|x| x.airborne()).count();
             self.window.airborne_min = Some(self.window.airborne_min.map_or(n, |m| m.min(n)));
         }
         let second = (now + 1e-6).floor() as i64;
@@ -419,7 +573,8 @@ impl DroneCore {
             self.last_second = second;
             if now - self.cfg.start_t >= p.fresh_t {
                 let a = self.site.worst_sector_p95_age(now, self.brain.belief());
-                self.window.sector_age_p95 = Some(self.window.sector_age_p95.map_or(a, |m| m.max(a)));
+                self.window.sector_age_p95 =
+                    Some(self.window.sector_age_p95.map_or(a, |m| m.max(a)));
             }
         }
 
@@ -430,9 +585,19 @@ impl DroneCore {
 
     /// Events for what changed in the brain's state.
     fn changes(&mut self, now: f64) {
-        let (phase, claim, yields) = (self.brain.phase(), self.brain.claim(), self.brain.stats.yields);
+        let (phase, claim, yields) = (
+            self.brain.phase(),
+            self.brain.claim(),
+            self.brain.stats.yields,
+        );
         if phase != self.last_phase {
-            self.ev(now, "info", "state.changed", format!("{} → {}", upper(self.last_phase), upper(phase)), json!({"from": upper(self.last_phase), "to": upper(phase)}));
+            self.ev(
+                now,
+                "info",
+                "state.changed",
+                format!("{} → {}", upper(self.last_phase), upper(phase)),
+                json!({"from": upper(self.last_phase), "to": upper(phase)}),
+            );
             if phase == Phase::Handover {
                 if let Some(f) = self.brain.return_forecast() {
                     let name = hub_name(&self.site.hub(f.hub).name);
@@ -447,15 +612,33 @@ impl DroneCore {
                     self.ev(now, "info", "auction.bid", format!("bids for sector {} ({:.0} s away, battery {:.0}%)", c.sector, c.cost, c.battery * 100.0), json!({"sector": c.sector, "cost_s": round1(c.cost), "battery": round3(c.battery)}));
                 }
                 Some(c) if c.owned && !was.is_some_and(|w| w.owned && w.sector == c.sector) => {
-                    self.ev(now, "info", "auction.won", format!("owns sector {} (bid {:.0} s)", c.sector, c.cost), json!({"sector": c.sector, "cost_s": round1(c.cost)}));
+                    self.ev(
+                        now,
+                        "info",
+                        "auction.won",
+                        format!("owns sector {} (bid {:.0} s)", c.sector, c.cost),
+                        json!({"sector": c.sector, "cost_s": round1(c.cost)}),
+                    );
                 }
                 _ => {}
             }
             if let Some(w) = was.filter(|w| claim.map(|c| c.sector) != Some(w.sector)) {
                 if yields > self.last_yields {
-                    self.ev(now, "info", "auction.yield", format!("gives sector {} up to a better claim", w.sector), json!({"sector": w.sector}));
+                    self.ev(
+                        now,
+                        "info",
+                        "auction.yield",
+                        format!("gives sector {} up to a better claim", w.sector),
+                        json!({"sector": w.sector}),
+                    );
                 } else if w.owned {
-                    self.ev(now, "info", "sector.released", format!("releases sector {} ({})", w.sector, phase.as_str()), json!({"sector": w.sector}));
+                    self.ev(
+                        now,
+                        "info",
+                        "sector.released",
+                        format!("releases sector {} ({})", w.sector, phase.as_str()),
+                        json!({"sector": w.sector}),
+                    );
                 }
             }
         }
@@ -469,17 +652,37 @@ impl DroneCore {
         let Some(s) = self.sortie.take() else { return };
         let w = std::mem::take(&mut self.window);
         self.sorties += 1;
-        let mut n: BTreeMap<String, Option<f64>> = HEALTH_NUMBERS.iter().map(|k| (k.to_string(), None)).collect();
+        let mut n: BTreeMap<String, Option<f64>> = HEALTH_NUMBERS
+            .iter()
+            .map(|k| (k.to_string(), None))
+            .collect();
         n.insert("min_landing_charge".into(), Some(round3(landing)));
         // A way home a person flew is no forecast of the brain's.
-        n.insert("return_cost_error".into(), if s.manual { None } else { return_err.map(round4) });
+        n.insert(
+            "return_cost_error".into(),
+            if s.manual {
+                None
+            } else {
+                return_err.map(round4)
+            },
+        );
         n.insert("sector_age_p95".into(), w.sector_age_p95.map(round1));
         // A recalled sortie is cut short on purpose: the others may all be down, so the fleet number says nothing.
-        n.insert("airborne_min".into(), if s.recalled { None } else { w.airborne_min.map(|a| a as f64) });
+        n.insert(
+            "airborne_min".into(),
+            if s.recalled {
+                None
+            } else {
+                w.airborne_min.map(|a| a as f64)
+            },
+        );
         n.insert("auction_conflicts".into(), Some(round1(w.conflict_s)));
         // 1 when this drone's battery ran out in the air (`lost` is set before the report is made), else 0; as the twin reports it
         // (`rii_proto::twin_numbers`). The fleet policy requires it, so a report without it is red.
-        n.insert("empty_battery_landings".into(), Some(if self.lost { 1.0 } else { 0.0 }));
+        n.insert(
+            "empty_battery_landings".into(),
+            Some(if self.lost { 1.0 } else { 0.0 }),
+        );
         if let Some(d) = self.detector.as_mut() {
             // Known limit: for the emulated detector this is the run time of the emulation call itself, not an
             // inference, so a bound on it passes trivially; it means something only for a detector that runs a real model.
@@ -494,8 +697,20 @@ impl DroneCore {
                 "the real brain ({}, {} body{}); numbers from this drone's view of the fleet{}",
                 self.cfg.logic.as_str(),
                 self.cfg.backend,
-                self.cfg.profile.as_deref().map_or(String::new(), |p| format!(", {p} profile: short sortie, charge to {:.0}%", self.cfg.params.charge_to * 100.0)),
-                if s.manual { "; a person flew part of this sortie" } else if s.recalled { "; called home before its energy was spent (stand-down)" } else { "" }
+                self.cfg
+                    .profile
+                    .as_deref()
+                    .map_or(String::new(), |p| format!(
+                        ", {p} profile: short sortie, charge to {:.0}%",
+                        self.cfg.params.charge_to * 100.0
+                    )),
+                if s.manual {
+                    "; a person flew part of this sortie"
+                } else if s.recalled {
+                    "; called home before its energy was spent (stand-down)"
+                } else {
+                    ""
+                }
             ))
         });
         self.reports.push(Health { release: self.cfg.release.clone(), model: s.model, sortie: self.sorties, at: 0.0 /* the core has no wall clock: the process stamps it before it writes the file (main.rs) */, stub: false, numbers: n, versions, env_prefix: None, note, params_generation: self.params_generation() });
@@ -514,7 +729,9 @@ impl DroneCore {
             "OFFLINE"
         } else if self.live.down {
             "DOWN"
-        } else if self.circle.is_some() && matches!(self.brain.phase(), Phase::Transit | Phase::Patrol) {
+        } else if self.circle.is_some()
+            && matches!(self.brain.phase(), Phase::Transit | Phase::Patrol)
+        {
             "INSPECT"
         } else {
             upper(self.brain.phase())

@@ -120,10 +120,16 @@ struct PolicyFile {
 }
 
 fn load_bounds(path: &Path) -> BTreeMap<String, Bound> {
-    match std::fs::read_to_string(path).map_err(anyhow::Error::from).and_then(|t| toml::from_str::<PolicyFile>(&t).map_err(anyhow::Error::from)) {
+    match std::fs::read_to_string(path)
+        .map_err(anyhow::Error::from)
+        .and_then(|t| toml::from_str::<PolicyFile>(&t).map_err(anyhow::Error::from))
+    {
         Ok(p) => p.health,
         Err(e) => {
-            eprintln!("rii-ui: no health bounds from {} ({e}); numbers are shown without bounds", path.display());
+            eprintln!(
+                "rii-ui: no health bounds from {} ({e}); numbers are shown without bounds",
+                path.display()
+            );
             BTreeMap::new()
         }
     }
@@ -139,7 +145,9 @@ fn rel(root: &Path, p: &Path) -> PathBuf {
 
 /// A path for the page: relative to the root when it lies inside it.
 fn shown(root: &Path, p: &Path) -> String {
-    p.strip_prefix(root).map(|r| r.display().to_string()).unwrap_or_else(|_| p.display().to_string())
+    p.strip_prefix(root)
+        .map(|r| r.display().to_string())
+        .unwrap_or_else(|_| p.display().to_string())
 }
 
 #[tokio::main]
@@ -154,19 +162,31 @@ async fn run(a: Args) -> Result<()> {
     if !a.listen.ip().is_loopback() {
         bail!("--listen {} is not a loopback address: this page runs commands on the fleet, it stays on this machine", a.listen);
     }
-    let root = std::fs::canonicalize(&a.root).with_context(|| format!("no root folder {}", a.root.display()))?;
+    let root = std::fs::canonicalize(&a.root)
+        .with_context(|| format!("no root folder {}", a.root.display()))?;
     let repo = match &a.repo {
-        Some(r) => std::fs::canonicalize(r).with_context(|| format!("no repository folder {}", r.display()))?,
+        Some(r) => std::fs::canonicalize(r)
+            .with_context(|| format!("no repository folder {}", r.display()))?,
         None => root.clone(),
     };
     let fleet_path = rel(&root, &a.fleet);
     let site_dir = rel(&root, &a.site);
     // Folders of this machine never reach the page: the repository and the root become relative, the home folder `~`.
-    let (repo_s, root_s) = (repo.to_string_lossy().into_owned(), root.to_string_lossy().into_owned());
-    let state_s = fleet_path.parent().map(|p| p.to_string_lossy().into_owned());
-    bus::set_tidy(bus::Tidy::new(std::env::var("HOME").ok().as_deref(), &[&repo_s, &root_s], state_s.as_deref()));
+    let (repo_s, root_s) = (
+        repo.to_string_lossy().into_owned(),
+        root.to_string_lossy().into_owned(),
+    );
+    let state_s = fleet_path
+        .parent()
+        .map(|p| p.to_string_lossy().into_owned());
+    bus::set_tidy(bus::Tidy::new(
+        std::env::var("HOME").ok().as_deref(),
+        &[&repo_s, &root_s],
+        state_s.as_deref(),
+    ));
     let bounds = load_bounds(&rel(&repo, &a.policy));
-    let site = twin::load_site(&site_dir).map_err(|e| anyhow::anyhow!("the site {}: {e}", site_dir.display()))?;
+    let site = twin::load_site(&site_dir)
+        .map_err(|e| anyhow::anyhow!("the site {}: {e}", site_dir.display()))?;
     let site_json = site::describe(&site, &site_dir)?;
     let ortho = site::ortho(&site_dir).map(Arc::new);
     // The page's freshness target: the one on the command line, else the site's own (Nanaimo: every sector within 20 min).
@@ -187,8 +207,11 @@ async fn run(a: Args) -> Result<()> {
     let fleet_on = !a.no_fleet && tls.is_some();
 
     let rii_bin = a.rii.clone().unwrap_or_else(|| {
-        let me = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("rii")));
-        me.filter(|p| p.exists()).unwrap_or_else(|| repo.join("fleet/target/release/rii"))
+        let me = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("rii")));
+        me.filter(|p| p.exists())
+            .unwrap_or_else(|| repo.join("fleet/target/release/rii"))
     });
 
     let flight = if a.replay.is_some() {
@@ -237,7 +260,16 @@ async fn run(a: Args) -> Result<()> {
         env.push(("RII_TWIN".into(), t));
     }
     let term = Arc::new(term::Term::new(
-        term::TermCfg { rii: rii_bin, root: repo.clone(), profile: a.profile, env, nodes: devices.iter().map(|d| d.name.clone()).collect(), box_script: repo.join("scripts/fleet-box.sh"), ssh: "ssh".into(), host: term::box_host().unwrap_or_default() },
+        term::TermCfg {
+            rii: rii_bin,
+            root: repo.clone(),
+            profile: a.profile,
+            env,
+            nodes: devices.iter().map(|d| d.name.clone()).collect(),
+            box_script: repo.join("scripts/fleet-box.sh"),
+            ssh: "ssh".into(),
+            host: term::box_host().unwrap_or_default(),
+        },
         bus.clone(),
     ));
 
@@ -245,33 +277,75 @@ async fn run(a: Args) -> Result<()> {
     if let Some(fleet_tls) = tls.clone().filter(|_| fleet_on) {
         // The page only reads: it needs the operator's PUBLIC keys (RII_OPERATOR_KEYS) to tell the records the operator signed from
         // what a hub made up, and the device keys of the fleet file to tell a device's own report from another's.
-        let fleet_name = rii_proto::trust::fleet_name_in(&std::fs::read_to_string(&fleet_path).unwrap_or_default());
-        let fleet = Arc::new(rii::Fleet::new(fleet_path.parent().unwrap_or(&root).to_path_buf(), devices.clone(), fleet_tls.clone())?.with_fleet_name(&fleet_name).with_trust_from_env("RII_OPERATOR_KEY")?);
+        let fleet_name = rii_proto::trust::fleet_name_in(
+            &std::fs::read_to_string(&fleet_path).unwrap_or_default(),
+        );
+        let fleet = Arc::new(
+            rii::Fleet::new(
+                fleet_path.parent().unwrap_or(&root).to_path_buf(),
+                devices.clone(),
+                fleet_tls.clone(),
+            )?
+            .with_fleet_name(&fleet_name)
+            .with_trust_from_env("RII_OPERATOR_KEY")?,
+        );
         agents::spawn(bus.clone(), fleet.clone(), fleet_tls, bounds.clone())?;
         pull::spawn(bus.clone(), fleet.clone());
-        rollouts::spawn(bus.clone(), fleet_path.parent().unwrap_or(&root).join("rollouts"));
+        rollouts::spawn(
+            bus.clone(),
+            fleet_path.parent().unwrap_or(&root).join("rollouts"),
+        );
         fleet_ref = Some(fleet);
     }
 
     let mut replay_ctl = None;
     if let Some(dir) = &a.replay {
         let dir = rel(&root, dir);
-        let run = replay::Run::load(&dir).with_context(|| format!("cannot replay {}", dir.display()))?;
+        let run =
+            replay::Run::load(&dir).with_context(|| format!("cannot replay {}", dir.display()))?;
         let ctl = Arc::new(replay::Ctl::new(a.speed));
         let label = shown(&root, &dir);
-        tokio::spawn(replay::play(bus.clone(), site.clone(), run, bounds.clone(), ctl.clone(), label, fresh_target));
+        tokio::spawn(replay::play(
+            bus.clone(),
+            site.clone(),
+            run,
+            bounds.clone(),
+            ctl.clone(),
+            label,
+            fresh_target,
+        ));
         replay_ctl = Some(ctl);
     } else if a.zenoh {
         #[cfg(feature = "zenoh")]
         {
-            let (bus, site, ep, open, target, op) = (bus.clone(), site.clone(), a.zenoh_connect.clone(), a.zenoh_open, fresh_target, twin::site_operating_point(&site_dir));
+            let (bus, site, ep, open, target, op) = (
+                bus.clone(),
+                site.clone(),
+                a.zenoh_connect.clone(),
+                a.zenoh_open,
+                fresh_target,
+                twin::site_operating_point(&site_dir),
+            );
             let names: Vec<String> = devices.iter().map(|d| d.name.clone()).collect();
-            let hubs: Vec<String> = devices.iter().filter(|d| d.kind == rii_proto::Kind::Hub).map(|d| d.name.clone()).collect();
-            let zt = tls.clone().map(|t| (t, rii_tls::zenoh::access_control("rii", &names, &hubs)));
+            let hubs: Vec<String> = devices
+                .iter()
+                .filter(|d| d.kind == rii_proto::Kind::Hub)
+                .map(|d| d.name.clone())
+                .collect();
+            let zt = tls
+                .clone()
+                .map(|t| (t, rii_tls::zenoh::access_control("rii", &names, &hubs)));
             tokio::spawn(async move {
                 if let Err(e) = zsrc::run(bus.clone(), site, ep, open, zt, target, op).await {
                     eprintln!("rii-ui: zenoh: {e:#}");
-                    bus.log(bus::entry(bus::now(), "fleet", "error", "ui.zenoh", format!("the Zenoh source stopped: {e:#}"), "ui"));
+                    bus.log(bus::entry(
+                        bus::now(),
+                        "fleet",
+                        "error",
+                        "ui.zenoh",
+                        format!("the Zenoh source stopped: {e:#}"),
+                        "ui",
+                    ));
                 }
             });
         }
@@ -279,16 +353,36 @@ async fn run(a: Args) -> Result<()> {
         bail!("--zenoh needs a build with the zenoh feature: cargo build --release -p rii-ui --features zenoh");
     }
 
-    let listener = tokio::net::TcpListener::bind(a.listen).await.with_context(|| format!("cannot listen on {}", a.listen))?;
+    let listener = tokio::net::TcpListener::bind(a.listen)
+        .await
+        .with_context(|| format!("cannot listen on {}", a.listen))?;
     // The Host names come from the address actually bound (a port of 0 is whatever the system gave).
-    let bound = listener.local_addr().context("the address of the listener")?;
+    let bound = listener
+        .local_addr()
+        .context("the address of the listener")?;
     let jobs = term.clone();
-    let state = AppState { bus: bus.clone(), term, replay: replay_ctl, site: Arc::new(site_json), ortho, web_dir: a.web_dir.clone(), hosts: Arc::new(allowed_hosts(bound)), fleet: fleet_ref };
+    let state = AppState {
+        bus: bus.clone(),
+        term,
+        replay: replay_ctl,
+        site: Arc::new(site_json),
+        ortho,
+        web_dir: a.web_dir.clone(),
+        hosts: Arc::new(allowed_hosts(bound)),
+        fleet: fleet_ref,
+    };
     let app = router(state);
     let url = format!("http://{bound}");
-    println!("rii-ui: {url}  (fleet: {}, flight: {flight})", if fleet_on { "agents" } else { "off" });
+    println!(
+        "rii-ui: {url}  (fleet: {}, flight: {flight})",
+        if fleet_on { "agents" } else { "off" }
+    );
     if a.open {
-        let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+        let opener = if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
         let _ = std::process::Command::new(opener).arg(&url).spawn();
     }
     // The commands of the terminal run in process groups of their own (so that Stop reaches what they started), which
@@ -321,7 +415,11 @@ async fn interrupted() {
 /// address itself (`--listen 127.0.0.2:7800` is a loopback address too, and the page is then opened at that one).
 fn allowed_hosts(bound: SocketAddr) -> Vec<String> {
     let port = bound.port();
-    let mut hosts = vec![format!("127.0.0.1:{port}"), format!("localhost:{port}"), format!("[::1]:{port}")];
+    let mut hosts = vec![
+        format!("127.0.0.1:{port}"),
+        format!("localhost:{port}"),
+        format!("[::1]:{port}"),
+    ];
     let own = bound.to_string();
     if !hosts.contains(&own) {
         hosts.push(own);
@@ -354,14 +452,24 @@ fn router(state: AppState) -> Router {
 /// change comes as JSON with our own origin named in an `Origin` header (a form on another site can send
 /// neither; a request with no `Origin` is refused: a command-line client has to say it, see docs/limits.md).
 async fn guard(State(s): State<AppState>, req: Request, next: Next) -> Response {
-    let host = req.headers().get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
+    let host = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("");
     if !s.hosts.iter().any(|h| h == host) {
         return (StatusCode::FORBIDDEN, "this page answers on 127.0.0.1 only").into_response();
     }
     if req.method() == Method::POST {
         let h = req.headers();
-        let json = h.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|v| v.starts_with("application/json"));
-        let origin_ok = h.get(header::ORIGIN).and_then(|v| v.to_str().ok()).map(|o| s.hosts.iter().any(|h| o == format!("http://{h}")))
+        let json = h
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.starts_with("application/json"));
+        let origin_ok = h
+            .get(header::ORIGIN)
+            .and_then(|v| v.to_str().ok())
+            .map(|o| s.hosts.iter().any(|h| o == format!("http://{h}")))
             .unwrap_or(false);
         if !json || !origin_ok {
             return (StatusCode::FORBIDDEN, "a change must come from this page").into_response();
@@ -376,7 +484,11 @@ const APP_CSS: &str = include_str!("../web/app.css");
 const ICONS_JS: &str = include_str!("../web/icons.js");
 
 fn asset(s: &AppState, name: &str, built_in: &'static str, mime: &'static str) -> Response {
-    let body = s.web_dir.as_ref().and_then(|d| std::fs::read_to_string(d.join(name)).ok()).unwrap_or_else(|| built_in.to_string());
+    let body = s
+        .web_dir
+        .as_ref()
+        .and_then(|d| std::fs::read_to_string(d.join(name)).ok())
+        .unwrap_or_else(|| built_in.to_string());
     let mut headers = HeaderMap::new();
     headers.insert(header::CONTENT_TYPE, mime.parse().unwrap());
     headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
@@ -406,7 +518,10 @@ async fn icons(State(s): State<AppState>) -> Response {
 /// The snapshot, then every change as it comes. A tab that falls behind gets a fresh snapshot.
 async fn stream(State(s): State<AppState>) -> impl IntoResponse {
     let (snap, rx) = s.bus.subscribe();
-    let first = futures_util::stream::once(async move { Ok::<Event, Infallible>(Event::default().data(snap)) });
+    let first =
+        futures_util::stream::once(
+            async move { Ok::<Event, Infallible>(Event::default().data(snap)) },
+        );
     let bus = s.bus.clone();
     let rest = futures_util::stream::unfold(rx, move |mut rx| {
         let bus = bus.clone();
@@ -434,12 +549,26 @@ async fn pull_route(State(s): State<AppState>) -> Json<Value> {
 }
 
 async fn site_route(State(s): State<AppState>) -> Response {
-    ([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "no-store")], (*s.site).clone()).into_response()
+    (
+        [
+            (header::CONTENT_TYPE, "application/json"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        (*s.site).clone(),
+    )
+        .into_response()
 }
 
 async fn ortho_route(State(s): State<AppState>) -> Response {
     match &s.ortho {
-        Some(b) => ([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "max-age=3600")], (**b).clone()).into_response(),
+        Some(b) => (
+            [
+                (header::CONTENT_TYPE, "image/jpeg"),
+                (header::CACHE_CONTROL, "max-age=3600"),
+            ],
+            (**b).clone(),
+        )
+            .into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
@@ -448,14 +577,30 @@ async fn ortho_route(State(s): State<AppState>) -> Response {
 /// inspector). Only a device of fleet.toml is asked; the certificate stays in this process.
 async fn system_route(State(s): State<AppState>, UrlPath(device): UrlPath<String>) -> Response {
     let Some(fleet) = &s.fleet else {
-        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": "the fleet plane is off (no certificate)"}))).into_response();
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": "the fleet plane is off (no certificate)"})),
+        )
+            .into_response();
     };
     let Ok(d) = fleet.device(&device) else {
-        return (StatusCode::NOT_FOUND, Json(json!({"error": format!("no device '{device}' in the registry")}))).into_response();
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": format!("no device '{device}' in the registry")})),
+        )
+            .into_response();
     };
     match fleet.system(d, true).await {
-        Ok(r) => ([(header::CACHE_CONTROL, "no-store")], Json(bus::tidy(serde_json::to_value(r).unwrap_or_default()))).into_response(),
-        Err(e) => (StatusCode::BAD_GATEWAY, Json(bus::tidy(json!({"error": format!("{e:#}")})))).into_response(),
+        Ok(r) => (
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(bus::tidy(serde_json::to_value(r).unwrap_or_default())),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(bus::tidy(json!({"error": format!("{e:#}")}))),
+        )
+            .into_response(),
     }
 }
 
@@ -464,7 +609,11 @@ async fn system_route(State(s): State<AppState>, UrlPath(device): UrlPath<String
 /// that does not answer is listed with its error, never left out.
 async fn params_route(State(s): State<AppState>) -> Response {
     let Some(fleet) = &s.fleet else {
-        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": "the fleet plane is off (no token)"}))).into_response();
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": "the fleet plane is off (no token)"})),
+        )
+            .into_response();
     };
     let mut drones = vec![];
     for d in fleet.drones() {
@@ -484,7 +633,11 @@ struct TermReq {
 async fn term_run(State(s): State<AppState>, Json(r): Json<TermReq>) -> Response {
     match s.term.start(&r.line) {
         Ok((job, _)) => Json(json!({"ok": true, "job": job})).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"ok": false, "error": e}))).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"ok": false, "error": e})),
+        )
+            .into_response(),
     }
 }
 
@@ -499,7 +652,11 @@ struct LiveReq {
 async fn live_run(State(s): State<AppState>, Json(r): Json<LiveReq>) -> Response {
     match s.term.start_live(&r.id, r.confirm) {
         Ok((job, _)) => Json(json!({"ok": true, "job": job})).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"ok": false, "error": e}))).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"ok": false, "error": e})),
+        )
+            .into_response(),
     }
 }
 
@@ -521,7 +678,11 @@ struct ReplayReq {
 
 async fn replay_set(State(s): State<AppState>, Json(r): Json<ReplayReq>) -> Response {
     let Some(ctl) = &s.replay else {
-        return (StatusCode::NOT_FOUND, Json(json!({"error": "no replay is running"}))).into_response();
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": "no replay is running"})),
+        )
+            .into_response();
     };
     ctl.set(r.speed, r.paused, r.restart.unwrap_or(false));
     Json(ctl.view()).into_response()
@@ -539,8 +700,29 @@ mod tests {
 
     fn app_for(hosts: Vec<String>) -> Router {
         let bus = Arc::new(Bus::new(json!({})));
-        let term = Arc::new(term::Term::new(term::TermCfg { rii: PathBuf::from("/nonexistent/rii"), root: PathBuf::from("/"), profile: term::Profile::Local, env: vec![], nodes: vec!["d1".into()], box_script: PathBuf::from("/nonexistent/fleet-box.sh"), ssh: PathBuf::from("/nonexistent/ssh"), host: String::new() }, bus.clone()));
-        router(AppState { bus, term, replay: None, site: Arc::new("{}".into()), ortho: None, web_dir: None, hosts: Arc::new(hosts), fleet: None })
+        let term = Arc::new(term::Term::new(
+            term::TermCfg {
+                rii: PathBuf::from("/nonexistent/rii"),
+                root: PathBuf::from("/"),
+                profile: term::Profile::Local,
+                env: vec![],
+                nodes: vec!["d1".into()],
+                box_script: PathBuf::from("/nonexistent/fleet-box.sh"),
+                ssh: PathBuf::from("/nonexistent/ssh"),
+                host: String::new(),
+            },
+            bus.clone(),
+        ));
+        router(AppState {
+            bus,
+            term,
+            replay: None,
+            site: Arc::new("{}".into()),
+            ortho: None,
+            web_dir: None,
+            hosts: Arc::new(hosts),
+            fleet: None,
+        })
     }
 
     async fn status(req: axum::http::Request<Body>) -> StatusCode {
@@ -549,24 +731,59 @@ mod tests {
 
     #[tokio::test]
     async fn the_page_answers_only_to_its_own_host_and_changes_only_from_its_own_origin() {
-        let get = |host: &str| axum::http::Request::get("/api/state").header("host", host).body(Body::empty()).unwrap();
+        let get = |host: &str| {
+            axum::http::Request::get("/api/state")
+                .header("host", host)
+                .body(Body::empty())
+                .unwrap()
+        };
         assert_eq!(status(get("127.0.0.1:7800")).await, StatusCode::OK);
-        assert_eq!(status(get("evil.example:7800")).await, StatusCode::FORBIDDEN, "a rebinding host is refused");
-        let sys = axum::http::Request::get("/api/system/d1").header("host", "127.0.0.1:7800").body(Body::empty()).unwrap();
-        assert_eq!(status(sys).await, StatusCode::SERVICE_UNAVAILABLE, "no fleet plane, no system report");
+        assert_eq!(
+            status(get("evil.example:7800")).await,
+            StatusCode::FORBIDDEN,
+            "a rebinding host is refused"
+        );
+        let sys = axum::http::Request::get("/api/system/d1")
+            .header("host", "127.0.0.1:7800")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            status(sys).await,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "no fleet plane, no system report"
+        );
 
         let post = |ct: &str, origin: Option<&str>| {
-            let mut b = axum::http::Request::post("/api/term").header("host", "127.0.0.1:7800").header("content-type", ct);
+            let mut b = axum::http::Request::post("/api/term")
+                .header("host", "127.0.0.1:7800")
+                .header("content-type", ct);
             if let Some(o) = origin {
                 b = b.header("origin", o);
             }
-            b.body(Body::from(r#"{"line":"forward payloads/hello-port --node d1"}"#)).unwrap()
+            b.body(Body::from(
+                r#"{"line":"forward payloads/hello-port --node d1"}"#,
+            ))
+            .unwrap()
         };
-        assert_eq!(status(post("text/plain", None)).await, StatusCode::FORBIDDEN, "a cross-site form cannot post");
-        assert_eq!(status(post("application/json", Some("http://evil.example"))).await, StatusCode::FORBIDDEN);
-        assert_eq!(status(post("application/json", None)).await, StatusCode::FORBIDDEN, "no Origin, no proof of the page");
+        assert_eq!(
+            status(post("text/plain", None)).await,
+            StatusCode::FORBIDDEN,
+            "a cross-site form cannot post"
+        );
+        assert_eq!(
+            status(post("application/json", Some("http://evil.example"))).await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            status(post("application/json", None)).await,
+            StatusCode::FORBIDDEN,
+            "no Origin, no proof of the page"
+        );
         // Our own origin gets through the guard; the command itself is refused by the allow-list.
-        assert_eq!(status(post("application/json", Some("http://127.0.0.1:7800"))).await, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            status(post("application/json", Some("http://127.0.0.1:7800"))).await,
+            StatusCode::BAD_REQUEST
+        );
     }
 
     #[tokio::test]
@@ -574,15 +791,43 @@ mod tests {
         // Every file the page names is a route here; nothing comes from elsewhere, nothing is inline.
         let refs: Vec<&str> = INDEX.split('"').filter(|s| s.starts_with('/')).collect();
         assert_eq!(refs, ["/app.css", "/icons.js", "/app.js"]);
-        assert!(!INDEX.contains("http") && !INDEX.contains("<script>") && !INDEX.contains("style="));
-        for (path, mime) in [("/", "text/html"), ("/app.css", "text/css"), ("/icons.js", "text/javascript"), ("/app.js", "text/javascript")] {
-            let req = axum::http::Request::get(path).header("host", "127.0.0.1:7800").body(Body::empty()).unwrap();
+        assert!(
+            !INDEX.contains("http") && !INDEX.contains("<script>") && !INDEX.contains("style=")
+        );
+        for (path, mime) in [
+            ("/", "text/html"),
+            ("/app.css", "text/css"),
+            ("/icons.js", "text/javascript"),
+            ("/app.js", "text/javascript"),
+        ] {
+            let req = axum::http::Request::get(path)
+                .header("host", "127.0.0.1:7800")
+                .body(Body::empty())
+                .unwrap();
             let r = app().oneshot(req).await.unwrap();
             assert_eq!(r.status(), StatusCode::OK, "{path}");
-            let h = |k: &str| r.headers().get(k).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
-            assert!(h("content-type").starts_with(mime), "{path}: {}", h("content-type"));
-            assert!(h("content-security-policy").contains("script-src 'self'") && h("content-security-policy").starts_with("default-src 'self'"), "{path}");
-            assert!(h("content-security-policy").contains("frame-ancestors 'none'") && h("x-frame-options") == "DENY", "{path}: no other page may frame this one");
+            let h = |k: &str| {
+                r.headers()
+                    .get(k)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string()
+            };
+            assert!(
+                h("content-type").starts_with(mime),
+                "{path}: {}",
+                h("content-type")
+            );
+            assert!(
+                h("content-security-policy").contains("script-src 'self'")
+                    && h("content-security-policy").starts_with("default-src 'self'"),
+                "{path}"
+            );
+            assert!(
+                h("content-security-policy").contains("frame-ancestors 'none'")
+                    && h("x-frame-options") == "DENY",
+                "{path}: no other page may frame this one"
+            );
         }
     }
 
@@ -593,14 +838,49 @@ mod tests {
         let bound = l.local_addr().unwrap();
         assert_ne!(bound.port(), 0);
         let hosts = allowed_hosts(bound);
-        assert_eq!(hosts, [format!("127.0.0.1:{}", bound.port()), format!("localhost:{}", bound.port()), format!("[::1]:{}", bound.port())]);
+        assert_eq!(
+            hosts,
+            [
+                format!("127.0.0.1:{}", bound.port()),
+                format!("localhost:{}", bound.port()),
+                format!("[::1]:{}", bound.port())
+            ]
+        );
         let other: SocketAddr = "127.0.0.2:7801".parse().unwrap();
         let hosts = allowed_hosts(other);
-        assert!(hosts.contains(&"127.0.0.2:7801".to_string()) && hosts.contains(&"localhost:7801".to_string()), "{hosts:?}");
-        let get = |host: &str| axum::http::Request::get("/api/state").header("host", host).body(Body::empty()).unwrap();
-        assert_eq!(app_for(hosts.clone()).oneshot(get("127.0.0.2:7801")).await.unwrap().status(), StatusCode::OK);
-        assert_eq!(app_for(hosts).oneshot(get("127.0.0.2:7800")).await.unwrap().status(), StatusCode::FORBIDDEN, "another port is another site");
+        assert!(
+            hosts.contains(&"127.0.0.2:7801".to_string())
+                && hosts.contains(&"localhost:7801".to_string()),
+            "{hosts:?}"
+        );
+        let get = |host: &str| {
+            axum::http::Request::get("/api/state")
+                .header("host", host)
+                .body(Body::empty())
+                .unwrap()
+        };
+        assert_eq!(
+            app_for(hosts.clone())
+                .oneshot(get("127.0.0.2:7801"))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            app_for(hosts)
+                .oneshot(get("127.0.0.2:7800"))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN,
+            "another port is another site"
+        );
         let v6 = allowed_hosts("[::1]:7802".parse().unwrap());
-        assert_eq!(v6.iter().filter(|h| *h == "[::1]:7802").count(), 1, "no duplicate: {v6:?}");
+        assert_eq!(
+            v6.iter().filter(|h| *h == "[::1]:7802").count(),
+            1,
+            "no duplicate: {v6:?}"
+        );
     }
 }

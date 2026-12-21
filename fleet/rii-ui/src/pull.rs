@@ -33,7 +33,11 @@ pub async fn view(fleet: &Fleet, drones: &[String], window: u64) -> Value {
     for hub in fleet.hubs() {
         let held = fleet.hub_holds(hub).await;
         unread |= held.error.is_some();
-        let gens: BTreeMap<&str, u64> = held.desired.iter().map(|x| (x.device.as_str(), x.generation)).collect();
+        let gens: BTreeMap<&str, u64> = held
+            .desired
+            .iter()
+            .map(|x| (x.device.as_str(), x.generation))
+            .collect();
         per_hub.insert(
             hub.name.clone(),
             json!({"ok": held.error.is_none(), "error": held.error, "desired": held.desired.len(), "reports": held.reports.len(), "rejected": held.rejected, "gens": gens}),
@@ -53,7 +57,11 @@ pub async fn view(fleet: &Fleet, drones: &[String], window: u64) -> Value {
     for name in drones {
         let rep = reports.get(name);
         let age = rep.map(|(r, _)| (t - r.at).max(0.0));
-        let presence = if rep.is_none() && unread { "Unknown" } else { presence(age, window) };
+        let presence = if rep.is_none() && unread {
+            "Unknown"
+        } else {
+            presence(age, window)
+        };
         out.insert(
             name.clone(),
             json!({"desired": desired.get(name), "report": rep.map(|r| &r.0), "reported_to": rep.map(|r| &r.1), "age": age, "presence": presence}),
@@ -122,26 +130,82 @@ mod tests {
             enrolled,
         };
         tokio::spawn(async move { serve(l, cfg).await.unwrap() });
-        let hub = Device { name: "hub-a".into(), url, kind: Kind::Hub, index: 0, pubkey: None };
-        let d1 = Device { name: "d1".into(), url: "https://127.0.0.1:1".into(), kind: Kind::Drone, index: 1, pubkey: Some(drone_key.public_hex()) };
-        let fleet = Fleet::new(dir.path().to_path_buf(), vec![hub.clone(), d1], rii_tls::testing::tls(rii_tls::OPERATOR)).unwrap().with_fleet_name("fleet").with_operator_keys(vec![operator.public_hex()]);
-        World { _dir: dir, hub, fleet, operator, drone_key }
+        let hub = Device {
+            name: "hub-a".into(),
+            url,
+            kind: Kind::Hub,
+            index: 0,
+            pubkey: None,
+        };
+        let d1 = Device {
+            name: "d1".into(),
+            url: "https://127.0.0.1:1".into(),
+            kind: Kind::Drone,
+            index: 1,
+            pubkey: Some(drone_key.public_hex()),
+        };
+        let fleet = Fleet::new(
+            dir.path().to_path_buf(),
+            vec![hub.clone(), d1],
+            rii_tls::testing::tls(rii_tls::OPERATOR),
+        )
+        .unwrap()
+        .with_fleet_name("fleet")
+        .with_operator_keys(vec![operator.public_hex()]);
+        World {
+            _dir: dir,
+            hub,
+            fleet,
+            operator,
+            drone_key,
+        }
     }
 
     fn client() -> reqwest::Client {
-        rii_tls::testing::tls(rii_tls::OPERATOR).http(Duration::from_secs(5)).unwrap()
+        rii_tls::testing::tls(rii_tls::OPERATOR)
+            .http(Duration::from_secs(5))
+            .unwrap()
     }
 
     async fn put<T: serde::Serialize>(w: &World, path: &str, body: &T) {
-        let r = client().put(format!("{}{path}", w.hub.url)).json(body).send().await.unwrap();
-        assert!(r.status().is_success(), "{path}: {} {}", r.status(), r.text().await.unwrap_or_default());
+        let r = client()
+            .put(format!("{}{path}", w.hub.url))
+            .json(body)
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            r.status().is_success(),
+            "{path}: {} {}",
+            r.status(),
+            r.text().await.unwrap_or_default()
+        );
     }
 
     async fn write_records(w: &World, at: f64) {
         let t = now();
-        let d = Desired { proto: rii_proto::RECORD_PROTO, device: "d1".into(), fleet: "fleet".into(), generation: 3, set_at: t, expires_at: t + 600.0, note: "by hand".into(), ..Default::default() };
+        let d = Desired {
+            proto: rii_proto::RECORD_PROTO,
+            device: "d1".into(),
+            fleet: "fleet".into(),
+            generation: 3,
+            set_at: t,
+            expires_at: t + 600.0,
+            note: "by hand".into(),
+            ..Default::default()
+        };
         put(w, "/desired/d1", &trust::sign_desired(&d, &w.operator)).await;
-        let r = Report { proto: rii_proto::RECORD_PROTO, device: "d1".into(), at, generation: 3, seen_generation: 3, state: "converged".into(), docked: true, running: true, ..Default::default() };
+        let r = Report {
+            proto: rii_proto::RECORD_PROTO,
+            device: "d1".into(),
+            at,
+            generation: 3,
+            seen_generation: 3,
+            state: "converged".into(),
+            docked: true,
+            running: true,
+            ..Default::default()
+        };
         put(w, "/reports/d1", &trust::sign_report(&r, &w.drone_key)).await;
     }
 
@@ -152,7 +216,15 @@ mod tests {
         let v = view(&w.fleet, &["d1".to_string()], 30).await;
         let h = &v["hubs"]["hub-a"];
         assert_eq!(h["ok"], true, "{h}");
-        assert_eq!((h["desired"].as_u64(), h["reports"].as_u64(), h["rejected"].as_u64()), (Some(1), Some(1), Some(0)), "{h}");
+        assert_eq!(
+            (
+                h["desired"].as_u64(),
+                h["reports"].as_u64(),
+                h["rejected"].as_u64()
+            ),
+            (Some(1), Some(1), Some(0)),
+            "{h}"
+        );
         let d1 = &v["drones"]["d1"];
         assert_eq!(d1["presence"], "Online", "{d1}");
         assert_eq!(d1["desired"]["generation"], 3, "{d1}");
@@ -168,15 +240,36 @@ mod tests {
         let other = w.fleet_with_other_drone_key();
         let v = view(&other, &["d1".to_string()], 30).await;
         assert_eq!(v["hubs"]["hub-a"]["rejected"], 1, "{v}");
-        assert_eq!(v["drones"]["d1"]["presence"], "Offline", "every hub answered and none holds a report that counts: {v}");
+        assert_eq!(
+            v["drones"]["d1"]["presence"], "Offline",
+            "every hub answered and none holds a report that counts: {v}"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_hub_that_cannot_be_read_makes_a_drone_unknown_not_offline() {
         let w = world().await;
-        let dead = Device { name: "hub-x".into(), url: "https://127.0.0.1:1".into(), kind: Kind::Hub, index: 0, pubkey: None };
-        let d1 = Device { name: "d1".into(), url: "https://127.0.0.1:1".into(), kind: Kind::Drone, index: 1, pubkey: None };
-        let f = Fleet::new(w._dir.path().to_path_buf(), vec![dead, d1], rii_tls::testing::tls(rii_tls::OPERATOR)).unwrap().with_fleet_name("fleet");
+        let dead = Device {
+            name: "hub-x".into(),
+            url: "https://127.0.0.1:1".into(),
+            kind: Kind::Hub,
+            index: 0,
+            pubkey: None,
+        };
+        let d1 = Device {
+            name: "d1".into(),
+            url: "https://127.0.0.1:1".into(),
+            kind: Kind::Drone,
+            index: 1,
+            pubkey: None,
+        };
+        let f = Fleet::new(
+            w._dir.path().to_path_buf(),
+            vec![dead, d1],
+            rii_tls::testing::tls(rii_tls::OPERATOR),
+        )
+        .unwrap()
+        .with_fleet_name("fleet");
         let v = view(&f, &["d1".to_string()], 30).await;
         assert_eq!(v["hubs"]["hub-x"]["ok"], false, "{v}");
         assert_eq!(v["drones"]["d1"]["presence"], "Unknown", "{v}");
@@ -193,8 +286,21 @@ mod tests {
 
     impl World {
         fn fleet_with_other_drone_key(&self) -> Fleet {
-            let d1 = Device { name: "d1".into(), url: "https://127.0.0.1:1".into(), kind: Kind::Drone, index: 1, pubkey: Some(KeyPair::generate().public_hex()) };
-            Fleet::new(self._dir.path().to_path_buf(), vec![self.hub.clone(), d1], rii_tls::testing::tls(rii_tls::OPERATOR)).unwrap().with_fleet_name("fleet").with_operator_keys(vec![self.operator.public_hex()])
+            let d1 = Device {
+                name: "d1".into(),
+                url: "https://127.0.0.1:1".into(),
+                kind: Kind::Drone,
+                index: 1,
+                pubkey: Some(KeyPair::generate().public_hex()),
+            };
+            Fleet::new(
+                self._dir.path().to_path_buf(),
+                vec![self.hub.clone(), d1],
+                rii_tls::testing::tls(rii_tls::OPERATOR),
+            )
+            .unwrap()
+            .with_fleet_name("fleet")
+            .with_operator_keys(vec![self.operator.public_hex()])
         }
     }
 }

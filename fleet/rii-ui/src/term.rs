@@ -117,7 +117,16 @@ pub const BOX_PRESETS: &[Preset] = &[
 /// Id of the set-up sequence among the LIVE actions.
 pub const SETUP_ID: &str = "setup-demo";
 /// The release the set-up installs, and the drones it goes to.
-const SETUP_RUN: [&str; 8] = ["run", "payloads/brain-px4-demo", "--node", "d2", "--node", "d3", "--node", "d4"];
+const SETUP_RUN: [&str; 8] = [
+    "run",
+    "payloads/brain-px4-demo",
+    "--node",
+    "d2",
+    "--node",
+    "d3",
+    "--node",
+    "d4",
+];
 
 /// The LIVE (box) row: fixed actions for the live detector node and the pilot's apps. The page sends only an id;
 /// the program and its arguments are built here, from constants (and the one host from RII_BOX), never from the request.
@@ -188,7 +197,15 @@ const DEFAULT_DETECTOR_DIR: &str = "rii-detector";
 
 /// The remote path of the live script (the one place the directory is turned into a path).
 fn box_run() -> String {
-    let d = std::env::var("RII_DETECTOR_DIR").ok().filter(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c)) && !d.contains("..")).unwrap_or_else(|| DEFAULT_DETECTOR_DIR.into());
+    let d = std::env::var("RII_DETECTOR_DIR")
+        .ok()
+        .filter(|d| {
+            !d.is_empty()
+                && d.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c))
+                && !d.contains("..")
+        })
+        .unwrap_or_else(|| DEFAULT_DETECTOR_DIR.into());
     format!("{d}/live/run.sh")
 }
 pub const RERUN_PORT: u16 = 9877;
@@ -197,20 +214,29 @@ pub const RERUN_PORT: u16 = 9877;
 /// box actions refuse to run until it is set. Only a plain `[user@]host` is accepted (never an option for ssh).
 /// Must be the same as BOX in scripts/fleet-box.sh.
 pub fn box_host() -> Option<String> {
-    std::env::var("RII_BOX").ok().filter(|h| !h.is_empty() && valid_host(h))
+    std::env::var("RII_BOX")
+        .ok()
+        .filter(|h| !h.is_empty() && valid_host(h))
 }
 
 const NO_BOX: &str = "no box is set: export RII_BOX=user@host (the Linux machine that runs the simulator) and restart mission control";
 
 fn valid_host(h: &str) -> bool {
-    !h.starts_with('-') && h.matches('@').count() <= 1 && h.chars().all(|c| c.is_ascii_alphanumeric() || "@._-".contains(c))
+    !h.starts_with('-')
+        && h.matches('@').count() <= 1
+        && h.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "@._-".contains(c))
 }
 
 /// Program and arguments of one live action, with the box host given.
 pub fn live_argv(k: Kind, host: &str) -> (String, Vec<String>) {
     match k {
         Kind::Box(args) => {
-            let mut v: Vec<String> = SSH_OPTS.iter().chain(["--", host].iter()).map(|s| s.to_string()).collect();
+            let mut v: Vec<String> = SSH_OPTS
+                .iter()
+                .chain(["--", host].iter())
+                .map(|s| s.to_string())
+                .collect();
             v.push(format!("{} {args}", box_run()));
             ("ssh".into(), v)
         }
@@ -218,7 +244,13 @@ pub fn live_argv(k: Kind, host: &str) -> (String, Vec<String>) {
         Kind::Qgc => ("open".into(), vec!["-a".into(), "QGroundControl".into()]),
         Kind::Rerun => {
             let bare = host.rsplit('@').next().unwrap_or(host);
-            ("rerun".into(), vec!["--connect".into(), format!("rerun+http://{bare}:{RERUN_PORT}/proxy")])
+            (
+                "rerun".into(),
+                vec![
+                    "--connect".into(),
+                    format!("rerun+http://{bare}:{RERUN_PORT}/proxy"),
+                ],
+            )
         }
     }
 }
@@ -226,18 +258,25 @@ pub fn live_argv(k: Kind, host: &str) -> (String, Vec<String>) {
 /// pid of a running `rerun ... --connect <same url>` (a viewer already connected to the box), from `ps`; None if there is none.
 fn viewer_open(args: &[String]) -> Option<u32> {
     let url = args.last()?;
-    let out = std::process::Command::new("ps").args(["-axo", "pid=,args="]).output().ok()?;
+    let out = std::process::Command::new("ps")
+        .args(["-axo", "pid=,args="])
+        .output()
+        .ok()?;
     String::from_utf8_lossy(&out.stdout).lines().find_map(|l| {
         let (pid, cmd) = l.trim().split_once(' ')?;
         let mut w = cmd.split_whitespace();
         let exe = w.next()?;
         let name = exe.rsplit('/').next().unwrap_or(exe);
-        (name == "rerun" && w.clone().any(|x| x == "--connect") && w.any(|x| x == url)).then(|| pid.parse().ok()).flatten()
+        (name == "rerun" && w.clone().any(|x| x == "--connect") && w.any(|x| x == url))
+            .then(|| pid.parse().ok())
+            .flatten()
     })
 }
 
 fn in_path(name: &str, root: &Path) -> Option<PathBuf> {
-    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
     dirs.push(root.join(".pixi/envs/default/bin"));
     dirs.into_iter().map(|d| d.join(name)).find(|p| p.is_file())
 }
@@ -279,26 +318,122 @@ struct Spec {
 }
 
 const SPECS: &[Spec] = &[
-    Spec { name: "status", pos: &[], flags: &[], required: &[], exclusive: false },
-    Spec { name: "rollouts", pos: &[(V::Number, false)], flags: &[], required: &[], exclusive: false },
+    Spec {
+        name: "status",
+        pos: &[],
+        flags: &[],
+        required: &[],
+        exclusive: false,
+    },
+    Spec {
+        name: "rollouts",
+        pos: &[(V::Number, false)],
+        flags: &[],
+        required: &[],
+        exclusive: false,
+    },
     Spec {
         name: "rollout",
         pos: &[(V::Project, true)],
-        flags: &[("--waves", Some(V::Waves)), ("--model", Some(V::Model)), ("--wind", Some(V::Wind)), ("--gust", Some(V::Gust)), ("--light", Some(V::Light)), ("--skip-preflight", None), ("--direct", None)],
+        flags: &[
+            ("--waves", Some(V::Waves)),
+            ("--model", Some(V::Model)),
+            ("--wind", Some(V::Wind)),
+            ("--gust", Some(V::Gust)),
+            ("--light", Some(V::Light)),
+            ("--skip-preflight", None),
+            ("--direct", None),
+        ],
         required: &[],
         exclusive: true,
     },
-    Spec { name: "preflight", pos: &[(V::Project, true)], flags: &[("--seeds", Some(V::Seeds)), ("--drones", Some(V::Drones))], required: &[], exclusive: true },
-    Spec { name: "health", pos: &[(V::Project, false)], flags: &[("--node", Some(V::Node))], required: &["--node"], exclusive: false },
-    Spec { name: "system", pos: &[], flags: &[("--node", Some(V::Node)), ("--packages", None), ("--diff", None), ("--json", None)], required: &["--node"], exclusive: false },
-    Spec { name: "logs", pos: &[], flags: &[("--node", Some(V::Node)), ("--follow", None), ("-f", None), ("--tail", Some(V::Tail))], required: &["--node"], exclusive: false },
-    Spec { name: "rollback", pos: &[], flags: &[("--node", Some(V::Node)), ("--model", None)], required: &["--node"], exclusive: true },
-    Spec { name: "dock", pos: &[(V::OnOff, true)], flags: &[("--node", Some(V::Node))], required: &["--node"], exclusive: true },
-    Spec { name: "stop", pos: &[], flags: &[("--node", Some(V::Node))], required: &["--node"], exclusive: true },
-    Spec { name: "run", pos: &[(V::Project, true)], flags: &[("--node", Some(V::NodeOrAll))], required: &["--node"], exclusive: true },
-    Spec { name: "set", pos: &[(V::NodeOrAll, true), (V::Param, true)], flags: &[], required: &[], exclusive: true },
-    Spec { name: "cmd", pos: &[(V::NodeOrAll, true), (V::Order, true)], flags: &[("--yes", None)], required: &[], exclusive: true },
-    Spec { name: "help", pos: &[(V::Subcommand, false)], flags: &[], required: &[], exclusive: false },
+    Spec {
+        name: "preflight",
+        pos: &[(V::Project, true)],
+        flags: &[("--seeds", Some(V::Seeds)), ("--drones", Some(V::Drones))],
+        required: &[],
+        exclusive: true,
+    },
+    Spec {
+        name: "health",
+        pos: &[(V::Project, false)],
+        flags: &[("--node", Some(V::Node))],
+        required: &["--node"],
+        exclusive: false,
+    },
+    Spec {
+        name: "system",
+        pos: &[],
+        flags: &[
+            ("--node", Some(V::Node)),
+            ("--packages", None),
+            ("--diff", None),
+            ("--json", None),
+        ],
+        required: &["--node"],
+        exclusive: false,
+    },
+    Spec {
+        name: "logs",
+        pos: &[],
+        flags: &[
+            ("--node", Some(V::Node)),
+            ("--follow", None),
+            ("-f", None),
+            ("--tail", Some(V::Tail)),
+        ],
+        required: &["--node"],
+        exclusive: false,
+    },
+    Spec {
+        name: "rollback",
+        pos: &[],
+        flags: &[("--node", Some(V::Node)), ("--model", None)],
+        required: &["--node"],
+        exclusive: true,
+    },
+    Spec {
+        name: "dock",
+        pos: &[(V::OnOff, true)],
+        flags: &[("--node", Some(V::Node))],
+        required: &["--node"],
+        exclusive: true,
+    },
+    Spec {
+        name: "stop",
+        pos: &[],
+        flags: &[("--node", Some(V::Node))],
+        required: &["--node"],
+        exclusive: true,
+    },
+    Spec {
+        name: "run",
+        pos: &[(V::Project, true)],
+        flags: &[("--node", Some(V::NodeOrAll))],
+        required: &["--node"],
+        exclusive: true,
+    },
+    Spec {
+        name: "set",
+        pos: &[(V::NodeOrAll, true), (V::Param, true)],
+        flags: &[],
+        required: &[],
+        exclusive: true,
+    },
+    Spec {
+        name: "cmd",
+        pos: &[(V::NodeOrAll, true), (V::Order, true)],
+        flags: &[("--yes", None)],
+        required: &[],
+        exclusive: true,
+    },
+    Spec {
+        name: "help",
+        pos: &[(V::Subcommand, false)],
+        flags: &[],
+        required: &[],
+        exclusive: false,
+    },
 ];
 
 const READ_ONLY_AT_ONCE: usize = 4;
@@ -341,11 +476,16 @@ pub fn words(line: &str) -> Result<Vec<String>, String> {
 
 pub(crate) fn inside(root: &Path, given: &str) -> Result<PathBuf, String> {
     let p = Path::new(given);
-    if given.starts_with('~') || p.is_absolute() || p.components().any(|c| !matches!(c, Component::Normal(_) | Component::CurDir)) {
+    if given.starts_with('~')
+        || p.is_absolute()
+        || p.components()
+            .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
+    {
         return Err(format!("'{given}': give a path inside the repository, relative to its root (like payloads/brain-v2)"));
     }
     let full = root.join(p);
-    let real = std::fs::canonicalize(&full).map_err(|_| format!("'{given}': no such path in the repository"))?;
+    let real = std::fs::canonicalize(&full)
+        .map_err(|_| format!("'{given}': no such path in the repository"))?;
     let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     if !real.starts_with(&root) {
         return Err(format!("'{given}' leads out of the repository"));
@@ -374,10 +514,15 @@ fn check(v: V, s: &str, root: &Path, nodes: &[String]) -> Result<(), String> {
             if nodes.iter().any(|n| n == s) || (matches!(v, V::NodeOrAll) && s == "all") {
                 true
             } else {
-                return Err(format!("no device '{s}' in the fleet (have: {})", nodes.join(", ")));
+                return Err(format!(
+                    "no device '{s}' in the fleet (have: {})",
+                    nodes.join(", ")
+                ));
             }
         }
-        V::Waves => s.split(',').all(|w| w.parse::<usize>().is_ok_and(|n| (1..=16).contains(&n))),
+        V::Waves => s
+            .split(',')
+            .all(|w| w.parse::<usize>().is_ok_and(|n| (1..=16).contains(&n))),
         V::Wind => {
             let p: Vec<&str> = s.split(',').collect();
             p.len() == 2 && p.iter().all(|x| num(x).is_some_and(|x| x.abs() <= 30.0))
@@ -386,8 +531,10 @@ fn check(v: V, s: &str, root: &Path, nodes: &[String]) -> Result<(), String> {
         V::Light => s == "day" || s == "evening",
         V::Seeds => {
             s.len() <= 24
-                && s.chars().all(|c| c.is_ascii_digit() || c == ',' || c == '-')
-                && s.split([',', '-']).all(|n| n.parse::<u32>().is_ok_and(|n| (1..=60).contains(&n)))
+                && s.chars()
+                    .all(|c| c.is_ascii_digit() || c == ',' || c == '-')
+                && s.split([',', '-'])
+                    .all(|n| n.parse::<u32>().is_ok_and(|n| (1..=60).contains(&n)))
         }
         V::Drones => s.parse::<usize>().is_ok_and(|n| (1..=8).contains(&n)),
         V::Tail => s.parse::<usize>().is_ok_and(|n| n <= 5000),
@@ -429,7 +576,26 @@ fn describe(v: V) -> &'static str {
 
 /// Checks one line of the terminal against the allow-list and gives the arguments for rii.
 pub fn parse(line: &str, root: &Path, nodes: &[String]) -> Result<Parsed, String> {
-    if line.chars().any(|c| matches!(c, ';' | '|' | '&' | '$' | '`' | '>' | '<' | '\\' | '*' | '?' | '(' | ')' | '{' | '}' | '\n' | '\r')) {
+    if line.chars().any(|c| {
+        matches!(
+            c,
+            ';' | '|'
+                | '&'
+                | '$'
+                | '`'
+                | '>'
+                | '<'
+                | '\\'
+                | '*'
+                | '?'
+                | '('
+                | ')'
+                | '{'
+                | '}'
+                | '\n'
+                | '\r'
+        )
+    }) {
         return Err("only rii subcommands run here — there is no shell (no pipes, redirections, variables or globs)".into());
     }
     let mut w = words(line)?;
@@ -439,7 +605,9 @@ pub fn parse(line: &str, root: &Path, nodes: &[String]) -> Result<Parsed, String
     } else if w.first().is_some_and(|f| f == "rii" || f == "./rii") {
         w.remove(0);
     }
-    let Some(sub) = w.first().cloned() else { return Err("type a rii subcommand, e.g. status".into()) };
+    let Some(sub) = w.first().cloned() else {
+        return Err("type a rii subcommand, e.g. status".into());
+    };
     for word in &w {
         let flag = word.split('=').next().unwrap_or("");
         if ["--twin", "--fleet", "--site"].contains(&flag) {
@@ -450,18 +618,29 @@ pub fn parse(line: &str, root: &Path, nodes: &[String]) -> Result<Parsed, String
         if w.len() > 1 {
             return Err(format!("{sub} takes nothing after it"));
         }
-        return Ok(Parsed { args: w, exclusive: false });
+        return Ok(Parsed {
+            args: w,
+            exclusive: false,
+        });
     }
     if sub == "forward" {
-        return Err("forward opens a device's ports on this machine; it is not run from the page".into());
+        return Err(
+            "forward opens a device's ports on this machine; it is not run from the page".into(),
+        );
     }
     let Some(spec) = SPECS.iter().find(|s| s.name == sub) else {
         let names: Vec<&str> = SPECS.iter().map(|s| s.name).collect();
-        return Err(format!("unknown subcommand '{sub}' (have: {})", names.join(", ")));
+        return Err(format!(
+            "unknown subcommand '{sub}' (have: {})",
+            names.join(", ")
+        ));
     };
     // `--help` after a subcommand only prints its help.
     if w.iter().skip(1).any(|a| a == "--help" || a == "-h") {
-        return Ok(Parsed { args: w, exclusive: false });
+        return Ok(Parsed {
+            args: w,
+            exclusive: false,
+        });
     }
     let mut pos: Vec<&str> = Vec::new();
     let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
@@ -475,7 +654,14 @@ pub fn parse(line: &str, root: &Path, nodes: &[String]) -> Result<Parsed, String
             };
             let Some((flag, kind)) = spec.flags.iter().find(|(f, _)| *f == name) else {
                 let have: Vec<&str> = spec.flags.iter().map(|f| f.0).collect();
-                return Err(format!("'{name}' is not a flag of '{sub}'{}", if have.is_empty() { String::new() } else { format!(" (have: {})", have.join(", ")) }));
+                return Err(format!(
+                    "'{name}' is not a flag of '{sub}'{}",
+                    if have.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" (have: {})", have.join(", "))
+                    }
+                ));
             };
             *seen.entry(flag).or_default() += 1;
             if seen[flag] > 1 && !(sub == "run" && *flag == "--node") {
@@ -487,7 +673,9 @@ pub fn parse(line: &str, root: &Path, nodes: &[String]) -> Result<Parsed, String
                 (Some(k), Some(v)) => check(*k, v, root, nodes)?,
                 (Some(k), None) => {
                     i += 1;
-                    let Some(v) = w.get(i) else { return Err(format!("{flag} needs a value: a {}", describe(*k))) };
+                    let Some(v) = w.get(i) else {
+                        return Err(format!("{flag} needs a value: a {}", describe(*k)));
+                    };
                     check(*k, v, root, nodes)?;
                 }
             }
@@ -497,9 +685,16 @@ pub fn parse(line: &str, root: &Path, nodes: &[String]) -> Result<Parsed, String
         i += 1;
     }
     // `set` takes as many name=value words as there are parameters (and no more: one name twice is refused by rii).
-    let more = if sub == "set" { rii_proto::params::registry().len() } else { 0 };
+    let more = if sub == "set" {
+        rii_proto::params::registry().len()
+    } else {
+        0
+    };
     if pos.len() > spec.pos.len() + more {
-        return Err(format!("too many words for '{sub}': {}", pos[spec.pos.len() + more..].join(" ")));
+        return Err(format!(
+            "too many words for '{sub}': {}",
+            pos[spec.pos.len() + more..].join(" ")
+        ));
     }
     for (k, v) in pos.iter().enumerate().skip(spec.pos.len()) {
         let _ = k;
@@ -520,20 +715,35 @@ pub fn parse(line: &str, root: &Path, nodes: &[String]) -> Result<Parsed, String
             return Err(format!("'{sub}' needs {r}"));
         }
     }
-    Ok(Parsed { args: w, exclusive: spec.exclusive })
+    Ok(Parsed {
+        args: w,
+        exclusive: spec.exclusive,
+    })
 }
 
 /// On the box only the box's own releases may be sent to the drones: a stub release onto real PX4 vehicles would be
 /// wrong. Every project (the positional word of run, rollout and preflight), every model path and every other word
 /// that looks like a path must be under payloads/brain-px4* — `.` and `payloads` are not.
 fn box_guard(profile: Profile, args: &[String]) -> Result<(), String> {
-    let Some(spec) = args.first().filter(|_| profile == Profile::Box).and_then(|sub| SPECS.iter().find(|s| s.name == sub && ["run", "rollout", "preflight"].contains(&s.name))) else { return Ok(()) };
+    let Some(spec) = args
+        .first()
+        .filter(|_| profile == Profile::Box)
+        .and_then(|sub| {
+            SPECS
+                .iter()
+                .find(|s| s.name == sub && ["run", "rollout", "preflight"].contains(&s.name))
+        })
+    else {
+        return Ok(());
+    };
     let mut words = args[1..].iter();
     while let Some(a) = words.next() {
         // The words that name a place: the positionals, and the values of the flags that take a project or a model.
         let mut places: Vec<&str> = Vec::new();
         if a.starts_with('-') && a.len() > 1 && a.parse::<f64>().is_err() {
-            let (name, inline) = a.split_once('=').map_or((a.as_str(), None), |(n, v)| (n, Some(v)));
+            let (name, inline) = a
+                .split_once('=')
+                .map_or((a.as_str(), None), |(n, v)| (n, Some(v)));
             if let Some(kind) = spec.flags.iter().find(|f| f.0 == name).and_then(|f| f.1) {
                 let value = inline.or_else(|| words.next().map(String::as_str));
                 if matches!(kind, V::Project | V::Model) {
@@ -556,7 +766,9 @@ fn box_guard(profile: Profile, args: &[String]) -> Result<(), String> {
 
 /// `payloads/brain-px4*` (and what is inside it), however it is spelled (`./`, a double slash, a trailing slash).
 fn is_box_release(v: &str) -> bool {
-    let mut c = Path::new(v).components().filter(|c| !matches!(c, Component::CurDir));
+    let mut c = Path::new(v)
+        .components()
+        .filter(|c| !matches!(c, Component::CurDir));
     matches!((c.next(), c.next()), (Some(Component::Normal(a)), Some(Component::Normal(b))) if a == "payloads" && b.to_string_lossy().starts_with("brain-px4"))
 }
 
@@ -572,9 +784,20 @@ struct Step {
 
 impl Step {
     fn shown(&self) -> String {
-        let p = self.program.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-        let p = if p == "fleet-box.sh" { "scripts/fleet-box.sh".to_string() } else { p };
-        std::iter::once(p).chain(self.args.iter().cloned()).collect::<Vec<_>>().join(" ")
+        let p = self
+            .program
+            .file_name()
+            .map(|f| f.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let p = if p == "fleet-box.sh" {
+            "scripts/fleet-box.sh".to_string()
+        } else {
+            p
+        };
+        std::iter::once(p)
+            .chain(self.args.iter().cloned())
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 }
 
@@ -587,7 +810,11 @@ pub fn rii_missing(rii: &Path) -> Option<&'static str> {
     (!rii.exists()).then_some(RII_NOT_BUILT)
 }
 
-fn start_step(step: &Step, root: &Path, env: &[(String, String)]) -> Result<tokio::process::Child, String> {
+fn start_step(
+    step: &Step,
+    root: &Path,
+    env: &[(String, String)],
+) -> Result<tokio::process::Child, String> {
     tokio::process::Command::new(&step.program)
         .args(&step.args)
         .current_dir(root)
@@ -599,7 +826,9 @@ fn start_step(step: &Step, root: &Path, env: &[(String, String)]) -> Result<toki
         .process_group(0)
         .spawn()
         .map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound && step.program.file_name().is_some_and(|f| f == "rii") {
+            if e.kind() == std::io::ErrorKind::NotFound
+                && step.program.file_name().is_some_and(|f| f == "rii")
+            {
                 RII_NOT_BUILT.to_string()
             } else {
                 format!("cannot start {}: {e}", step.program.display())
@@ -615,7 +844,16 @@ fn fleet_steps(k: Kind, script: &Path, rii: &Path) -> (String, Vec<Step>, bool) 
             let a: Vec<String> = args.split_whitespace().map(String::from).collect();
             // status only looks
             let exclusive = a.first().map(String::as_str) != Some("status");
-            (format!("scripts/fleet-box.sh {args}"), vec![Step { title: args.into(), program: script.into(), args: a, if_failed: String::new() }], exclusive)
+            (
+                format!("scripts/fleet-box.sh {args}"),
+                vec![Step {
+                    title: args.into(),
+                    program: script.into(),
+                    args: a,
+                    if_failed: String::new(),
+                }],
+                exclusive,
+            )
         }
         Kind::Setup => {
             let still = "The drones are still standing down: press \"resume patrol\" to get out.";
@@ -624,7 +862,11 @@ fn fleet_steps(k: Kind, script: &Path, rii: &Path) -> (String, Vec<Step>, bool) 
                 Step { title: "rii run of the demo release".into(), program: rii.into(), args: SETUP_RUN.iter().map(|s| s.to_string()).collect(), if_failed: format!("Not every drone has the release. {still}") },
                 Step { title: "resume".into(), program: script.into(), args: vec!["resume".into()], if_failed: format!("The release is installed, but the drones may not have been released. {still}") },
             ];
-            ("set-up A: home, rii run payloads/brain-px4-demo on d2 d3 d4, resume".into(), steps, true)
+            (
+                "set-up A: home, rii run payloads/brain-px4-demo on d2 d3 d4, resume".into(),
+                steps,
+                true,
+            )
         }
         _ => unreachable!("not a fleet action"),
     }
@@ -658,8 +900,17 @@ const PROBE_LIMIT: std::time::Duration = std::time::Duration::from_secs(8);
 /// Whether `ssh <host> true` succeeds within the limit; the process is killed when the limit is over.
 async fn box_answers(ssh: &Path, host: &str, limit: std::time::Duration) -> bool {
     let mut c = tokio::process::Command::new(ssh);
-    c.args(SSH_OPTS).arg("--").arg(host).arg("true").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
-    let Ok(mut child) = c.spawn() else { return false };
+    c.args(SSH_OPTS)
+        .arg("--")
+        .arg(host)
+        .arg("true")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let Ok(mut child) = c.spawn() else {
+        return false;
+    };
     matches!(tokio::time::timeout(limit, child.wait()).await, Ok(Ok(s)) if s.success())
 }
 
@@ -735,11 +986,19 @@ async fn pump(mut r: impl AsyncRead + Unpin, bus: Arc<Bus>, job: u64, stream: &'
 
 impl Term {
     pub fn new(cfg: TermCfg, bus: Arc<Bus>) -> Term {
-        Term { cfg, bus, next: AtomicU64::new(1), running: Mutex::new(BTreeMap::new()) }
+        Term {
+            cfg,
+            bus,
+            next: AtomicU64::new(1),
+            running: Mutex::new(BTreeMap::new()),
+        }
     }
 
     /// Starts the command and returns at once; the output and the end come over the bus.
-    pub fn start(self: &Arc<Self>, line: &str) -> Result<(u64, tokio::task::JoinHandle<()>), String> {
+    pub fn start(
+        self: &Arc<Self>,
+        line: &str,
+    ) -> Result<(u64, tokio::task::JoinHandle<()>), String> {
         let line = line.trim();
         let p = parse(line, &self.cfg.root, &self.cfg.nodes)?;
         box_guard(self.cfg.profile, &p.args)?;
@@ -747,18 +1006,37 @@ impl Term {
             return Err(why.into());
         }
         let shown = format!("rii {}", p.args.join(" "));
-        self.spawn(shown, self.cfg.rii.clone(), p.args, p.exclusive, self.cfg.env.clone(), None)
+        self.spawn(
+            shown,
+            self.cfg.rii.clone(),
+            p.args,
+            p.exclusive,
+            self.cfg.env.clone(),
+            None,
+        )
     }
 
     /// One of the LIVE (box) actions by id. A viewer is started detached and not waited for. `confirmed` is the page's
     /// second click, which the actions that say `confirm` need.
-    pub fn start_live(self: &Arc<Self>, id: &str, confirmed: bool) -> Result<(u64, tokio::task::JoinHandle<()>), String> {
-        let a = LIVE.iter().find(|a| a.id == id).ok_or_else(|| format!("no live action '{id}'"))?;
+    pub fn start_live(
+        self: &Arc<Self>,
+        id: &str,
+        confirmed: bool,
+    ) -> Result<(u64, tokio::task::JoinHandle<()>), String> {
+        let a = LIVE
+            .iter()
+            .find(|a| a.id == id)
+            .ok_or_else(|| format!("no live action '{id}'"))?;
         if a.what.box_only() && self.cfg.profile != Profile::Box {
-            return Err(format!("'{id}' is only offered by mission control of the box (--profile box)"));
+            return Err(format!(
+                "'{id}' is only offered by mission control of the box (--profile box)"
+            ));
         }
         if a.confirm && !confirmed {
-            return Err(format!("'{}' needs a second click (confirm) before it runs", a.label));
+            return Err(format!(
+                "'{}' needs a second click (confirm) before it runs",
+                a.label
+            ));
         }
         if matches!(a.what, Kind::Setup) {
             // its second step is rii: do not send the drones home first and find out then
@@ -767,7 +1045,8 @@ impl Term {
             }
         }
         if matches!(a.what, Kind::Fleet(_) | Kind::Setup) {
-            let (shown, steps, exclusive) = fleet_steps(a.what, &self.cfg.box_script, &self.cfg.rii);
+            let (shown, steps, exclusive) =
+                fleet_steps(a.what, &self.cfg.box_script, &self.cfg.rii);
             // the script asks the box for the same host and with the same fail-fast ssh options as the probe
             let mut env = self.cfg.env.clone();
             if self.cfg.host.is_empty() {
@@ -775,7 +1054,14 @@ impl Term {
             }
             env.push(("BOX".into(), self.cfg.host.clone()));
             env.push(("FLEET_BOX_SSH_OPTS".into(), SSH_OPTS_ENV.into()));
-            return self.spawn_steps(shown, steps, exclusive, env, Some(a.id), Some(self.cfg.host.clone()));
+            return self.spawn_steps(
+                shown,
+                steps,
+                exclusive,
+                env,
+                Some(a.id),
+                Some(self.cfg.host.clone()),
+            );
         }
         if self.cfg.host.is_empty() && !matches!(a.what, Kind::Qgc) {
             return Err(NO_BOX.into());
@@ -790,22 +1076,36 @@ impl Term {
         }
         let host = self.cfg.host.clone();
         let probe = matches!(a.what, Kind::Box(_)).then(|| host.clone());
-        let program = if matches!(a.what, Kind::Box(_)) { self.cfg.ssh.clone() } else { PathBuf::from(program) };
+        let program = if matches!(a.what, Kind::Box(_)) {
+            self.cfg.ssh.clone()
+        } else {
+            PathBuf::from(program)
+        };
         self.spawn(shown, program, args, false, vec![], probe)
     }
 
     /// A finished one-line job that ran nothing (the answer is the line).
-    fn say_done(self: &Arc<Self>, shown: String, msg: String) -> (u64, tokio::task::JoinHandle<()>) {
+    fn say_done(
+        self: &Arc<Self>,
+        shown: String,
+        msg: String,
+    ) -> (u64, tokio::task::JoinHandle<()>) {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let t = now();
         self.bus.job(id, json!({"id": id, "line": shown, "args": [], "state": "exited", "code": 0, "started": t, "finished": t, "exclusive": false}));
-        self.bus.term(json!({"job": id, "s": "cmd", "x": format!("$ {shown}\n")}));
+        self.bus
+            .term(json!({"job": id, "s": "cmd", "x": format!("$ {shown}\n")}));
         self.bus.term(json!({"job": id, "s": "sys", "x": msg}));
         (id, tokio::spawn(async {}))
     }
 
     /// A long-lived local app: own process group, no pipes, nobody waits for it in the request. Its end is not tracked.
-    fn detach(self: &Arc<Self>, shown: String, program: &str, args: Vec<String>) -> Result<(u64, tokio::task::JoinHandle<()>), String> {
+    fn detach(
+        self: &Arc<Self>,
+        shown: String,
+        program: &str,
+        args: Vec<String>,
+    ) -> Result<(u64, tokio::task::JoinHandle<()>), String> {
         use std::os::unix::process::CommandExt;
         let exe = in_path(program, &self.cfg.root).ok_or_else(|| format!("{program} is not installed here (it comes with the pixi env: `pixi run live-view`)"))?;
         let id = self.next.fetch_add(1, Ordering::Relaxed);
@@ -820,9 +1120,17 @@ impl Term {
             .map_err(|e| format!("cannot start {}: {e}", exe.display()))?;
         let (started, pid) = (now(), child.id());
         self.bus.job(id, json!({"id": id, "line": shown, "args": args, "state": "exited", "code": 0, "started": started, "finished": started, "exclusive": false}));
-        self.bus.term(json!({"job": id, "s": "cmd", "x": format!("$ {shown}\n")}));
+        self.bus
+            .term(json!({"job": id, "s": "cmd", "x": format!("$ {shown}\n")}));
         self.bus.term(json!({"job": id, "s": "sys", "x": format!("(started, pid {pid}; it runs on its own, close its window to end it)\n")}));
-        self.bus.log(entry(started, "fleet", "info", "ui.command", format!("terminal: started `{shown}` (pid {pid})"), "ui"));
+        self.bus.log(entry(
+            started,
+            "fleet",
+            "info",
+            "ui.command",
+            format!("terminal: started `{shown}` (pid {pid})"),
+            "ui",
+        ));
         let task = tokio::task::spawn_blocking(move || {
             let mut child = child;
             let _ = child.wait(); // reaps it when the user closes the window
@@ -830,14 +1138,42 @@ impl Term {
         Ok((id, task))
     }
 
-    fn spawn(self: &Arc<Self>, shown: String, program: PathBuf, args: Vec<String>, exclusive: bool, env: Vec<(String, String)>, probe: Option<String>) -> Result<(u64, tokio::task::JoinHandle<()>), String> {
-        self.spawn_steps(shown, vec![Step { title: String::new(), program, args, if_failed: String::new() }], exclusive, env, None, probe)
+    fn spawn(
+        self: &Arc<Self>,
+        shown: String,
+        program: PathBuf,
+        args: Vec<String>,
+        exclusive: bool,
+        env: Vec<(String, String)>,
+        probe: Option<String>,
+    ) -> Result<(u64, tokio::task::JoinHandle<()>), String> {
+        self.spawn_steps(
+            shown,
+            vec![Step {
+                title: String::new(),
+                program,
+                args,
+                if_failed: String::new(),
+            }],
+            exclusive,
+            env,
+            None,
+            probe,
+        )
     }
 
     /// One job made of one or more commands run one after the other; the first one that fails ends the job (its exit
     /// code), and the steps after it never start. A single step prints exactly what a plain command prints. `tag` is the
     /// LIVE id, which the page reads off the job.
-    fn spawn_steps(self: &Arc<Self>, shown: String, steps: Vec<Step>, exclusive: bool, env: Vec<(String, String)>, tag: Option<&'static str>, probe: Option<String>) -> Result<(u64, tokio::task::JoinHandle<()>), String> {
+    fn spawn_steps(
+        self: &Arc<Self>,
+        shown: String,
+        steps: Vec<Step>,
+        exclusive: bool,
+        env: Vec<(String, String)>,
+        tag: Option<&'static str>,
+        probe: Option<String>,
+    ) -> Result<(u64, tokio::task::JoinHandle<()>), String> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let mut steps = steps.into_iter().enumerate();
         let total = steps.len();
@@ -849,11 +1185,25 @@ impl Term {
                     return Err(format!("busy: `{}` is still running — one change to the fleet at a time (wait, or stop it)", r.line));
                 }
             } else if running.values().filter(|r| !r.exclusive).count() >= READ_ONLY_AT_ONCE {
-                return Err(format!("{READ_ONLY_AT_ONCE} commands are already running; stop one first"));
+                return Err(format!(
+                    "{READ_ONLY_AT_ONCE} commands are already running; stop one first"
+                ));
             }
             // a box action first asks the box (in the task, below): nothing is started before it answers
-            let child = if probe.is_some() { None } else { Some(start_step(&first, &self.cfg.root, &env)?) };
-            running.insert(id, Running { pid: child.as_ref().and_then(|c| c.id()).unwrap_or(0), stop: false, exclusive, line: shown.clone() });
+            let child = if probe.is_some() {
+                None
+            } else {
+                Some(start_step(&first, &self.cfg.root, &env)?)
+            };
+            running.insert(
+                id,
+                Running {
+                    pid: child.as_ref().and_then(|c| c.id()).unwrap_or(0),
+                    stop: false,
+                    exclusive,
+                    line: shown.clone(),
+                },
+            );
             child
         };
         let started = now();
@@ -868,8 +1218,16 @@ impl Term {
             }
         };
         self.bus.job(id, job("running", None, None));
-        self.bus.term(json!({"job": id, "s": "cmd", "x": format!("$ {shown}\n")}));
-        self.bus.log(entry(started, "fleet", "info", "ui.command", format!("terminal: $ {shown}"), "ui"));
+        self.bus
+            .term(json!({"job": id, "s": "cmd", "x": format!("$ {shown}\n")}));
+        self.bus.log(entry(
+            started,
+            "fleet",
+            "info",
+            "ui.command",
+            format!("terminal: $ {shown}"),
+            "ui",
+        ));
 
         let me = self.clone();
         let task = tokio::spawn(async move {
@@ -895,9 +1253,15 @@ impl Term {
                 };
                 let Some(child) = child else {
                     // Stop came while no process ran (the box was being asked, or between two steps).
-                    bus.term(json!({"job": id, "s": "sys", "x": "(stopped before this step started)
-"}));
-                    (state, code, note) = ("stopped", None, "stopped before it ran to its end".to_string());
+                    bus.term(
+                        json!({"job": id, "s": "sys", "x": "(stopped before this step started)
+"}),
+                    );
+                    (state, code, note) = (
+                        "stopped",
+                        None,
+                        "stopped before it ran to its end".to_string(),
+                    );
                     break;
                 };
                 let status = match child {
@@ -907,7 +1271,12 @@ impl Term {
                         let e = err.map(|e| tokio::spawn(pump(e, bus.clone(), id, "err")));
                         let status = c.wait().await;
                         // The leader is gone: its pid may be given to another process, so nobody signals it any more.
-                        if let Some(r) = me.running.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&id) {
+                        if let Some(r) = me
+                            .running
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .get_mut(&id)
+                        {
                             r.pid = 0;
                         }
                         for h in [o, e].into_iter().flatten() {
@@ -936,19 +1305,36 @@ impl Term {
                     bus.term(json!({"job": id, "s": "err", "x": format!("STEP {} OF {total} FAILED ({}): {note}. {}\n", n + 1, step.title, step.if_failed)}));
                 }
             }
-            me.running.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+            me.running
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&id);
             let fin = now();
-            bus.term(json!({"job": id, "s": "sys", "x": format!("({note} · {:.1} s)\n", fin - started)}));
+            bus.term(
+                json!({"job": id, "s": "sys", "x": format!("({note} · {:.1} s)\n", fin - started)}),
+            );
             bus.job(id, job(state, code, Some(fin)));
             let level = if code == Some(0) { "info" } else { "warn" };
-            bus.log(entry(fin, "fleet", level, "ui.command", format!("terminal: `{shown}` ended, {note}"), "ui"));
+            bus.log(entry(
+                fin,
+                "fleet",
+                level,
+                "ui.command",
+                format!("terminal: `{shown}` ended, {note}"),
+                "ui",
+            ));
         });
         Ok((id, task))
     }
 
     /// Starts a step of a job and records its pid, unless Stop was asked meanwhile (then `None`). The check and the
     /// start are one step under the lock, so a Stop is never lost between them.
-    fn start_unless_stopped(&self, id: u64, step: &Step, env: &[(String, String)]) -> Option<Result<tokio::process::Child, String>> {
+    fn start_unless_stopped(
+        &self,
+        id: u64,
+        step: &Step,
+        env: &[(String, String)],
+    ) -> Option<Result<tokio::process::Child, String>> {
         let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
         let r = running.get_mut(&id)?;
         if r.stop {
@@ -968,7 +1354,10 @@ impl Term {
     pub fn stop(&self, job: Option<u64>) -> Vec<u64> {
         let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
         let mut stopped = Vec::new();
-        for (id, r) in running.iter_mut().filter(|(id, _)| job.is_none_or(|j| j == **id)) {
+        for (id, r) in running
+            .iter_mut()
+            .filter(|(id, _)| job.is_none_or(|j| j == **id))
+        {
             r.stop = true;
             if r.pid > 0 {
                 signal_group(r.pid);
@@ -977,7 +1366,6 @@ impl Term {
         }
         stopped
     }
-
 }
 
 #[cfg(test)]
@@ -989,7 +1377,10 @@ mod tests {
     }
 
     fn nodes() -> Vec<String> {
-        ["hub-beach", "hub-hill", "d1", "d2", "d3", "d4"].iter().map(|s| s.to_string()).collect()
+        ["hub-beach", "hub-hill", "d1", "d2", "d3", "d4"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect()
     }
 
     fn ok(line: &str) -> Parsed {
@@ -997,7 +1388,9 @@ mod tests {
     }
 
     fn refused(line: &str) -> String {
-        parse(line, &root(), &nodes()).err().unwrap_or_else(|| panic!("{line} must be refused"))
+        parse(line, &root(), &nodes())
+            .err()
+            .unwrap_or_else(|| panic!("{line} must be refused"))
     }
 
     #[test]
@@ -1007,10 +1400,22 @@ mod tests {
             assert_eq!(got.args.join(" "), p.line);
             assert!(got.exclusive, "{} changes the fleet", p.id);
         }
-        assert_eq!(ok("rii status"), Parsed { args: vec!["status".into()], exclusive: false });
+        assert_eq!(
+            ok("rii status"),
+            Parsed {
+                args: vec!["status".into()],
+                exclusive: false
+            }
+        );
         assert_eq!(ok("pixi run rii rollouts 3").args, ["rollouts", "3"]);
-        assert_eq!(ok("rollout payloads/brain-v2 --wind=-4,-3 --gust 1.5 --waves 1,3").args[2], "--wind=-4,-3");
-        assert_eq!(ok("rollout payloads/brain-v2 --wind -4,-3").args, ["rollout", "payloads/brain-v2", "--wind", "-4,-3"]);
+        assert_eq!(
+            ok("rollout payloads/brain-v2 --wind=-4,-3 --gust 1.5 --waves 1,3").args[2],
+            "--wind=-4,-3"
+        );
+        assert_eq!(
+            ok("rollout payloads/brain-v2 --wind -4,-3").args,
+            ["rollout", "payloads/brain-v2", "--wind", "-4,-3"]
+        );
         assert!(!ok("logs --node d1 -f").exclusive);
         assert!(ok("dock --node d2 off").exclusive);
         assert!(ok("run payloads/brain-v1 --node all").exclusive);
@@ -1027,19 +1432,33 @@ mod tests {
         assert!(ok("rii set all reserve=0.25 threshold=0.6 stagger_s=default").exclusive);
         assert_eq!(ok("cmd d2 hold").args, ["cmd", "d2", "hold"]);
         assert!(ok("cmd all return").exclusive);
-        assert_eq!(ok("cmd d1 land-here --yes").args, ["cmd", "d1", "land-here", "--yes"]);
+        assert_eq!(
+            ok("cmd d1 land-here --yes").args,
+            ["cmd", "d1", "land-here", "--yes"]
+        );
         // Bad lines, each with its reason.
         assert!(refused("set d9 agl=75").contains("no device"));
-        assert!(refused("set hub-beach").contains("needs a parameter") || refused("set hub-beach").contains("parameter"));
+        assert!(
+            refused("set hub-beach").contains("needs a parameter")
+                || refused("set hub-beach").contains("parameter")
+        );
         assert!(refused("set d1").contains("parameter"));
         assert!(refused("set d1 altitude=75").contains("not a parameter"));
-        assert!(refused("set d1 agl=high").to_lowercase().contains("number") || refused("set d1 agl=high").contains("agl"));
-        assert!(refused("set d1 agl").contains("name=value") || refused("set d1 agl").contains("agl"));
+        assert!(
+            refused("set d1 agl=high").to_lowercase().contains("number")
+                || refused("set d1 agl=high").contains("agl")
+        );
+        assert!(
+            refused("set d1 agl").contains("name=value") || refused("set d1 agl").contains("agl")
+        );
         assert!(refused("set d1 agl=75;speed=9").contains("no shell"));
         assert!(refused("cmd d1 explode").contains("command"));
         assert!(refused("cmd d1").contains("command"));
         assert!(refused("cmd d1 hold --force").contains("not a flag"));
-        assert!(refused("cmd d1 land-here").contains("--yes"), "land-here needs the second click in the terminal too");
+        assert!(
+            refused("cmd d1 land-here").contains("--yes"),
+            "land-here needs the second click in the terminal too"
+        );
         assert!(refused("cmd d1 hold extra").contains("too many"));
         let many = format!("set d1 {}", ["agl=60"; 12].join(" "));
         assert!(refused(&many).contains("too many"));
@@ -1047,14 +1466,28 @@ mod tests {
 
     #[test]
     fn the_box_offers_only_its_own_steps_and_they_pass_as_they_are() {
-        let box_nodes: Vec<String> = ["hub-beach", "hub-hill", "d2", "d3", "d4"].iter().map(|s| s.to_string()).collect();
+        let box_nodes: Vec<String> = ["hub-beach", "hub-hill", "d2", "d3", "d4"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         assert_eq!(BOX_PRESETS.len(), 4);
         for p in BOX_PRESETS {
-            let got = parse(p.line, &root(), &box_nodes).unwrap_or_else(|e| panic!("{}: {e}", p.line));
+            let got =
+                parse(p.line, &root(), &box_nodes).unwrap_or_else(|e| panic!("{}: {e}", p.line));
             assert_eq!(got.args.join(" "), p.line);
-            assert!(got.exclusive && ["direct", "rollout"].contains(&p.kind), "{}", p.id);
+            assert!(
+                got.exclusive && ["direct", "rollout"].contains(&p.kind),
+                "{}",
+                p.id
+            );
             assert_eq!(p.line.starts_with("run "), p.kind == "direct", "{}", p.id);
-            assert!(p.line.contains("payloads/brain-px4-demo") && !p.line.contains("brain-v") && !p.line.contains("--model"), "{}", p.id);
+            assert!(
+                p.line.contains("payloads/brain-px4-demo")
+                    && !p.line.contains("brain-v")
+                    && !p.line.contains("--model"),
+                "{}",
+                p.id
+            );
             // the demo releases declare their own waves (`waves = [1, 2]` in their pixi.toml): none is passed here
             assert!(!p.line.contains("--waves"), "{}", p.id);
             box_guard(Profile::Box, &got.args).unwrap();
@@ -1063,10 +1496,18 @@ mod tests {
         }
         for l in PRESETS {
             let got = parse(l.line, &root(), &nodes()).unwrap();
-            assert!(box_guard(Profile::Box, &got.args).is_err(), "{} must be refused on the box", l.id);
+            assert!(
+                box_guard(Profile::Box, &got.args).is_err(),
+                "{} must be refused on the box",
+                l.id
+            );
             assert!(box_guard(Profile::Local, &got.args).is_ok());
         }
-        assert!(box_guard(Profile::Box, &["rollout".into(), "./payloads/brain-v2".into()]).is_err());
+        assert!(box_guard(
+            Profile::Box,
+            &["rollout".into(), "./payloads/brain-v2".into()]
+        )
+        .is_err());
         assert!(box_guard(Profile::Box, &["status".into()]).is_ok());
         assert_eq!(Profile::Box.presets().len(), 4);
         assert_eq!(Profile::Local.presets().len(), PRESETS.len());
@@ -1078,35 +1519,97 @@ mod tests {
         assert_eq!(ids, ["box-setup", "box-high", "box-bad", "box-sky"]);
         let flags = "--skip-preflight --wind=0,0 --gust 0";
         let want = [
-            ("Set-up", "direct", None, "run payloads/brain-px4-demo --node d2 --node d3 --node d4".to_string()),
-            ("Rollout", "rollout", Some("GREEN"), format!("rollout payloads/brain-px4-demo-high {flags}")),
-            ("Rollout", "rollout", Some("ROLLED-BACK"), format!("rollout payloads/brain-px4-demo-bad {flags}")),
-            ("Rollout", "rollout", Some("ROLLED-BACK"), format!("rollout payloads/brain-px4-demo-sky {flags}")),
+            (
+                "Set-up",
+                "direct",
+                None,
+                "run payloads/brain-px4-demo --node d2 --node d3 --node d4".to_string(),
+            ),
+            (
+                "Rollout",
+                "rollout",
+                Some("GREEN"),
+                format!("rollout payloads/brain-px4-demo-high {flags}"),
+            ),
+            (
+                "Rollout",
+                "rollout",
+                Some("ROLLED-BACK"),
+                format!("rollout payloads/brain-px4-demo-bad {flags}"),
+            ),
+            (
+                "Rollout",
+                "rollout",
+                Some("ROLLED-BACK"),
+                format!("rollout payloads/brain-px4-demo-sky {flags}"),
+            ),
         ];
         for (p, (group, kind, expect, line)) in BOX_PRESETS.iter().zip(want) {
-            assert_eq!((p.group, p.kind, p.expect, p.line), (group, kind, expect, line.as_str()), "{}", p.id);
+            assert_eq!(
+                (p.group, p.kind, p.expect, p.line),
+                (group, kind, expect, line.as_str()),
+                "{}",
+                p.id
+            );
         }
         // only the set-up is a sequence; its rii step is the preset line
-        assert_eq!(BOX_PRESETS.iter().filter_map(|p| p.action).collect::<Vec<_>>(), [SETUP_ID]);
-        assert_eq!(format!("run {}", SETUP_RUN[1..].join(" ")), BOX_PRESETS[0].line);
+        assert_eq!(
+            BOX_PRESETS
+                .iter()
+                .filter_map(|p| p.action)
+                .collect::<Vec<_>>(),
+            [SETUP_ID]
+        );
+        assert_eq!(
+            format!("run {}", SETUP_RUN[1..].join(" ")),
+            BOX_PRESETS[0].line
+        );
         assert_eq!(SETUP_RUN.join(" "), BOX_PRESETS[0].line);
         // the tooltips carry the measured durations and the honest word for E
-        assert!(BOX_PRESETS[0].tip.contains("2 min") && BOX_PRESETS[0].tip.contains("home") && BOX_PRESETS[0].tip.contains("resume"));
+        assert!(
+            BOX_PRESETS[0].tip.contains("2 min")
+                && BOX_PRESETS[0].tip.contains("home")
+                && BOX_PRESETS[0].tip.contains("resume")
+        );
         assert!(BOX_PRESETS[1].tip.contains("8-11 min"));
-        assert!(BOX_PRESETS[2].tip.contains("2 min") && BOX_PRESETS[2].tip.contains("5 min") && BOX_PRESETS[2].tip.contains("d3 and d4"));
-        assert!(BOX_PRESETS[3].tip.contains("PROBABLE red") && BOX_PRESETS[3].tip.contains("8.5 min"));
+        assert!(
+            BOX_PRESETS[2].tip.contains("2 min")
+                && BOX_PRESETS[2].tip.contains("5 min")
+                && BOX_PRESETS[2].tip.contains("d3 and d4")
+        );
+        assert!(
+            BOX_PRESETS[3].tip.contains("PROBABLE red") && BOX_PRESETS[3].tip.contains("8.5 min")
+        );
         // the guard still holds: the box takes only brain-px4*
         let a = |l: &str| ok(l).args;
-        assert!(box_guard(Profile::Box, &a("rollout payloads/brain-px4-demo-sky --skip-preflight")).is_ok());
+        assert!(box_guard(
+            Profile::Box,
+            &a("rollout payloads/brain-px4-demo-sky --skip-preflight")
+        )
+        .is_ok());
         assert!(box_guard(Profile::Box, &a("run payloads/brain-v1 --node d2")).is_err());
         assert!(box_guard(Profile::Box, &a("rollout payloads/brain-v2 --waves 1,3")).is_err());
     }
 
     #[test]
     fn the_box_takes_only_a_brain_px4_project_whatever_the_word_looks_like() {
-        let guard = |l: &str| box_guard(Profile::Box, &l.split_whitespace().map(String::from).collect::<Vec<_>>());
+        let guard = |l: &str| {
+            box_guard(
+                Profile::Box,
+                &l.split_whitespace().map(String::from).collect::<Vec<_>>(),
+            )
+        };
         // a word without a slash is a project too: the repository root and the folder of all payloads are not releases
-        for bad in ["rollout .", "rollout payloads", "run payloads --node d2", "preflight .", "preflight payloads/brain-v2 --seeds 1-3", "rollout payloads/brain-px4-demo --model payloads/models/x.toml", "rollout --model=payloads/models/x.toml payloads/brain-px4-demo", "rollout payloads/brain-px4-demo-sky ../x"] {
+        for bad in [
+            "rollout .",
+            "rollout payloads",
+            "run payloads --node d2",
+            "preflight .",
+            "preflight payloads/brain-v2 --seeds 1-3",
+            "rollout payloads/brain-px4-demo --model payloads/models/x.toml",
+            "rollout --model=payloads/models/x.toml payloads/brain-px4-demo",
+            "rollout payloads/brain-px4-demo-sky ../x",
+        ] {
             assert!(guard(bad).is_err(), "{bad}");
         }
         for good in [
@@ -1121,33 +1624,93 @@ mod tests {
         ] {
             assert!(guard(good).is_ok(), "{good}");
         }
-        assert!(box_guard(Profile::Local, &["rollout".into(), ".".into()]).is_ok(), "only the box is guarded");
+        assert!(
+            box_guard(Profile::Local, &["rollout".into(), ".".into()]).is_ok(),
+            "only the box is guarded"
+        );
     }
 
     #[test]
     fn the_flight_commands_are_fixed_actions() {
-        let by = |id: &str| LIVE.iter().find(|a| a.id == id).unwrap_or_else(|| panic!("no {id}"));
-        let fleet: Vec<(&str, &str)> = LIVE.iter().filter_map(|a| if let Kind::Fleet(c) = a.what { Some((a.id, c)) } else { None }).collect();
-        assert_eq!(fleet, [("fleet-home", "home"), ("fleet-resume", "resume"), ("fleet-status", "status"), ("fleet-release-1", "release 1"), ("fleet-take-1", "take 1")]);
+        let by = |id: &str| {
+            LIVE.iter()
+                .find(|a| a.id == id)
+                .unwrap_or_else(|| panic!("no {id}"))
+        };
+        let fleet: Vec<(&str, &str)> = LIVE
+            .iter()
+            .filter_map(|a| {
+                if let Kind::Fleet(c) = a.what {
+                    Some((a.id, c))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(
+            fleet,
+            [
+                ("fleet-home", "home"),
+                ("fleet-resume", "resume"),
+                ("fleet-status", "status"),
+                ("fleet-release-1", "release 1"),
+                ("fleet-take-1", "take 1")
+            ]
+        );
         for a in LIVE {
-            assert_eq!(a.confirm, ["fleet-release-1", "fleet-take-1"].contains(&a.id), "{}", a.id);
+            assert_eq!(
+                a.confirm,
+                ["fleet-release-1", "fleet-take-1"].contains(&a.id),
+                "{}",
+                a.id
+            );
             assert_eq!(a.available(Profile::Local), !a.what.box_only(), "{}", a.id);
             assert!(a.available(Profile::Box));
         }
         for id in ["fleet-release-1", "fleet-take-1"] {
             let t = by(id).tip;
-            assert!(t.contains("landed and is disarmed") && t.contains("Never flown on the real box yet") && t.contains("second click"), "{id}");
+            assert!(
+                t.contains("landed and is disarmed")
+                    && t.contains("Never flown on the real box yet")
+                    && t.contains("second click"),
+                "{id}"
+            );
         }
         // the argument words are plain constants, no shell syntax
         for (_, c) in fleet {
-            assert!(c.chars().all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == ' '));
+            assert!(c
+                .chars()
+                .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == ' '));
         }
-        let (shown, steps, excl) = fleet_steps(Kind::Setup, Path::new("S/fleet-box.sh"), Path::new("R/rii"));
+        let (shown, steps, excl) =
+            fleet_steps(Kind::Setup, Path::new("S/fleet-box.sh"), Path::new("R/rii"));
         assert!(excl && shown.starts_with("set-up A:"));
         let lines: Vec<String> = steps.iter().map(Step::shown).collect();
-        assert_eq!(lines, ["scripts/fleet-box.sh home", "rii run payloads/brain-px4-demo --node d2 --node d3 --node d4", "scripts/fleet-box.sh resume"]);
-        assert!(!fleet_steps(Kind::Fleet("status"), Path::new("S/fleet-box.sh"), Path::new("R/rii")).2, "status only looks");
-        assert!(fleet_steps(Kind::Fleet("take 1"), Path::new("S/fleet-box.sh"), Path::new("R/rii")).2);
+        assert_eq!(
+            lines,
+            [
+                "scripts/fleet-box.sh home",
+                "rii run payloads/brain-px4-demo --node d2 --node d3 --node d4",
+                "scripts/fleet-box.sh resume"
+            ]
+        );
+        assert!(
+            !fleet_steps(
+                Kind::Fleet("status"),
+                Path::new("S/fleet-box.sh"),
+                Path::new("R/rii")
+            )
+            .2,
+            "status only looks"
+        );
+        assert!(
+            fleet_steps(
+                Kind::Fleet("take 1"),
+                Path::new("S/fleet-box.sh"),
+                Path::new("R/rii")
+            )
+            .2
+        );
     }
 
     #[test]
@@ -1163,12 +1726,18 @@ mod tests {
     /// to answer that and exit) until that works: nothing holds it open after that, and nothing new can, the writer is closed.
     fn script(path: &Path, body: &str) {
         use std::os::unix::fs::PermissionsExt;
-        let body = body.replacen("#!/bin/sh\n", "#!/bin/sh\n[ \"$1\" = --ready ] && exit 0\n", 1);
+        let body = body.replacen(
+            "#!/bin/sh\n",
+            "#!/bin/sh\n[ \"$1\" = --ready ] && exit 0\n",
+            1,
+        );
         std::fs::write(path, body).unwrap();
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
         for _ in 0..2000 {
             match std::process::Command::new(path).arg("--ready").output() {
-                Err(e) if e.raw_os_error() == Some(26) => std::thread::sleep(std::time::Duration::from_millis(5)),
+                Err(e) if e.raw_os_error() == Some(26) => {
+                    std::thread::sleep(std::time::Duration::from_millis(5))
+                }
                 r => {
                     r.unwrap();
                     return;
@@ -1187,20 +1756,44 @@ mod tests {
         let body = format!("#!/bin/sh\necho \"$*\" >> '{d}/calls'\necho \"box says $*\"\ncase \"$1\" in home) exit {home};; resume) exit {resume};; esac\nexit 0\n", d = dir.display());
         script(&box_script, &body);
         let rii = dir.join("rii");
-        script(&rii, &format!("#!/bin/sh\necho \"rii $*\" >> '{d}/calls'\necho \"rii got $*\"\nexit {run}\n", d = dir.display()));
+        script(
+            &rii,
+            &format!(
+                "#!/bin/sh\necho \"rii $*\" >> '{d}/calls'\necho \"rii got $*\"\nexit {run}\n",
+                d = dir.display()
+            ),
+        );
         let ssh = dir.join("ssh");
         script(&ssh, "#!/bin/sh\nexit 0\n"); // the box answers
         let bus = Arc::new(Bus::new(json!({})));
-        let cfg = TermCfg { rii, root: root(), profile: Profile::Box, env: vec![], nodes: nodes(), box_script, ssh, host: "test-box".into() };
+        let cfg = TermCfg {
+            rii,
+            root: root(),
+            profile: Profile::Box,
+            env: vec![],
+            nodes: nodes(),
+            box_script,
+            ssh,
+            host: "test-box".into(),
+        };
         (dir, Arc::new(Term::new(cfg, bus.clone())), bus)
     }
 
     fn calls(dir: &Path) -> Vec<String> {
-        std::fs::read_to_string(dir.join("calls")).unwrap_or_default().lines().map(String::from).collect()
+        std::fs::read_to_string(dir.join("calls"))
+            .unwrap_or_default()
+            .lines()
+            .map(String::from)
+            .collect()
     }
 
     fn transcript(bus: &Bus) -> String {
-        bus.read(|s| s.term.iter().map(|c| c["x"].as_str().unwrap().to_string()).collect())
+        bus.read(|s| {
+            s.term
+                .iter()
+                .map(|c| c["x"].as_str().unwrap().to_string())
+                .collect()
+        })
     }
 
     #[tokio::test]
@@ -1209,8 +1802,15 @@ mod tests {
         std::fs::remove_file(dir.join("rii")).unwrap();
         let e = term.start("status").unwrap_err();
         assert_eq!(e, RII_NOT_BUILT);
-        assert!(e.contains("pixi run cargo build --release --manifest-path fleet/Cargo.toml -p rii") && !e.contains("os error"), "{e}");
-        assert!(term.start("ls").unwrap_err().contains("unknown subcommand"), "a bad line says what is wrong with it first");
+        assert!(
+            e.contains("pixi run cargo build --release --manifest-path fleet/Cargo.toml -p rii")
+                && !e.contains("os error"),
+            "{e}"
+        );
+        assert!(
+            term.start("ls").unwrap_err().contains("unknown subcommand"),
+            "a bad line says what is wrong with it first"
+        );
         // the set-up runs rii in its second step: it must not send the drones home and fail afterwards
         assert_eq!(term.start_live(SETUP_ID, false).unwrap_err(), RII_NOT_BUILT);
         assert!(calls(&dir).is_empty(), "nothing ran: {:?}", calls(&dir));
@@ -1219,7 +1819,12 @@ mod tests {
         t.await.unwrap();
         assert_eq!(calls(&dir), ["status"]);
         // if it vanishes after the check, the start says the same
-        let step = Step { title: String::new(), program: dir.join("rii"), args: vec![], if_failed: String::new() };
+        let step = Step {
+            title: String::new(),
+            program: dir.join("rii"),
+            args: vec![],
+            if_failed: String::new(),
+        };
         assert_eq!(start_step(&step, &dir, &[]).unwrap_err(), RII_NOT_BUILT);
         assert!(rii_missing(&dir.join("rii")).is_some() && rii_missing(&dir.join("ssh")).is_none());
         let _ = std::fs::remove_dir_all(&dir);
@@ -1230,13 +1835,33 @@ mod tests {
         let (dir, term, bus) = stub("ok", 0, 0, 0);
         let (id, task) = term.start_live(SETUP_ID, false).unwrap();
         task.await.unwrap();
-        assert_eq!(calls(&dir), ["home", "rii run payloads/brain-px4-demo --node d2 --node d3 --node d4", "resume"]);
+        assert_eq!(
+            calls(&dir),
+            [
+                "home",
+                "rii run payloads/brain-px4-demo --node d2 --node d3 --node d4",
+                "resume"
+            ]
+        );
         let t = transcript(&bus);
-        assert!(t.contains("step 1 of 3: home") && t.contains("step 2 of 3") && t.contains("step 3 of 3: resume"), "{t}");
-        assert!(t.contains("box says home") && t.contains("rii got run payloads/brain-px4-demo") && t.contains("box says resume"), "{t}");
+        assert!(
+            t.contains("step 1 of 3: home")
+                && t.contains("step 2 of 3")
+                && t.contains("step 3 of 3: resume"),
+            "{t}"
+        );
+        assert!(
+            t.contains("box says home")
+                && t.contains("rii got run payloads/brain-px4-demo")
+                && t.contains("box says resume"),
+            "{t}"
+        );
         assert!(!t.contains("FAILED"), "{t}");
         let j = bus.read(|s| s.jobs[&id].clone());
-        assert_eq!((j["state"].as_str(), j["code"].as_i64(), j["live"].as_str()), (Some("exited"), Some(0), Some(SETUP_ID)));
+        assert_eq!(
+            (j["state"].as_str(), j["code"].as_i64(), j["live"].as_str()),
+            (Some("exited"), Some(0), Some(SETUP_ID))
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1248,32 +1873,61 @@ mod tests {
         task.await.unwrap();
         assert_eq!(calls(&dir), ["home"]);
         let t = transcript(&bus);
-        assert!(t.contains("STEP 1 OF 3 FAILED (home)") && t.contains("Nothing was installed") && t.contains("resume patrol"), "{t}");
+        assert!(
+            t.contains("STEP 1 OF 3 FAILED (home)")
+                && t.contains("Nothing was installed")
+                && t.contains("resume patrol"),
+            "{t}"
+        );
         assert_eq!(bus.read(|s| s.jobs[&id]["code"].as_i64()), Some(3));
         let _ = std::fs::remove_dir_all(&dir);
         // rii run fails: no resume, and the page is told the drones are still standing down
         let (dir, term, bus) = stub("run", 0, 7, 0);
         let (id, task) = term.start_live(SETUP_ID, false).unwrap();
         task.await.unwrap();
-        assert_eq!(calls(&dir), ["home", "rii run payloads/brain-px4-demo --node d2 --node d3 --node d4"]);
+        assert_eq!(
+            calls(&dir),
+            [
+                "home",
+                "rii run payloads/brain-px4-demo --node d2 --node d3 --node d4"
+            ]
+        );
         let t = transcript(&bus);
-        assert!(t.contains("STEP 2 OF 3 FAILED") && t.contains("still standing down") && t.contains("resume patrol"), "{t}");
+        assert!(
+            t.contains("STEP 2 OF 3 FAILED")
+                && t.contains("still standing down")
+                && t.contains("resume patrol"),
+            "{t}"
+        );
         assert!(!t.contains("step 3 of 3"), "{t}");
-        assert_eq!((bus.read(|s| s.jobs[&id]["code"].as_i64()), bus.read(|s| s.jobs[&id]["state"].as_str().map(String::from))), (Some(7), Some("exited".into())));
+        assert_eq!(
+            (
+                bus.read(|s| s.jobs[&id]["code"].as_i64()),
+                bus.read(|s| s.jobs[&id]["state"].as_str().map(String::from))
+            ),
+            (Some(7), Some("exited".into()))
+        );
         let _ = std::fs::remove_dir_all(&dir);
         // resume fails
         let (dir, term, bus) = stub("resume", 0, 0, 5);
         let (_, task) = term.start_live(SETUP_ID, false).unwrap();
         task.await.unwrap();
         assert_eq!(calls(&dir).len(), 3);
-        assert!(transcript(&bus).contains("STEP 3 OF 3 FAILED") && transcript(&bus).contains("still standing down"));
+        assert!(
+            transcript(&bus).contains("STEP 3 OF 3 FAILED")
+                && transcript(&bus).contains("still standing down")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn the_flight_commands_run_fixed_words_and_the_drone_1_ones_need_the_second_click() {
         let (dir, term, bus) = stub("cmds", 0, 0, 0);
-        for (id, word) in [("fleet-home", "home"), ("fleet-resume", "resume"), ("fleet-status", "status")] {
+        for (id, word) in [
+            ("fleet-home", "home"),
+            ("fleet-resume", "resume"),
+            ("fleet-status", "status"),
+        ] {
             let (_, t) = term.start_live(id, false).unwrap();
             t.await.unwrap();
             assert_eq!(calls(&dir).last().unwrap(), word);
@@ -1288,13 +1942,31 @@ mod tests {
         let (_, t) = term.start_live("fleet-take-1", true).unwrap();
         t.await.unwrap();
         assert_eq!(&calls(&dir)[3..], ["release 1", "take 1"]);
-        assert!(term.start_live("fleet-nope", true).unwrap_err().contains("no live action"));
+        assert!(term
+            .start_live("fleet-nope", true)
+            .unwrap_err()
+            .contains("no live action"));
         assert!(transcript(&bus).contains("$ scripts/fleet-box.sh release 1"));
         let _ = std::fs::remove_dir_all(&dir);
         // the local mission control never offers them
         let bus = Arc::new(Bus::new(json!({})));
-        let local = Arc::new(Term::new(TermCfg { rii: PathBuf::from("/nonexistent/rii"), root: root(), profile: Profile::Local, env: vec![], nodes: nodes(), box_script: PathBuf::from("/nonexistent/fleet-box.sh"), ssh: PathBuf::from("/nonexistent/ssh"), host: String::new() }, bus));
-        assert!(local.start_live("fleet-home", true).unwrap_err().contains("only offered by mission control of the box"));
+        let local = Arc::new(Term::new(
+            TermCfg {
+                rii: PathBuf::from("/nonexistent/rii"),
+                root: root(),
+                profile: Profile::Local,
+                env: vec![],
+                nodes: nodes(),
+                box_script: PathBuf::from("/nonexistent/fleet-box.sh"),
+                ssh: PathBuf::from("/nonexistent/ssh"),
+                host: String::new(),
+            },
+            bus,
+        ));
+        assert!(local
+            .start_live("fleet-home", true)
+            .unwrap_err()
+            .contains("only offered by mission control of the box"));
         assert!(local.start_live(SETUP_ID, true).is_err());
     }
 
@@ -1307,9 +1979,17 @@ mod tests {
             let t0 = std::time::Instant::now();
             let (job, task) = term.start_live(id, false).unwrap();
             task.await.unwrap();
-            assert!(t0.elapsed() < std::time::Duration::from_secs(10), "{id}: {:?}", t0.elapsed());
+            assert!(
+                t0.elapsed() < std::time::Duration::from_secs(10),
+                "{id}: {:?}",
+                t0.elapsed()
+            );
             let j = bus.read(|s| s.jobs[&job].clone());
-            assert_eq!((j["state"].as_str(), j["code"].as_i64()), (Some("exited"), Some(255)), "{id}");
+            assert_eq!(
+                (j["state"].as_str(), j["code"].as_i64()),
+                (Some("exited"), Some(255)),
+                "{id}"
+            );
         }
         let t = transcript(&bus);
         let want = "the box does not answer over ssh: run \"ssh test-box true\" in a terminal and pass the login check";
@@ -1321,51 +2001,86 @@ mod tests {
     /// Is this process alive (a zombie is not)?
     fn alive(pid: u32) -> bool {
         // `ps`, not /proc: macOS has no /proc.
-        let out = std::process::Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().expect("ps runs");
+        let out = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .expect("ps runs");
         out.status.success() && !String::from_utf8_lossy(&out.stdout).trim().starts_with('Z')
     }
 
     #[tokio::test]
-    async fn stop_ends_the_whole_process_group_and_a_job_that_asks_the_box_is_stopped_before_it_runs() {
+    async fn stop_ends_the_whole_process_group_and_a_job_that_asks_the_box_is_stopped_before_it_runs(
+    ) {
         use std::time::{Duration, Instant};
         // A script that starts a long child of its own and waits for it: Stop must reach the child too.
         let (dir, term, bus) = stub("stop", 0, 0, 0);
-        script(&dir.join("fleet-box.sh"), &format!("#!/bin/sh
+        script(
+            &dir.join("fleet-box.sh"),
+            &format!(
+                "#!/bin/sh
 sleep 300 &
 echo $! > '{d}/gc'
 wait
-", d = dir.display()));
+",
+                d = dir.display()
+            ),
+        );
         let (id, task) = term.start_live("fleet-home", false).unwrap();
         let t0 = Instant::now();
         let gc = loop {
-            if let Some(p) = std::fs::read_to_string(dir.join("gc")).ok().and_then(|s| s.trim().parse::<u32>().ok()) {
+            if let Some(p) = std::fs::read_to_string(dir.join("gc"))
+                .ok()
+                .and_then(|s| s.trim().parse::<u32>().ok())
+            {
                 break p;
             }
-            assert!(t0.elapsed() < Duration::from_secs(10), "the script did not start");
+            assert!(
+                t0.elapsed() < Duration::from_secs(10),
+                "the script did not start"
+            );
             tokio::time::sleep(Duration::from_millis(50)).await;
         };
         assert!(alive(gc));
         assert_eq!(term.stop(Some(id)), [id]);
-        tokio::time::timeout(Duration::from_secs(10), task).await.expect("the job ends").unwrap();
+        tokio::time::timeout(Duration::from_secs(10), task)
+            .await
+            .expect("the job ends")
+            .unwrap();
         let t1 = Instant::now();
         while alive(gc) && t1.elapsed() < Duration::from_secs(5) {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert!(!alive(gc), "what the script started is stopped with it");
-        assert_eq!(bus.read(|s| s.jobs[&id]["state"].as_str().map(String::from)), Some("stopped".into()));
+        assert_eq!(
+            bus.read(|s| s.jobs[&id]["state"].as_str().map(String::from)),
+            Some("stopped".into())
+        );
         let _ = std::fs::remove_dir_all(&dir);
 
         // A box action is asking the box (no process of the job to signal yet, pid 0): the stop is not lost.
         let (dir, term, bus) = stub("stopprobe", 0, 0, 0);
-        script(&dir.join("ssh"), "#!/bin/sh
+        script(
+            &dir.join("ssh"),
+            "#!/bin/sh
 exec sleep 1
-");
+",
+        );
         let (id, task) = term.start_live("fleet-home", false).unwrap();
-        assert_eq!(term.stop(Some(id)), [id], "a job whose process has not started is stopped too");
+        assert_eq!(
+            term.stop(Some(id)),
+            [id],
+            "a job whose process has not started is stopped too"
+        );
         task.await.unwrap();
         assert!(calls(&dir).is_empty(), "nothing ran: {:?}", calls(&dir));
-        assert_eq!(bus.read(|s| s.jobs[&id]["state"].as_str().map(String::from)), Some("stopped".into()));
-        assert!(term.stop(None).is_empty(), "a finished job is not there to stop");
+        assert_eq!(
+            bus.read(|s| s.jobs[&id]["state"].as_str().map(String::from)),
+            Some("stopped".into())
+        );
+        assert!(
+            term.stop(None).is_empty(),
+            "a finished job is not there to stop"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1376,8 +2091,14 @@ exec sleep 1
         script(&dir.join("fleet-box.sh"), "#!/bin/sh\nsleep 1\n");
         let (_, first) = term.start_live("fleet-home", false).unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        assert!(term.start_live("fleet-resume", false).unwrap_err().starts_with("busy:"));
-        assert!(term.start("rollout payloads/brain-px4-demo-high --skip-preflight --wind=0,0 --gust 0").unwrap_err().starts_with("busy:"));
+        assert!(term
+            .start_live("fleet-resume", false)
+            .unwrap_err()
+            .starts_with("busy:"));
+        assert!(term
+            .start("rollout payloads/brain-px4-demo-high --skip-preflight --wind=0,0 --gust 0")
+            .unwrap_err()
+            .starts_with("busy:"));
         let (_, look) = term.start_live("fleet-status", false).unwrap();
         look.await.unwrap();
         first.await.unwrap();
@@ -1389,7 +2110,9 @@ exec sleep 1
         assert!(refused("status; rm -rf /").contains("no shell"));
         assert!(refused("status | cat").contains("no shell"));
         assert!(refused("rollout $HOME").contains("no shell"));
-        assert!(refused("rollout payloads/brain-v2 --twin /bin/sh").contains("--twin is not allowed"));
+        assert!(
+            refused("rollout payloads/brain-v2 --twin /bin/sh").contains("--twin is not allowed")
+        );
         assert!(refused("status --fleet=/tmp/x.toml").contains("--fleet is not allowed"));
         assert!(refused("forward payloads/hello-port --node d1").contains("not run from the page"));
         assert!(refused("ls").contains("unknown subcommand"));
@@ -1399,8 +2122,13 @@ exec sleep 1
         assert!(refused("rollout payloads/nope").contains("no such path"));
         assert!(refused("rollout payloads/models").contains("no pixi.toml"));
         // A model is a manifest (.toml), nothing else (the network alone is not a model the agent takes).
-        assert!(refused("rollout payloads/brain-v2 --model payloads/models/boat-good.onnx").contains("not a model file"));
-        assert!(refused("rollout payloads/brain-v1 --model payloads/brain-v1").contains("model file"));
+        assert!(
+            refused("rollout payloads/brain-v2 --model payloads/models/boat-good.onnx")
+                .contains("not a model file")
+        );
+        assert!(
+            refused("rollout payloads/brain-v1 --model payloads/brain-v1").contains("model file")
+        );
         assert!(refused("stop --node d9").contains("no device 'd9'"));
         assert!(refused("stop").contains("needs --node"));
         assert!(refused("system").contains("needs --node"));
@@ -1420,10 +2148,18 @@ exec sleep 1
                 (Some(v), Some(rest)) => format!("{v} {rest}"),
                 _ => format!("\"$BIN/rii\" {}", p.line),
             };
-            assert!(script.contains(&want), "scripts/demo-three.sh has no step `{want}` (preset {})", p.id);
+            assert!(
+                script.contains(&want),
+                "scripts/demo-three.sh has no step `{want}` (preset {})",
+                p.id
+            );
         }
         let in_script = script.matches("\nrollout \"").count();
-        assert_eq!(PRESETS.iter().filter(|p| p.expect.is_some()).count(), in_script, "a rollout of the demo has no preset");
+        assert_eq!(
+            PRESETS.iter().filter(|p| p.expect.is_some()).count(),
+            in_script,
+            "a rollout of the demo has no preset"
+        );
     }
 
     #[test]
@@ -1434,15 +2170,26 @@ exec sleep 1
         assert!(box_run().ends_with("/live/run.sh"));
         assert_eq!(&args[args.len() - 3..args.len() - 1], ["--", "user@box"]);
         assert_eq!(live_argv(Kind::Qgc, "x").1, ["-a", "QGroundControl"]);
-        assert_eq!(live_argv(Kind::Rerun, "user@box").1, ["--connect", "rerun+http://box:9877/proxy"]);
+        assert_eq!(
+            live_argv(Kind::Rerun, "user@box").1,
+            ["--connect", "rerun+http://box:9877/proxy"]
+        );
         // no viewer is connected to a host nobody uses
-        assert!(viewer_open(&["--connect".into(), "rerun+http://no-such-box.invalid:9877/proxy".into()]).is_none());
+        assert!(viewer_open(&[
+            "--connect".into(),
+            "rerun+http://no-such-box.invalid:9877/proxy".into()
+        ])
+        .is_none());
         for bad in ["-oProxyCommand=x", "a b", "a;b", "a@b@c", "$(x)"] {
             assert!(!valid_host(bad), "{bad}");
         }
         assert!(valid_host("user@10.0.0.5") && valid_host("box"));
         let ids: Vec<&str> = LIVE.iter().map(|a| a.id).collect();
-        assert_eq!(ids.len(), 8 + 1 + 5, "the 8 of the live row, the set-up, the five flight commands");
+        assert_eq!(
+            ids.len(),
+            8 + 1 + 5,
+            "the 8 of the live row, the set-up, the five flight commands"
+        );
         assert!(start_unknown_is_refused());
     }
 
@@ -1467,19 +2214,52 @@ exec sleep 1
         let dir = std::env::temp_dir().join(format!("rii-ui-term-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("rii");
-        script(&fake, "#!/bin/sh\necho \"args: $*\"\necho oops >&2\nsleep 1\nexit 3\n");
-        let term = Arc::new(Term::new(TermCfg { rii: fake, root: root(), profile: Profile::Local, env: vec![], nodes: nodes(), box_script: PathBuf::from("/nonexistent/fleet-box.sh"), ssh: PathBuf::from("/nonexistent/ssh"), host: String::new() }, bus.clone()));
-        let (id, first) = term.start("rii rollout payloads/brain-v2 --waves 1,3").unwrap();
+        script(
+            &fake,
+            "#!/bin/sh\necho \"args: $*\"\necho oops >&2\nsleep 1\nexit 3\n",
+        );
+        let term = Arc::new(Term::new(
+            TermCfg {
+                rii: fake,
+                root: root(),
+                profile: Profile::Local,
+                env: vec![],
+                nodes: nodes(),
+                box_script: PathBuf::from("/nonexistent/fleet-box.sh"),
+                ssh: PathBuf::from("/nonexistent/ssh"),
+                host: String::new(),
+            },
+            bus.clone(),
+        ));
+        let (id, first) = term
+            .start("rii rollout payloads/brain-v2 --waves 1,3")
+            .unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         let busy = term.start("dock --node d1 on").unwrap_err();
-        assert!(busy.starts_with("busy: `rii rollout payloads/brain-v2 --waves 1,3`"), "{busy}");
+        assert!(
+            busy.starts_with("busy: `rii rollout payloads/brain-v2 --waves 1,3`"),
+            "{busy}"
+        );
         let (_, read_only) = term.start("status").unwrap();
         first.await.unwrap();
         read_only.await.unwrap();
         assert_eq!(id, 1);
-        let text: String = bus.read(|s| s.term.iter().map(|c| c["x"].as_str().unwrap().to_string()).collect());
-        assert!(text.starts_with("$ rii rollout payloads/brain-v2 --waves 1,3\n"), "{text}");
-        assert!(text.contains("args: rollout payloads/brain-v2 --waves 1,3\n") && text.contains("oops\n") && text.contains("(exit 3 · "), "{text}");
+        let text: String = bus.read(|s| {
+            s.term
+                .iter()
+                .map(|c| c["x"].as_str().unwrap().to_string())
+                .collect()
+        });
+        assert!(
+            text.starts_with("$ rii rollout payloads/brain-v2 --waves 1,3\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("args: rollout payloads/brain-v2 --waves 1,3\n")
+                && text.contains("oops\n")
+                && text.contains("(exit 3 · "),
+            "{text}"
+        );
         assert_eq!(bus.read(|s| s.jobs[&1]["code"].as_i64()), Some(3));
         let _ = std::fs::remove_dir_all(&dir);
     }

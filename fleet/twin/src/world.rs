@@ -2,8 +2,8 @@
 //! randomness, the gusts, the boats and the camera's look at them. The twin runs four drones in
 //! it; the brain's kinematic backend runs one, with the same code.
 
-use crate::detector::LightParams;
 use crate::coastal_strip;
+use crate::detector::LightParams;
 use patrol_core::Site;
 
 /// Seed salt of the detector's stream: switching the detector on does not change the gusts or the mail.
@@ -53,14 +53,31 @@ pub struct Boat {
 }
 
 /// `n` boats at random points of the coastal strip, each staying `dwell_s` within [0, end_s].
-pub fn draw_boats(site: &Site, n: u32, dwell_s: f64, end_s: f64, drones: usize, rng: &mut Rng) -> Vec<Boat> {
+pub fn draw_boats(
+    site: &Site,
+    n: u32,
+    dwell_s: f64,
+    end_s: f64,
+    drones: usize,
+    rng: &mut Rng,
+) -> Vec<Boat> {
     let strip = coastal_strip(site);
     let mut boats = vec![];
     for _ in 0..if strip.is_empty() { 0 } else { n } {
         let (cx, cy) = site.center(strip[(rng.next_u64() % strip.len() as u64) as usize]);
-        let (x, y) = (cx + (rng.unit() - 0.5) * site.cell_m, cy + (rng.unit() - 0.5) * site.cell_m);
+        let (x, y) = (
+            cx + (rng.unit() - 0.5) * site.cell_m,
+            cy + (rng.unit() - 0.5) * site.cell_m,
+        );
         let from = rng.unit() * (end_s - dwell_s).max(0.0);
-        boats.push(Boat { x, y, from, until: from + dwell_s, found_at: None, under: vec![false; drones] });
+        boats.push(Boat {
+            x,
+            y,
+            from,
+            until: from + dwell_s,
+            found_at: None,
+            under: vec![false; drones],
+        });
     }
     boats
 }
@@ -78,13 +95,29 @@ pub struct Look {
 /// over a boat may find it; every km of path may raise a false alarm. A busy drone (circling)
 /// raises no new alarm, and a found boat raises none again.
 #[allow(clippy::too_many_arguments)] // the one detection step, shared by the twin and the brain's emulated detector; a struct would only be built and unpacked at both call sites
-pub fn look(lp: &LightParams, boats: &mut [Boat], k: usize, x: f64, y: f64, step_m: f64, looking: bool, busy: bool, r2: f64, now: f64, rng: &mut Rng) -> Look {
+pub fn look(
+    lp: &LightParams,
+    boats: &mut [Boat],
+    k: usize,
+    x: f64,
+    y: f64,
+    step_m: f64,
+    looking: bool,
+    busy: bool,
+    r2: f64,
+    now: f64,
+    rng: &mut Rng,
+) -> Look {
     let mut out = Look::default();
     for b in boats.iter_mut() {
-        let inside = looking && now >= b.from && now < b.until && (b.x - x).powi(2) + (b.y - y).powi(2) <= r2;
+        let inside = looking
+            && now >= b.from
+            && now < b.until
+            && (b.x - x).powi(2) + (b.y - y).powi(2) <= r2;
         let pass = inside && !b.under[k];
         b.under[k] = inside;
-        if pass && !busy && b.found_at.is_none() && out.alarm.is_none() && rng.unit() < lp.p_detect {
+        if pass && !busy && b.found_at.is_none() && out.alarm.is_none() && rng.unit() < lp.p_detect
+        {
             b.found_at = Some(now);
             out.alarm = Some(((b.x, b.y), true));
         }

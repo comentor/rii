@@ -1,6 +1,9 @@
 use anyhow::{anyhow, bail, Result};
 use clap::{Parser, Subcommand};
-use rii::{find_twin, fly_scenes, forward, list_rollouts, parse_seeds, preflight_scenes, rollout, Fleet, RolloutOpts, Rollouts};
+use rii::{
+    find_twin, fly_scenes, forward, list_rollouts, parse_seeds, preflight_scenes, rollout, Fleet,
+    RolloutOpts, Rollouts,
+};
 use rii_proto::{evaluate, pack, read_manifest, read_project, DeviceState, Health};
 use std::path::PathBuf;
 
@@ -232,7 +235,9 @@ fn env_column(s: &DeviceState) -> String {
     }
     match (&s.env_prefix, &s.env) {
         (Some(_), _) => "pixi env (no report from the payload yet)".into(),
-        (None, Some(n)) if n.starts_with("skipped") => "— (no pixi.lock: the agent's own tools)".into(),
+        (None, Some(n)) if n.starts_with("skipped") => {
+            "— (no pixi.lock: the agent's own tools)".into()
+        }
         (None, Some(n)) => n.clone(),
         (None, None) => "—".into(),
     }
@@ -262,45 +267,122 @@ async fn main() {
 }
 
 /// The pre-flight of a project, seed by seed: what a rollout of it would decide, and why.
-fn preflight_table(project: &std::path::Path, seeds: Option<String>, drones: usize, twin: Option<PathBuf>, site: PathBuf) -> Result<()> {
+fn preflight_table(
+    project: &std::path::Path,
+    seeds: Option<String>,
+    drones: usize,
+    twin: Option<PathBuf>,
+    site: PathBuf,
+) -> Result<()> {
     let m = rii::read_release(project)?;
-    let pf = m.preflight.clone().ok_or_else(|| anyhow!("{} has no [preflight]", project.display()))?;
+    let pf = m
+        .preflight
+        .clone()
+        .ok_or_else(|| anyhow!("{} has no [preflight]", project.display()))?;
     let seeds = match seeds {
         Some(s) => parse_seeds(&s)?,
         None => rii::preflight_seeds(&pf),
     };
     let (wind, gust) = (pf.wind.unwrap_or([0.0, 0.0]), pf.gust.unwrap_or(0.0));
-    let scenes = preflight_scenes(&pf, wind, gust, &seeds, 1, drones).ok_or_else(|| anyhow!("{}: [tool.rii.preflight] names no candidate logic", project.display()))?;
+    let scenes = preflight_scenes(&pf, wind, gust, &seeds, 1, drones).ok_or_else(|| {
+        anyhow!(
+            "{}: [tool.rii.preflight] names no candidate logic",
+            project.display()
+        )
+    })?;
     let twin = find_twin(twin.as_deref());
     let t0 = std::time::Instant::now();
-    let results = fly_scenes(&twin, &site, pf.minutes.unwrap_or(30.0), &scenes, &m.health, &m.require)?;
+    let results = fly_scenes(
+        &twin,
+        &site,
+        pf.minutes.unwrap_or(30.0),
+        &scenes,
+        &m.health,
+        &m.require,
+    )?;
     let n = |r: &rii::SceneResult, k: &str| r.numbers.get(k).copied().flatten();
     let f = |v: Option<f64>| v.map(|v| format!("{v:.4}")).unwrap_or_else(|| "—".into());
-    println!("pre-flight of {}: candidate {}, {} drones", project.display(), pf.candidate.as_deref().unwrap_or("?"), drones);
-    println!("  canary layout: fleet {}, wind {wind:?} gust {gust}; the candidate (drone 1) is judged", scenes[0].fleet);
+    println!(
+        "pre-flight of {}: candidate {}, {} drones",
+        project.display(),
+        pf.candidate.as_deref().unwrap_or("?"),
+        drones
+    );
+    println!(
+        "  canary layout: fleet {}, wind {wind:?} gust {gust}; the candidate (drone 1) is judged",
+        scenes[0].fleet
+    );
     if let Some(st) = &pf.stress {
         println!("  stress: the whole fleet on the candidate, {} m/s from {} compass points, gust {}; every drone judged", st.speed.unwrap_or(5.0), st.winds().len(), st.gust());
     }
-    let bound = |k: &str| m.health.get(k).map(|b| rii_proto::Check { name: k.into(), value: None, min: b.min, max: b.max, verdict: rii_proto::Verdict::Skipped, required: false }.bound()).unwrap_or_else(|| "none".into());
+    let bound = |k: &str| {
+        m.health
+            .get(k)
+            .map(|b| {
+                rii_proto::Check {
+                    name: k.into(),
+                    value: None,
+                    min: b.min,
+                    max: b.max,
+                    verdict: rii_proto::Verdict::Skipped,
+                    required: false,
+                }
+                .bound()
+            })
+            .unwrap_or_else(|| "none".into())
+    };
     println!("  rce = worst way home, fact − forecast, share of the battery (bound {}); landing = lowest landing charge (bound {})", bound("return_cost_error"), bound("min_landing_charge"));
     println!();
-    println!("{:<5} {:<24} {:<44} VERDICT", "SEED", "CANARY LAYOUT", "STRESS (worst of every wind and drone)");
-    println!("{:<5} {:<8} {:<7} {:<7} {:<6} {:<8} {:<7} {:<21} ", "", "rce", "landing", "", "red", "rce", "landing", "worst wind");
+    println!(
+        "{:<5} {:<24} {:<44} VERDICT",
+        "SEED", "CANARY LAYOUT", "STRESS (worst of every wind and drone)"
+    );
+    println!(
+        "{:<5} {:<8} {:<7} {:<7} {:<6} {:<8} {:<7} {:<21} ",
+        "", "rce", "landing", "", "red", "rce", "landing", "worst wind"
+    );
     let mut red_seeds = 0;
     for seed in &seeds {
-        let base = results.iter().find(|r| r.scene.seed == *seed && !r.scene.stress);
-        let st: Vec<&rii::SceneResult> = results.iter().filter(|r| r.scene.seed == *seed && r.scene.stress).collect();
-        let worst = st.iter().max_by(|a, b| n(a, "return_cost_error").unwrap_or(f64::MIN).total_cmp(&n(b, "return_cost_error").unwrap_or(f64::MIN)));
-        let st_land = st.iter().filter_map(|r| n(r, "min_landing_charge")).fold(None, |a: Option<f64>, x| Some(a.map_or(x, |a| a.min(x))));
-        let red = base.is_some_and(|r| r.red.is_some()) || st.iter().any(|r| r.red.is_some()) || results.iter().any(|r| r.scene.seed == *seed && !r.scene.stress && r.scene.label != "canary layout" && r.red.is_some());
+        let base = results
+            .iter()
+            .find(|r| r.scene.seed == *seed && !r.scene.stress);
+        let st: Vec<&rii::SceneResult> = results
+            .iter()
+            .filter(|r| r.scene.seed == *seed && r.scene.stress)
+            .collect();
+        let worst = st.iter().max_by(|a, b| {
+            n(a, "return_cost_error")
+                .unwrap_or(f64::MIN)
+                .total_cmp(&n(b, "return_cost_error").unwrap_or(f64::MIN))
+        });
+        let st_land = st
+            .iter()
+            .filter_map(|r| n(r, "min_landing_charge"))
+            .fold(None, |a: Option<f64>, x| Some(a.map_or(x, |a| a.min(x))));
+        let red = base.is_some_and(|r| r.red.is_some())
+            || st.iter().any(|r| r.red.is_some())
+            || results.iter().any(|r| {
+                r.scene.seed == *seed
+                    && !r.scene.stress
+                    && r.scene.label != "canary layout"
+                    && r.red.is_some()
+            });
         red_seeds += red as usize;
         println!(
             "{:<5} {:<8} {:<7} {:<7} {:<6} {:<8} {:<7} {:<21} {}",
             seed,
             f(base.and_then(|r| n(r, "return_cost_error"))),
             f(base.and_then(|r| n(r, "min_landing_charge"))),
-            if base.is_some_and(|r| r.red.is_some()) { "RED" } else { "green" },
-            format!("{}/{}", st.iter().filter(|r| r.red.is_some()).count(), st.len()),
+            if base.is_some_and(|r| r.red.is_some()) {
+                "RED"
+            } else {
+                "green"
+            },
+            format!(
+                "{}/{}",
+                st.iter().filter(|r| r.red.is_some()).count(),
+                st.len()
+            ),
             f(worst.and_then(|r| n(r, "return_cost_error"))),
             f(st_land),
             worst.map(|r| r.scene.label.clone()).unwrap_or_default(),
@@ -309,7 +391,10 @@ fn preflight_table(project: &std::path::Path, seeds: Option<String>, drones: usi
     }
     // The other scenes: one line each, over every seed.
     let mut labels: Vec<&str> = Vec::new();
-    for r in results.iter().filter(|r| !r.scene.stress && r.scene.label != "canary layout") {
+    for r in results
+        .iter()
+        .filter(|r| !r.scene.stress && r.scene.label != "canary layout")
+    {
         if !labels.contains(&r.scene.label.as_str()) {
             labels.push(&r.scene.label);
         }
@@ -320,24 +405,51 @@ fn preflight_table(project: &std::path::Path, seeds: Option<String>, drones: usi
     }
     for l in labels {
         let rs: Vec<&rii::SceneResult> = results.iter().filter(|r| r.scene.label == l).collect();
-        let mut keys: Vec<&str> = vec!["min_landing_charge", "return_cost_error", "auction_conflicts"];
-        keys.extend(["retake_s", "boats_found"].into_iter().filter(|k| rs[0].numbers.contains_key(*k)));
+        let mut keys: Vec<&str> = vec![
+            "min_landing_charge",
+            "return_cost_error",
+            "auction_conflicts",
+        ];
+        keys.extend(
+            ["retake_s", "boats_found"]
+                .into_iter()
+                .filter(|k| rs[0].numbers.contains_key(*k)),
+        );
         let worst: Vec<String> = keys
             .iter()
             .map(|k| {
                 let vals: Vec<f64> = rs.iter().filter_map(|r| n(r, k)).collect();
                 let low = matches!(*k, "min_landing_charge" | "boats_found");
-                let w = if low { vals.iter().copied().reduce(f64::min) } else { vals.iter().copied().reduce(f64::max) };
+                let w = if low {
+                    vals.iter().copied().reduce(f64::min)
+                } else {
+                    vals.iter().copied().reduce(f64::max)
+                };
                 format!("{k} {}", f(w))
             })
             .collect();
-        println!("  {l}: red on {} of {} seeds; {}", rs.iter().filter(|r| r.red.is_some()).count(), rs.len(), worst.join(" · "));
+        println!(
+            "  {l}: red on {} of {} seeds; {}",
+            rs.iter().filter(|r| r.red.is_some()).count(),
+            rs.len(),
+            worst.join(" · ")
+        );
     }
     let first = results.iter().find(|r| r.red.is_some());
     println!();
-    println!("red on {red_seeds} of {} seeds ({} runs of the twin in {:.1} s)", seeds.len(), results.len(), t0.elapsed().as_secs_f64());
+    println!(
+        "red on {red_seeds} of {} seeds ({} runs of the twin in {:.1} s)",
+        seeds.len(),
+        results.len(),
+        t0.elapsed().as_secs_f64()
+    );
     if let Some(r) = first {
-        println!("first red: seed {}, {}, {}", r.scene.seed, r.scene.label, r.red.as_deref().unwrap_or(""));
+        println!(
+            "first red: seed {}, {}, {}",
+            r.scene.seed,
+            r.scene.label,
+            r.red.as_deref().unwrap_or("")
+        );
     }
     Ok(())
 }
@@ -355,44 +467,125 @@ fn bytes(b: Option<u64>) -> String {
 fn print_system(r: &rii_proto::system::SystemReport, packages: bool, diff: bool) {
     let o = |s: &Option<String>| s.clone().unwrap_or_else(|| "—".into());
     let h = &r.host;
-    println!("{} ({} #{}) · agent {} · contract proto {} · up {} s", r.device, r.agent.kind, r.agent.index, r.agent.version, r.agent.contract_proto, r.agent.uptime_s);
-    println!("  host      {} · {} {} ({}) · {} {} · {} · {}", o(&h.hostname), o(&h.os_name), o(&h.os_version), o(&h.os_build), o(&h.kernel_name), o(&h.kernel_release), o(&h.arch), o(&h.model));
+    println!(
+        "{} ({} #{}) · agent {} · contract proto {} · up {} s",
+        r.device,
+        r.agent.kind,
+        r.agent.index,
+        r.agent.version,
+        r.agent.contract_proto,
+        r.agent.uptime_s
+    );
+    println!(
+        "  host      {} · {} {} ({}) · {} {} · {} · {}",
+        o(&h.hostname),
+        o(&h.os_name),
+        o(&h.os_version),
+        o(&h.os_build),
+        o(&h.kernel_name),
+        o(&h.kernel_release),
+        o(&h.arch),
+        o(&h.model)
+    );
     println!(
         "  cpu       {} · {} cores ({} physical) · load {}",
         o(&r.cpu.model),
-        r.cpu.cores_logical.map(|n| n.to_string()).unwrap_or("—".into()),
-        r.cpu.cores_physical.map(|n| n.to_string()).unwrap_or("—".into()),
-        r.cpu.load.map(|l| format!("{} {} {}", l[0], l[1], l[2])).unwrap_or("—".into())
+        r.cpu
+            .cores_logical
+            .map(|n| n.to_string())
+            .unwrap_or("—".into()),
+        r.cpu
+            .cores_physical
+            .map(|n| n.to_string())
+            .unwrap_or("—".into()),
+        r.cpu
+            .load
+            .map(|l| format!("{} {} {}", l[0], l[1], l[2]))
+            .unwrap_or("—".into())
     );
-    println!("  memory    {} total · {} available", bytes(r.memory.total_bytes), bytes(r.memory.available_bytes));
+    println!(
+        "  memory    {} total · {} available",
+        bytes(r.memory.total_bytes),
+        bytes(r.memory.available_bytes)
+    );
     if let Some(d) = &r.disk {
-        println!("  disk      {} free of {} ({})", bytes(Some(d.available_bytes)), bytes(Some(d.total_bytes)), d.path);
+        println!(
+            "  disk      {} free of {} ({})",
+            bytes(Some(d.available_bytes)),
+            bytes(Some(d.total_bytes)),
+            d.path
+        );
     }
     if r.gpus.is_empty() {
         println!("  gpu       none ({})", r.gpu_source);
     }
     for g in &r.gpus {
-        let vram = if g.unified_memory { "unified memory".to_string() } else { format!("{} / {} VRAM", bytes(g.vram_used_bytes), bytes(g.vram_total_bytes)) };
-        println!("  gpu       {} · driver {} · CUDA {} · {} · {} · {} ({})", g.name, o(&g.driver), o(&g.cuda), o(&g.api), vram, g.temperature_c.map(|t| format!("{t} °C")).unwrap_or("—".into()), g.source);
+        let vram = if g.unified_memory {
+            "unified memory".to_string()
+        } else {
+            format!(
+                "{} / {} VRAM",
+                bytes(g.vram_used_bytes),
+                bytes(g.vram_total_bytes)
+            )
+        };
+        println!(
+            "  gpu       {} · driver {} · CUDA {} · {} · {} · {} ({})",
+            g.name,
+            o(&g.driver),
+            o(&g.cuda),
+            o(&g.api),
+            vram,
+            g.temperature_c
+                .map(|t| format!("{t} °C"))
+                .unwrap_or("—".into()),
+            g.source
+        );
     }
     for i in r.network.interfaces.iter().filter(|i| !i.loopback) {
-        println!("  net       {:<10} {} {}", i.name, if i.up { "up  " } else { "down" }, i.addresses.join(" "));
+        println!(
+            "  net       {:<10} {} {}",
+            i.name,
+            if i.up { "up  " } else { "down" },
+            i.addresses.join(" ")
+        );
     }
-    println!("  tailnet   {}", r.network.tailnet.as_ref().map(|t| format!("{} on {}", t.address, t.interface)).unwrap_or("—".into()));
+    println!(
+        "  tailnet   {}",
+        r.network
+            .tailnet
+            .as_ref()
+            .map(|t| format!("{} on {}", t.address, t.interface))
+            .unwrap_or("—".into())
+    );
     let rt = &r.runtime;
     println!("  pixi      {} ({})", o(&rt.pixi_version), rt.pixi_path);
-    println!("  release   {} (before: {}) · model {}", o(&rt.release), o(&rt.previous_release), o(&rt.model));
+    println!(
+        "  release   {} (before: {}) · model {}",
+        o(&rt.release),
+        o(&rt.previous_release),
+        o(&rt.model)
+    );
     println!(
         "  env       {} · {} · lock {} v{} · {} packages locked, {} installed · {}",
         o(&rt.environment),
         o(&rt.env_note),
         rt.lock_sha256.as_deref().map(lock_prefix).unwrap_or("—"),
         rt.lock_version.map(|v| v.to_string()).unwrap_or("—".into()),
-        rt.package_count.map(|n| n.to_string()).unwrap_or("—".into()),
-        rt.packages_installed.map(|n| n.to_string()).unwrap_or("—".into()),
+        rt.package_count
+            .map(|n| n.to_string())
+            .unwrap_or("—".into()),
+        rt.packages_installed
+            .map(|n| n.to_string())
+            .unwrap_or("—".into()),
         bytes(rt.env_bytes)
     );
-    println!("  disk use  releases {} ({} kept) · models {}", bytes(rt.releases_bytes), rt.releases_kept, bytes(rt.models_bytes));
+    println!(
+        "  disk use  releases {} ({} kept) · models {}",
+        bytes(rt.releases_bytes),
+        rt.releases_kept,
+        bytes(rt.models_bytes)
+    );
     let p = &r.process;
     println!(
         "  payload   {} · pid {} · up {} · RSS {} · CPU {} · {} starts · last exit {}",
@@ -408,7 +601,11 @@ fn print_system(r: &rii_proto::system::SystemReport, packages: bool, diff: bool)
         println!("  command   {}", cmd.join(" "));
     }
     for (name, port) in &r.ports {
-        println!("  port      {name}: {}/{}", port.port, port.protocol.clone().unwrap_or_else(|| "tcp".into()));
+        println!(
+            "  port      {name}: {}/{}",
+            port.port,
+            port.protocol.clone().unwrap_or_else(|| "tcp".into())
+        );
     }
     match &r.vehicle {
         Some(v) => println!(
@@ -425,9 +622,19 @@ fn print_system(r: &rii_proto::system::SystemReport, packages: bool, diff: bool)
     }
     if packages {
         println!();
-        println!("{:<34} {:<18} {:<28} {:<12} KIND", "PACKAGE", "VERSION", "BUILD", "CHANNEL");
+        println!(
+            "{:<34} {:<18} {:<28} {:<12} KIND",
+            "PACKAGE", "VERSION", "BUILD", "CHANNEL"
+        );
         for k in rt.packages.iter().flatten() {
-            println!("{:<34} {:<18} {:<28} {:<12} {}", k.name, k.version, o(&k.build), o(&k.channel), k.kind);
+            println!(
+                "{:<34} {:<18} {:<28} {:<12} {}",
+                k.name,
+                k.version,
+                o(&k.build),
+                o(&k.channel),
+                k.kind
+            );
         }
     }
     if diff {
@@ -448,19 +655,43 @@ fn print_system(r: &rii_proto::system::SystemReport, packages: bool, diff: bool)
 async fn real_main() -> Result<()> {
     let cli = Cli::parse();
     // The pre-flight alone needs no fleet and no certificate.
-    if let Cmd::Preflight { project, seeds, drones, twin, site } = cli.cmd {
+    if let Cmd::Preflight {
+        project,
+        seeds,
+        drones,
+        twin,
+        site,
+    } = cli.cmd
+    {
         return preflight_table(&project, seeds, drones, twin, site);
     }
     if let Cmd::Pki { cmd } = &cli.cmd {
         match cmd {
             PkiCmd::Init { ca_dir, days } => {
                 rii_tls::Ca::create(ca_dir, *days)?;
-                println!("CA made in {} (ca.crt is public; ca.key stays here)", ca_dir.display());
+                println!(
+                    "CA made in {} (ca.crt is public; ca.key stays here)",
+                    ca_dir.display()
+                );
             }
-            PkiCmd::Issue { ca_dir, out, hosts, days, names } => {
+            PkiCmd::Issue {
+                ca_dir,
+                out,
+                hosts,
+                days,
+                names,
+            } => {
                 let ca = rii_tls::Ca::load(ca_dir)?;
                 for n in names {
-                    ca.issue(out, n, &rii_tls::Issue { hosts: hosts.clone(), window: None, days: *days })?;
+                    ca.issue(
+                        out,
+                        n,
+                        &rii_tls::Issue {
+                            hosts: hosts.clone(),
+                            window: None,
+                            days: *days,
+                        },
+                    )?;
                     println!("{n}: {}/{n}.crt, {n}.key", out.display());
                 }
             }
@@ -472,8 +703,17 @@ async fn real_main() -> Result<()> {
         let public = key.public_hex();
         let pub_path = PathBuf::from(format!("{}.pub", out.display()));
         std::fs::write(&pub_path, format!("ed25519:{public}\n"))?;
-        println!("operator key {} (fingerprint {}); public half in {}", out.display(), rii_proto::trust::fingerprint(&public), pub_path.display());
-        println!("agents: --operator-keys {} · this shell: export RII_OPERATOR_KEY={}", pub_path.display(), out.display());
+        println!(
+            "operator key {} (fingerprint {}); public half in {}",
+            out.display(),
+            rii_proto::trust::fingerprint(&public),
+            pub_path.display()
+        );
+        println!(
+            "agents: --operator-keys {} · this shell: export RII_OPERATOR_KEY={}",
+            pub_path.display(),
+            out.display()
+        );
         return Ok(());
     }
     if let Cmd::Enroll { device, pubkey } = &cli.cmd {
@@ -490,13 +730,21 @@ async fn real_main() -> Result<()> {
         let text = std::fs::read_to_string(&cli.fleet)?;
         let new = rii::enroll_text(&text, device, &pubkey)?;
         std::fs::write(&cli.fleet, new)?;
-        println!("{device}: enrolled in {} (fingerprint {})", cli.fleet.display(), rii_proto::trust::fingerprint(&pubkey));
+        println!(
+            "{device}: enrolled in {} (fingerprint {})",
+            cli.fleet.display(),
+            rii_proto::trust::fingerprint(&pubkey)
+        );
         return Ok(());
     }
     let fleet = Fleet::load(&cli.fleet)?;
     match cli.cmd {
-        Cmd::Preflight { .. } | Cmd::Keygen { .. } | Cmd::Enroll { .. } | Cmd::Pki { .. } => unreachable!(),
-        Cmd::Status { direct } if !direct && !fleet.hubs().is_empty() => print_pull_status(&fleet).await,
+        Cmd::Preflight { .. } | Cmd::Keygen { .. } | Cmd::Enroll { .. } | Cmd::Pki { .. } => {
+            unreachable!()
+        }
+        Cmd::Status { direct } if !direct && !fleet.hubs().is_empty() => {
+            print_pull_status(&fleet).await
+        }
         Cmd::Status { .. } => {
             println!("{:<12} {:<6} {:<8} {:<17} {:<34} {:<7} {:<17} ENVIRONMENT · LIBRARIES (as the payload reports them)", "DEVICE", "KIND", "STATE", "RELEASE", "MODEL", "PAD", "PAYLOAD");
             for (d, presence, s) in fleet.status().await {
@@ -510,7 +758,12 @@ async fn real_main() -> Result<()> {
                         short(&s.model),
                         if s.docked { "docked" } else { "flying" },
                         match (&s.cache, s.running) {
-                            (Some(c), _) => format!("cache {} rel · {} mod · {}", c.releases, c.models, human_bytes(c.bytes)),
+                            (Some(c), _) => format!(
+                                "cache {} rel · {} mod · {}",
+                                c.releases,
+                                c.models,
+                                human_bytes(c.bytes)
+                            ),
                             (None, true) => "running".to_string(),
                             (None, false) if s.releases.is_empty() => "—".into(),
                             (None, false) => format!("stopped, {} on disk", s.releases.len()),
@@ -524,35 +777,73 @@ async fn real_main() -> Result<()> {
         Cmd::Run { project, node } => {
             let (bytes, id) = pack(&project)?;
             // `all` is every DRONE: a hub keeps releases for the drones to fetch, it does not fly one.
-            let names: Vec<String> = if node.iter().any(|n| n == "all") { fleet.drones().iter().map(|d| d.name.clone()).collect() } else { node };
+            let names: Vec<String> = if node.iter().any(|n| n == "all") {
+                fleet.drones().iter().map(|d| d.name.clone()).collect()
+            } else {
+                node
+            };
             println!("release {id} ({} bytes)", bytes.len());
             for n in names {
                 let d = fleet.device(&n)?;
                 let s = fleet.send_release(d, &bytes, &id, true).await?;
-                println!("{:<10} running {id} (environment: {})", d.name, s.env.unwrap_or_default());
+                println!(
+                    "{:<10} running {id} (environment: {})",
+                    d.name,
+                    s.env.unwrap_or_default()
+                );
             }
         }
         Cmd::Logs { node, follow, tail } => fleet.logs(fleet.device(&node)?, follow, tail).await?,
         Cmd::Stop { node } => {
             let s = fleet.post(fleet.device(&node)?, "/stop").await?;
-            println!("{node}: stopped; release {} stays current", short(&s.release));
+            println!(
+                "{node}: stopped; release {} stays current",
+                short(&s.release)
+            );
         }
         Cmd::Rollback { node, model, to } => {
             let d = fleet.device(&node)?;
             let q: Vec<(&str, &str)> = to.as_deref().map(|t| vec![("to", t)]).unwrap_or_default();
             if model {
                 let s = fleet.post_q(d, "/models/rollback", &q).await?;
-                println!("{node}: model → {} (code release {} untouched)", short(&s.model), short(&s.release));
+                println!(
+                    "{node}: model → {} (code release {} untouched)",
+                    short(&s.model),
+                    short(&s.release)
+                );
             } else {
                 let s = fleet.post_q(d, "/rollback", &q).await?;
-                println!("{node}: release → {} (model {} untouched)", short(&s.release), short(&s.model));
+                println!(
+                    "{node}: release → {} (model {} untouched)",
+                    short(&s.release),
+                    short(&s.model)
+                );
             }
         }
         Cmd::Health { node, project } => {
-            let h = fleet.health(fleet.device(&node)?).await?.ok_or_else(|| anyhow!("{node}: the payload has not reported health yet"))?;
-            println!("{node}: sortie {} · release {} · model {}{}", h.sortie, short(&h.release), short(&h.model), if h.stub { " · numbers from the stub" } else { "" });
+            let h = fleet
+                .health(fleet.device(&node)?)
+                .await?
+                .ok_or_else(|| anyhow!("{node}: the payload has not reported health yet"))?;
+            println!(
+                "{node}: sortie {} · release {} · model {}{}",
+                h.sortie,
+                short(&h.release),
+                short(&h.model),
+                if h.stub {
+                    " · numbers from the stub"
+                } else {
+                    ""
+                }
+            );
             if let Some(l) = Health::libs_line(&h.versions) {
-                println!("  runs on {l}{}", h.env_prefix.as_deref().map(|p| format!(" ({p})")).unwrap_or_default());
+                println!(
+                    "  runs on {l}{}",
+                    h.env_prefix
+                        .as_deref()
+                        .map(|p| format!(" ({p})"))
+                        .unwrap_or_default()
+                );
             }
             if let Some(n) = h.note_brief() {
                 println!("  the payload says: {n}");
@@ -571,15 +862,27 @@ async fn real_main() -> Result<()> {
                 }
                 None => {
                     for (k, v) in &h.numbers {
-                        println!("  {k:<20} {}", v.map(|v| v.to_string()).unwrap_or_else(|| "no number".into()));
+                        println!(
+                            "  {k:<20} {}",
+                            v.map(|v| v.to_string())
+                                .unwrap_or_else(|| "no number".into())
+                        );
                     }
                 }
             }
         }
         Cmd::Set { target, values } => {
             let mut bad = false;
-            for o in fleet.set_params(&target, &values, rii::params::WAIT_SECONDS).await? {
-                println!("{}: generation {}{}", o.device, o.generation, if o.applied { " flown" } else { " sent" });
+            for o in fleet
+                .set_params(&target, &values, rii::params::WAIT_SECONDS)
+                .await?
+            {
+                println!(
+                    "{}: generation {}{}",
+                    o.device,
+                    o.generation,
+                    if o.applied { " flown" } else { " sent" }
+                );
                 bad |= !o.applied;
                 for l in o.lines {
                     println!("  {l}");
@@ -594,14 +897,29 @@ async fn real_main() -> Result<()> {
                 bail!("land-here puts the drone down where it is; over water the twin counts it as lost. Say --yes to do it");
             }
             let mut bad = false;
-            for o in fleet.command_drones(&target, &name, rii::params::WAIT_SECONDS).await? {
+            for o in fleet
+                .command_drones(&target, &name, rii::params::WAIT_SECONDS)
+                .await?
+            {
                 match &o.ack {
                     Some(a) => {
-                        println!("{}: {name} {}{}", o.device, a.state, if a.why.is_empty() { String::new() } else { format!(" — {}", a.why) });
+                        println!(
+                            "{}: {name} {}{}",
+                            o.device,
+                            a.state,
+                            if a.why.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" — {}", a.why)
+                            }
+                        );
                         bad |= a.state == "refused";
                     }
                     None => {
-                        println!("{}: {name} sent (id {}), the brain has not answered", o.device, o.id);
+                        println!(
+                            "{}: {name} sent (id {}), the brain has not answered",
+                            o.device, o.id
+                        );
                         bad = true;
                     }
                 }
@@ -616,20 +934,40 @@ async fn real_main() -> Result<()> {
                 "off" => false,
                 _ => bail!("say `on` or `off`"),
             };
-            let s = fleet.post(fleet.device(&node)?, &format!("/dock?docked={on}")).await?;
+            let s = fleet
+                .post(fleet.device(&node)?, &format!("/dock?docked={on}"))
+                .await?;
             println!("{node}: {}", if s.docked { "docked" } else { "flying" });
         }
-        Cmd::Forward { project, node, offset } => {
+        Cmd::Forward {
+            project,
+            node,
+            offset,
+        } => {
             let d = fleet.device(&node)?;
             let ports = read_manifest(&project)?.ports.unwrap_or_default();
             if ports.is_empty() {
                 bail!("the project declares no [tool.rii.ports]");
             }
-            let host = d.url.split("://").last().unwrap_or(&d.url).split('/').next().unwrap_or("").rsplit_once(':').map(|(h, _)| h.to_string()).unwrap_or_default();
+            let host = d
+                .url
+                .split("://")
+                .last()
+                .unwrap_or(&d.url)
+                .split('/')
+                .next()
+                .unwrap_or("")
+                .rsplit_once(':')
+                .map(|(h, _)| h.to_string())
+                .unwrap_or_default();
             let mut tasks = Vec::new();
             for (name, p) in ports {
                 let local = p.port.checked_add(offset).ok_or_else(|| anyhow!("{name}: port {} + offset {offset} is more than 65535; use a smaller --offset", p.port))?;
-                println!("{name}: {}://127.0.0.1:{local} → {node} ({host}:{})", p.protocol.clone().unwrap_or_else(|| "tcp".into()), p.port);
+                println!(
+                    "{name}: {}://127.0.0.1:{local} → {node} ({host}:{})",
+                    p.protocol.clone().unwrap_or_else(|| "tcp".into()),
+                    p.port
+                );
                 tasks.push(tokio::spawn(forward(local, format!("{host}:{}", p.port))));
             }
             println!("forwarding; Ctrl-C to stop");
@@ -637,22 +975,71 @@ async fn real_main() -> Result<()> {
                 t.await??;
             }
         }
-        Cmd::Rollout { project, waves, model, wind, gust, light, skip_preflight, twin, site, direct } => {
+        Cmd::Rollout {
+            project,
+            waves,
+            model,
+            wind,
+            gust,
+            light,
+            skip_preflight,
+            twin,
+            site,
+            direct,
+        } => {
             let wind = match wind {
                 Some(w) if w.len() == 2 => Some([w[0], w[1]]),
                 Some(_) => bail!("--wind takes two numbers: east,north"),
                 None => None,
             };
-            let rec = rollout(&fleet, &RolloutOpts { payload: project, waves, model, wind, gust, light, skip_preflight, twin, site, quiet: false, direct }).await?;
-            println!("rollout {} → {}{}", rec.n, rec.verdict.to_uppercase(), rec.reason.as_ref().map(|r| format!(" — {r}")).unwrap_or_default());
-            println!("saved to {}", fleet.dir.join("rollouts").join(format!("{}.json", rec.n)).display());
+            let rec = rollout(
+                &fleet,
+                &RolloutOpts {
+                    payload: project,
+                    waves,
+                    model,
+                    wind,
+                    gust,
+                    light,
+                    skip_preflight,
+                    twin,
+                    site,
+                    quiet: false,
+                    direct,
+                },
+            )
+            .await?;
+            println!(
+                "rollout {} → {}{}",
+                rec.n,
+                rec.verdict.to_uppercase(),
+                rec.reason
+                    .as_ref()
+                    .map(|r| format!(" — {r}"))
+                    .unwrap_or_default()
+            );
+            println!(
+                "saved to {}",
+                fleet
+                    .dir
+                    .join("rollouts")
+                    .join(format!("{}.json", rec.n))
+                    .display()
+            );
             let code = verdict_exit_code(&rec.verdict);
             if code != 0 {
                 std::process::exit(code);
             }
         }
-        Cmd::System { node, packages, diff, json } => {
-            let r = fleet.system(fleet.device(&node)?, packages || diff || json).await?;
+        Cmd::System {
+            node,
+            packages,
+            diff,
+            json,
+        } => {
+            let r = fleet
+                .system(fleet.device(&node)?, packages || diff || json)
+                .await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&r)?);
             } else {
@@ -665,10 +1052,21 @@ async fn real_main() -> Result<()> {
                 None => print!("{}", rollouts_table(&all)),
                 Some(n) => {
                     if let Some(u) = all.unreadable.iter().find(|u| u.n == n) {
-                        bail!("rollout {n}: its record {} cannot be read: {}", u.file.display(), u.why);
+                        bail!(
+                            "rollout {n}: its record {} cannot be read: {}",
+                            u.file.display(),
+                            u.why
+                        );
                     }
-                    let r = all.records.into_iter().find(|r| r.n == n).ok_or_else(|| anyhow!("no rollout {n}"))?;
-                    println!("rollout {n}: {} {} · pre-flight {} · verdict {}", r.kind, r.artifact, r.preflight, r.verdict);
+                    let r = all
+                        .records
+                        .into_iter()
+                        .find(|r| r.n == n)
+                        .ok_or_else(|| anyhow!("no rollout {n}"))?;
+                    println!(
+                        "rollout {n}: {} {} · pre-flight {} · verdict {}",
+                        r.kind, r.artifact, r.preflight, r.verdict
+                    );
                     if !r.preflight_seeds.is_empty() {
                         println!("  pre-flight seeds {}", r.preflight_seeds);
                     }
@@ -690,14 +1088,42 @@ async fn real_main() -> Result<()> {
 fn rollouts_table(all: &Rollouts) -> String {
     let mut rows: Vec<(u32, String)> = Vec::new();
     for r in &all.records {
-        rows.push((r.n, format!("{:<4} {:<6} {:<34} {:<8} {:<14} {}", r.n, r.kind, r.artifact, r.waves.iter().map(|w| w.to_string()).collect::<Vec<_>>().join(","), r.verdict, r.reason.clone().unwrap_or_default())));
+        rows.push((
+            r.n,
+            format!(
+                "{:<4} {:<6} {:<34} {:<8} {:<14} {}",
+                r.n,
+                r.kind,
+                r.artifact,
+                r.waves
+                    .iter()
+                    .map(|w| w.to_string())
+                    .collect::<Vec<_>>()
+                    .join(","),
+                r.verdict,
+                r.reason.clone().unwrap_or_default()
+            ),
+        ));
     }
     for u in &all.unreadable {
-        let name = u.file.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-        rows.push((u.n, format!("{:<4} {:<6} {:<34} {:<8} {:<14} {name} cannot be read: {}", u.n, "?", "?", "", "unreadable", u.why)));
+        let name = u
+            .file
+            .file_name()
+            .map(|f| f.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        rows.push((
+            u.n,
+            format!(
+                "{:<4} {:<6} {:<34} {:<8} {:<14} {name} cannot be read: {}",
+                u.n, "?", "?", "", "unreadable", u.why
+            ),
+        ));
     }
     rows.sort_by_key(|r| r.0);
-    let mut out = format!("{:<4} {:<6} {:<34} {:<8} {:<14} {}\n", "N", "KIND", "ARTIFACT", "WAVES", "VERDICT", "WHY");
+    let mut out = format!(
+        "{:<4} {:<6} {:<34} {:<8} {:<14} {}\n",
+        "N", "KIND", "ARTIFACT", "WAVES", "VERDICT", "WHY"
+    );
     for (_, row) in rows {
         out.push_str(&row);
         out.push('\n');
@@ -722,35 +1148,66 @@ async fn print_pull_status(fleet: &Fleet) {
             continue;
         }
         let Some(r) = &row.report else {
-            println!("{:<10} {:<6} {:<8} {:>3}  {:<17} (no hub has heard from it)", d.name, d.kind, row.presence, row.desired.as_ref().map(|x| x.generation.to_string()).unwrap_or_default(), short(&row.desired.as_ref().and_then(|x| x.release.clone())));
+            println!(
+                "{:<10} {:<6} {:<8} {:>3}  {:<17} (no hub has heard from it)",
+                d.name,
+                d.kind,
+                row.presence,
+                row.desired
+                    .as_ref()
+                    .map(|x| x.generation.to_string())
+                    .unwrap_or_default(),
+                short(&row.desired.as_ref().and_then(|x| x.release.clone()))
+            );
             continue;
         };
         let want_rel = row.desired.as_ref().and_then(|x| x.release.clone());
-        let differs = want_rel.as_ref().is_some_and(|w| r.release.as_ref() != Some(w));
+        let differs = want_rel
+            .as_ref()
+            .is_some_and(|w| r.release.as_ref() != Some(w));
         let model = match (&r.model, row.desired.as_ref().and_then(|x| x.model.clone())) {
-            (a, Some(w)) if (w == rii_proto::NO_MODEL && a.is_some()) || (w != rii_proto::NO_MODEL && a.as_ref() != Some(&w)) => format!("{} (want {w})", short(a)),
+            (a, Some(w))
+                if (w == rii_proto::NO_MODEL && a.is_some())
+                    || (w != rii_proto::NO_MODEL && a.as_ref() != Some(&w)) =>
+            {
+                format!("{} (want {w})", short(a))
+            }
             (a, _) => short(a),
         };
-        let libs = r.health.as_ref().and_then(|h| Health::libs_line(&h.versions)).map(|l| format!(" · {l}")).unwrap_or_default();
+        let libs = r
+            .health
+            .as_ref()
+            .and_then(|h| Health::libs_line(&h.versions))
+            .map(|l| format!(" · {l}"))
+            .unwrap_or_default();
         println!(
             "{:<10} {:<6} {:<8} {:>3}  {:<17} {:<17} {:<14} {:<7} {:<7} {:<10} {model}{libs}",
             d.name,
             d.kind,
             row.presence,
-            row.desired.as_ref().map(|x| x.generation.to_string()).unwrap_or_default(),
+            row.desired
+                .as_ref()
+                .map(|x| x.generation.to_string())
+                .unwrap_or_default(),
             short(&want_rel),
             format!("{}{}", short(&r.release), if differs { " ≠" } else { "" }),
             r.state,
             if r.docked { "docked" } else { "flying" },
             row.age.map(|a| format!("{a:.0}s ago")).unwrap_or_default(),
-            r.fetched.as_ref().map(|f| f.hub.clone()).unwrap_or_else(|| "—".into()),
+            r.fetched
+                .as_ref()
+                .map(|f| f.hub.clone())
+                .unwrap_or_else(|| "—".into()),
         );
         if let Some(why) = &r.reason {
             println!("{:<10}        ↳ {}", "", why.lines().next().unwrap_or(""));
         }
         match &r.facts {
             Some(f) => println!("{:<10}        ↳ facts: {}  [{}]", "", f.line(), f.source),
-            None => println!("{:<10}        ↳ facts: unknown (this agent reports none)", ""),
+            None => println!(
+                "{:<10}        ↳ facts: unknown (this agent reports none)",
+                ""
+            ),
         }
     }
 }
@@ -769,38 +1226,80 @@ mod tests {
 
     #[test]
     fn each_way_a_rollout_can_end_has_its_own_exit_code() {
-        let codes: Vec<(&str, i32)> = ["green", "red-preflight", "held", "rolled-back", "partial", "failed"].iter().map(|v| (*v, verdict_exit_code(v))).collect();
+        let codes: Vec<(&str, i32)> = [
+            "green",
+            "red-preflight",
+            "held",
+            "rolled-back",
+            "partial",
+            "failed",
+        ]
+        .iter()
+        .map(|v| (*v, verdict_exit_code(v)))
+        .collect();
         assert_eq!(codes[0], ("green", 0));
         let mut seen = std::collections::BTreeSet::new();
         for (v, c) in &codes {
-            assert!(seen.insert(*c), "{v} shares its exit code {c} with another verdict: {codes:?}");
+            assert!(
+                seen.insert(*c),
+                "{v} shares its exit code {c} with another verdict: {codes:?}"
+            );
         }
         // 1 is an error (rii could not do it), 2 is the argument parser's: neither is a verdict.
         assert!(codes.iter().all(|(_, c)| *c == 0 || *c >= 3), "{codes:?}");
-        assert!(verdict_exit_code("a verdict from a newer rii") >= 3, "an unknown verdict is never success");
+        assert!(
+            verdict_exit_code("a verdict from a newer rii") >= 3,
+            "an unknown verdict is never success"
+        );
     }
 
     /// The README tells a script what to expect; it said "3 on anything but green" long after the codes were split.
     #[test]
     fn the_readme_gives_the_exit_code_of_every_verdict() {
         let readme = include_str!("../../../README.md");
-        for v in ["green", "red-preflight", "rolled-back", "held", "partial", "failed"] {
+        for v in [
+            "green",
+            "red-preflight",
+            "rolled-back",
+            "held",
+            "partial",
+            "failed",
+        ] {
             let claim = format!("`{}` {v}", verdict_exit_code(v));
             assert!(readme.contains(&claim), "the README does not say {claim}");
         }
-        assert!(!readme.contains("exits with 3 on anything"), "the README still claims every non-green verdict is 3");
+        assert!(
+            !readme.contains("exits with 3 on anything"),
+            "the README still claims every non-green verdict is 3"
+        );
     }
 
     #[test]
     fn the_rollout_table_has_a_row_for_a_record_that_cannot_be_read() {
         let mut all = Rollouts::default();
-        all.unreadable.push(rii::Unreadable { n: 7, file: PathBuf::from("rollouts/7.json"), why: "EOF while parsing a list at line 1 column 22".into() });
+        all.unreadable.push(rii::Unreadable {
+            n: 7,
+            file: PathBuf::from("rollouts/7.json"),
+            why: "EOF while parsing a list at line 1 column 22".into(),
+        });
         let table = rollouts_table(&all);
-        let row = table.lines().find(|l| l.starts_with("7 ")).unwrap_or_else(|| panic!("no row for 7: {table}"));
-        assert!(row.contains("unreadable") && row.contains("7.json cannot be read: EOF while parsing"), "{row}");
+        let row = table
+            .lines()
+            .find(|l| l.starts_with("7 "))
+            .unwrap_or_else(|| panic!("no row for 7: {table}"));
+        assert!(
+            row.contains("unreadable") && row.contains("7.json cannot be read: EOF while parsing"),
+            "{row}"
+        );
         assert!(table.contains("1 record(s) cannot be read"), "{table}");
-        assert!(!rollouts_table(&Rollouts::default()).contains("cannot be read"), "a clean folder says nothing about it");
-        assert!(rollouts_table(&Rollouts::default()).ends_with("WHY\nno rollouts yet\n"), "an empty folder is said, not shown as a bare header");
+        assert!(
+            !rollouts_table(&Rollouts::default()).contains("cannot be read"),
+            "a clean folder says nothing about it"
+        );
+        assert!(
+            rollouts_table(&Rollouts::default()).ends_with("WHY\nno rollouts yet\n"),
+            "an empty folder is said, not shown as a bare header"
+        );
         assert!(!table.contains("no rollouts yet"), "{table}");
     }
 

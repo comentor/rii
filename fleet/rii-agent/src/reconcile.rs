@@ -105,14 +105,25 @@ impl App {
     /// The record of a device. `Ok(None)` only when there is no file. A file that cannot be read or parsed is an
     /// error that names it, never "none": a hub that took a broken record for an absent one would answer its
     /// drones "nothing desired" and let the next PUT write over what the operator wrote.
-    pub(super) fn store_get<T: serde::de::DeserializeOwned>(&self, what: &str, device: &str) -> Result<Option<T>, String> {
+    pub(super) fn store_get<T: serde::de::DeserializeOwned>(
+        &self,
+        what: &str,
+        device: &str,
+    ) -> Result<Option<T>, String> {
         read_record(&self.store_dir(what).join(format!("{device}.json")), what)
     }
     /// Every record that can be read, by file name, and one line for each file that cannot.
-    pub(super) fn store_all<T: serde::de::DeserializeOwned>(&self, what: &str) -> (Vec<T>, Vec<String>) {
+    pub(super) fn store_all<T: serde::de::DeserializeOwned>(
+        &self,
+        what: &str,
+    ) -> (Vec<T>, Vec<String>) {
         let dir = self.store_dir(what);
         let mut names: Vec<std::path::PathBuf> = match std::fs::read_dir(&dir) {
-            Ok(d) => d.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect(),
+            Ok(d) => d
+                .filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x == "json"))
+                .collect(),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
             Err(e) => return (vec![], vec![format!("{what}/ cannot be listed: {e}")]),
         };
@@ -132,7 +143,12 @@ impl App {
     async fn store_broken(&self, problem: &str) {
         if self.fetch_said.locked().insert(format!("store|{problem}")) {
             self.say(format!("[agent] STORE BROKEN: {problem}")).await;
-            self.event("error", "state.corrupt", format!("the hub's store is broken: {problem}"), serde_json::json!({"error": problem}));
+            self.event(
+                "error",
+                "state.corrupt",
+                format!("the hub's store is broken: {problem}"),
+                serde_json::json!({"error": problem}),
+            );
         }
     }
     pub(super) fn store_put(&self, what: &str, device: &str, json: &str) -> std::io::Result<()> {
@@ -144,10 +160,20 @@ impl App {
 
 /// One record file. `what` is the store's directory (`desired`, `reports`), the name in the message is
 /// relative to the hub's root: where the file is on the hub is the operator's business, not the caller's.
-fn read_record<T: serde::de::DeserializeOwned>(path: &std::path::Path, what: &str) -> Result<Option<T>, String> {
-    let name = format!("{what}/{}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+fn read_record<T: serde::de::DeserializeOwned>(
+    path: &std::path::Path,
+    what: &str,
+) -> Result<Option<T>, String> {
+    let name = format!(
+        "{what}/{}",
+        path.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    );
     match std::fs::read_to_string(path) {
-        Ok(t) => serde_json::from_str(&t).map(Some).map_err(|e| format!("{name} is corrupt ({e})")),
+        Ok(t) => serde_json::from_str(&t)
+            .map(Some)
+            .map_err(|e| format!("{name} is corrupt ({e})")),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("{name} cannot be read: {e}")),
     }
@@ -155,10 +181,16 @@ fn read_record<T: serde::de::DeserializeOwned>(path: &std::path::Path, what: &st
 
 fn hub_only(app: &App, device: Option<&str>) -> Result<(), Fail> {
     if app.cfg.kind != Kind::Hub {
-        return Err(fail(StatusCode::NOT_FOUND, "only a hub keeps desired states and reports"));
+        return Err(fail(
+            StatusCode::NOT_FOUND,
+            "only a hub keeps desired states and reports",
+        ));
     }
     if device.is_some_and(|d| !plain_name(d)) {
-        return Err(fail(StatusCode::BAD_REQUEST, "the device must be a plain name"));
+        return Err(fail(
+            StatusCode::BAD_REQUEST,
+            "the device must be a plain name",
+        ));
     }
     Ok(())
 }
@@ -168,21 +200,40 @@ fn desired_inside(s: &Signed) -> Result<Desired, String> {
     serde_json::from_str(&s.payload).map_err(|e| format!("not a desired record ({e})"))
 }
 
-async fn put_desired(State(app): State<App>, axum::extract::Path(device): axum::extract::Path<String>, Json(env): Json<Signed>) -> Result<Json<Signed>, Fail> {
+async fn put_desired(
+    State(app): State<App>,
+    axum::extract::Path(device): axum::extract::Path<String>,
+    Json(env): Json<Signed>,
+) -> Result<Json<Signed>, Fail> {
     hub_only(&app, Some(&device))?;
     // A record of a later protocol is not stored: a hub would keep only the part it knows and send that on.
-    if let Some(proto) = serde_json::from_str::<serde_json::Value>(&env.payload).ok().and_then(|v| v.get("proto").and_then(|p| p.as_u64())) {
-        rii_proto::check_record_proto("desired record", proto).map_err(|e| fail(StatusCode::BAD_REQUEST, e))?;
+    if let Some(proto) = serde_json::from_str::<serde_json::Value>(&env.payload)
+        .ok()
+        .and_then(|v| v.get("proto").and_then(|p| p.as_u64()))
+    {
+        rii_proto::check_record_proto("desired record", proto)
+            .map_err(|e| fail(StatusCode::BAD_REQUEST, e))?;
     }
     // A hub keeps no record that the operator did not sign for this device: what it would serve could only be refused.
-    let d = trust::open_desired(&env, &app.cfg.operator_keys, &device, &app.cfg.fleet).map_err(|e| fail(StatusCode::FORBIDDEN, format!("this hub stores only what the operator signed for {device}: {e}")))?;
+    let d = trust::open_desired(&env, &app.cfg.operator_keys, &device, &app.cfg.fleet).map_err(
+        |e| {
+            fail(
+                StatusCode::FORBIDDEN,
+                format!("this hub stores only what the operator signed for {device}: {e}"),
+            )
+        },
+    )?;
     let kept = {
         let _one = app.store_lock.locked();
-        match app.store_get::<Signed>("desired", &device).and_then(|c| c.map(|c| desired_inside(&c).map(|d| (c, d))).transpose()) {
+        match app
+            .store_get::<Signed>("desired", &device)
+            .and_then(|c| c.map(|c| desired_inside(&c).map(|d| (c, d))).transpose())
+        {
             Err(e) => Err(e),
             Ok(Some((c, cd))) if !d.wins_over(&cd) => Ok((c, cd, false)),
             Ok(_) => {
-                app.store_put("desired", &device, &rii_proto::to_json_pretty(&env)).map_err(oops)?;
+                app.store_put("desired", &device, &rii_proto::to_json_pretty(&env))
+                    .map_err(oops)?;
                 Ok((env, d, true))
             }
         }
@@ -192,7 +243,12 @@ async fn put_desired(State(app): State<App>, axum::extract::Path(device): axum::
         Ok(k) => k,
         Err(e) => {
             app.store_broken(&e).await;
-            return Err(fail(StatusCode::CONFLICT, format!("{e}; this hub stores nothing over it (repair or remove the file on the hub)")));
+            return Err(fail(
+                StatusCode::CONFLICT,
+                format!(
+                    "{e}; this hub stores nothing over it (repair or remove the file on the hub)"
+                ),
+            ));
         }
     };
     if stored {
@@ -206,11 +262,17 @@ async fn put_desired(State(app): State<App>, axum::extract::Path(device): axum::
     Ok(Json(winner_env))
 }
 
-async fn get_desired(State(app): State<App>, axum::extract::Path(device): axum::extract::Path<String>) -> Result<Json<Signed>, Fail> {
+async fn get_desired(
+    State(app): State<App>,
+    axum::extract::Path(device): axum::extract::Path<String>,
+) -> Result<Json<Signed>, Fail> {
     hub_only(&app, Some(&device))?;
     match app.store_get::<Signed>("desired", &device) {
         Ok(Some(d)) => Ok(Json(d)),
-        Ok(None) => Err(fail(StatusCode::NOT_FOUND, format!("no desired state for {device}"))),
+        Ok(None) => Err(fail(
+            StatusCode::NOT_FOUND,
+            format!("no desired state for {device}"),
+        )),
         Err(e) => {
             app.store_broken(&e).await;
             Err(oops(e))
@@ -224,15 +286,27 @@ async fn list_desired(State(app): State<App>) -> Result<Json<Vec<Signed>>, Fail>
     hub_only(&app, None)?;
     let (records, broken) = app.store_all::<Signed>("desired");
     for e in &broken {
-        app.store_broken(&format!("{e}; left out of the list")).await;
+        app.store_broken(&format!("{e}; left out of the list"))
+            .await;
     }
     Ok(Json(records))
 }
 
-async fn put_report(State(app): State<App>, axum::extract::Path(device): axum::extract::Path<String>, Json(env): Json<Signed>) -> Result<Json<Signed>, Fail> {
+async fn put_report(
+    State(app): State<App>,
+    axum::extract::Path(device): axum::extract::Path<String>,
+    Json(env): Json<Signed>,
+) -> Result<Json<Signed>, Fail> {
     hub_only(&app, Some(&device))?;
     // Only the key enrolled for this device name speaks for it: not another device, not a hub, not the token alone.
-    let r = trust::open_report(&env, &device, app.cfg.enrolled.get(&device).as_deref()).map_err(|e| fail(StatusCode::FORBIDDEN, format!("this hub keeps only reports signed by the device itself: {e}")))?;
+    let r = trust::open_report(&env, &device, app.cfg.enrolled.get(&device).as_deref()).map_err(
+        |e| {
+            fail(
+                StatusCode::FORBIDDEN,
+                format!("this hub keeps only reports signed by the device itself: {e}"),
+            )
+        },
+    )?;
     // A report is what the device says now, and it says it again every few seconds: unlike a desired record
     // nobody wrote it by hand, so a broken one is replaced by the next (and said, so it is not silent).
     let (winner, was_broken) = {
@@ -242,25 +316,36 @@ async fn put_report(State(app): State<App>, axum::extract::Path(device): axum::e
             Err(e) => (None, Some(e)),
         };
         // The stored one is judged by its own text; a stored report that is not a good one (a hub's disk was written to) never wins.
-        match cur.filter(|c| trust::open_report(c, &device, app.cfg.enrolled.get(&device).as_deref()).is_ok_and(|cr| cr.at > r.at)) {
+        match cur.filter(|c| {
+            trust::open_report(c, &device, app.cfg.enrolled.get(&device).as_deref())
+                .is_ok_and(|cr| cr.at > r.at)
+        }) {
             Some(c) => (c, was_broken),
             None => {
-                app.store_put("reports", &device, &rii_proto::to_json_pretty(&env)).map_err(oops)?;
+                app.store_put("reports", &device, &rii_proto::to_json_pretty(&env))
+                    .map_err(oops)?;
                 (env, was_broken)
             }
         }
     };
     if let Some(e) = was_broken {
-        app.store_broken(&format!("{e}; replaced by the report just received")).await;
+        app.store_broken(&format!("{e}; replaced by the report just received"))
+            .await;
     }
     Ok(Json(winner))
 }
 
-async fn get_report(State(app): State<App>, axum::extract::Path(device): axum::extract::Path<String>) -> Result<Json<Signed>, Fail> {
+async fn get_report(
+    State(app): State<App>,
+    axum::extract::Path(device): axum::extract::Path<String>,
+) -> Result<Json<Signed>, Fail> {
     hub_only(&app, Some(&device))?;
     match app.store_get::<Signed>("reports", &device) {
         Ok(Some(r)) => Ok(Json(r)),
-        Ok(None) => Err(fail(StatusCode::NOT_FOUND, format!("no report from {device}"))),
+        Ok(None) => Err(fail(
+            StatusCode::NOT_FOUND,
+            format!("no report from {device}"),
+        )),
         Err(e) => {
             app.store_broken(&e).await;
             Err(oops(e))
@@ -272,7 +357,8 @@ async fn list_reports(State(app): State<App>) -> Result<Json<Vec<Signed>>, Fail>
     hub_only(&app, None)?;
     let (records, broken) = app.store_all::<Signed>("reports");
     for e in &broken {
-        app.store_broken(&format!("{e}; left out of the list")).await;
+        app.store_broken(&format!("{e}; left out of the list"))
+            .await;
     }
     Ok(Json(records))
 }
@@ -292,7 +378,11 @@ impl App {
         }
     }
     fn save_rstate(&self, rs: &RState) -> std::io::Result<()> {
-        write_atomic(&self.cfg.root.join(RSTATE), rii_proto::to_json_pretty(rs).as_bytes()).inspect_err(|e| eprintln!("[agent] cannot write {RSTATE}: {e}"))
+        write_atomic(
+            &self.cfg.root.join(RSTATE),
+            rii_proto::to_json_pretty(rs).as_bytes(),
+        )
+        .inspect_err(|e| eprintln!("[agent] cannot write {RSTATE}: {e}"))
     }
 
     /// The newest desired record any hub holds for this device, asked home hub first. A hub that
@@ -303,7 +393,12 @@ impl App {
         let mut answers: Vec<(&HubRef, Option<(Signed, Desired)>)> = Vec::new();
         let mut unreadable: Option<String> = None;
         for hub in &self.cfg.hubs {
-            let r = self.http.get(format!("{}/desired/{}", hub.url, self.cfg.name)).timeout(Duration::from_secs(3)).send().await;
+            let r = self
+                .http
+                .get(format!("{}/desired/{}", hub.url, self.cfg.name))
+                .timeout(Duration::from_secs(3))
+                .send()
+                .await;
             match r {
                 Ok(r) if r.status().is_success() => {
                     // A record that is not read is never dropped without a word: the operator wrote it, and the drone
@@ -312,31 +407,61 @@ impl App {
                     let env = match serde_json::from_str::<Signed>(&text) {
                         Ok(v) => v,
                         Err(e) => {
-                            let what = if serde_json::from_str::<serde_json::Value>(&text).is_err() { "the answer is not JSON" } else { "the answer is not a signed record" };
-                            unreadable = Some(format!("hub {} holds a record this agent cannot read: {what} ({e})", hub.name));
+                            let what = if serde_json::from_str::<serde_json::Value>(&text).is_err()
+                            {
+                                "the answer is not JSON"
+                            } else {
+                                "the answer is not a signed record"
+                            };
+                            unreadable = Some(format!(
+                                "hub {} holds a record this agent cannot read: {what} ({e})",
+                                hub.name
+                            ));
                             continue;
                         }
                     };
                     // The signature first: nothing of a record is read as the operator's before it is checked. The version
                     // after it: a record of a later protocol may not have the shape this agent knows, and is not acted on
                     // even where it happens to parse.
-                    let proto = serde_json::from_str::<serde_json::Value>(&env.payload).ok().and_then(|v| v.get("proto").and_then(|p| p.as_u64())).unwrap_or(0);
+                    let proto = serde_json::from_str::<serde_json::Value>(&env.payload)
+                        .ok()
+                        .and_then(|v| v.get("proto").and_then(|p| p.as_u64()))
+                        .unwrap_or(0);
                     if let Err(e) = env.verify(trust::PURPOSE_DESIRED, &self.cfg.operator_keys) {
-                        unreadable = Some(format!("hub {} holds a record this device REFUSES: {e}", hub.name));
+                        unreadable = Some(format!(
+                            "hub {} holds a record this device REFUSES: {e}",
+                            hub.name
+                        ));
                         continue;
                     }
                     if let Err(e) = rii_proto::check_record_proto("desired record", proto) {
-                        unreadable = Some(format!("hub {} holds a record this agent cannot read: {e}", hub.name));
+                        unreadable = Some(format!(
+                            "hub {} holds a record this agent cannot read: {e}",
+                            hub.name
+                        ));
                         continue;
                     }
                     // A signed text that is not a record of this agent's shape is the operator's, and unreadable (not refused).
                     if let Err(e) = serde_json::from_str::<Desired>(&env.payload) {
-                        unreadable = Some(format!("hub {} holds a record this agent cannot read: {e}", hub.name));
+                        unreadable = Some(format!(
+                            "hub {} holds a record this agent cannot read: {e}",
+                            hub.name
+                        ));
                         continue;
                     }
-                    match trust::open_desired(&env, &self.cfg.operator_keys, &self.cfg.name, &self.cfg.fleet) {
+                    match trust::open_desired(
+                        &env,
+                        &self.cfg.operator_keys,
+                        &self.cfg.name,
+                        &self.cfg.fleet,
+                    ) {
                         Ok(d) => answers.push((hub, Some((env, d)))),
-                        Err(e) => unreadable = Some(format!("hub {} holds a record this device REFUSES: {e}", hub.name)),
+                        Err(e) => {
+                            unreadable = Some(format!(
+                                "hub {} holds a record this device REFUSES: {e}",
+                                hub.name
+                            ))
+                        }
                     }
                 }
                 Ok(r) if r.status() == StatusCode::NOT_FOUND => answers.push((hub, None)),
@@ -345,7 +470,11 @@ impl App {
                 Ok(r) if r.status().is_server_error() => {
                     let status = r.status();
                     let said = r.text().await.unwrap_or_default();
-                    unreadable = Some(format!("hub {} cannot serve the desired record ({status}): {}", hub.name, said.trim()));
+                    unreadable = Some(format!(
+                        "hub {} cannot serve the desired record ({status}): {}",
+                        hub.name,
+                        said.trim()
+                    ));
                 }
                 _ => {}
             }
@@ -353,19 +482,52 @@ impl App {
         if let Some(why) = &unreadable {
             if self.fetch_said.locked().insert(format!("proto|{why}")) {
                 self.say(format!("[agent] {why}")).await;
-                let (kind, level) = if why.contains("REFUSES") { ("release.desired_refused", "error") } else { ("release.desired_unreadable", "warn") };
+                let (kind, level) = if why.contains("REFUSES") {
+                    ("release.desired_refused", "error")
+                } else {
+                    ("release.desired_unreadable", "warn")
+                };
                 self.event(level, kind, why.clone(), serde_json::json!({"why": why}));
             }
         }
         *self.unreadable.locked() = unreadable;
-        let (_, winner) = answers.iter().filter_map(|(_, d)| d.clone()).reduce(|a, b| if b.1.wins_over(&a.1) { b } else { a })?;
-        let winner_env = answers.iter().filter_map(|(_, d)| d.as_ref()).find(|(_, d)| *d == winner).map(|(e, _)| e.clone())?;
+        let (_, winner) = answers
+            .iter()
+            .filter_map(|(_, d)| d.clone())
+            .reduce(|a, b| if b.1.wins_over(&a.1) { b } else { a })?;
+        let winner_env = answers
+            .iter()
+            .filter_map(|(_, d)| d.as_ref())
+            .find(|(_, d)| *d == winner)
+            .map(|(e, _)| e.clone())?;
         for (hub, d) in &answers {
             if d.as_ref().is_none_or(|(_, d)| winner.wins_over(d)) {
-                let put = self.http.put(format!("{}/desired/{}", hub.url, self.cfg.name)).json(&winner_env).timeout(Duration::from_secs(3)).send().await;
+                let put = self
+                    .http
+                    .put(format!("{}/desired/{}", hub.url, self.cfg.name))
+                    .json(&winner_env)
+                    .timeout(Duration::from_secs(3))
+                    .send()
+                    .await;
                 if put.is_ok_and(|r| r.status().is_success()) {
-                    self.say(format!("[agent] desired generation {} carried to {} (it had {})", winner.generation, hub.name, d.as_ref().map(|(_, d)| d.generation.to_string()).unwrap_or_else(|| "none".into()))).await;
-                    self.event("info", "release.desired_carried", format!("desired generation {} carried to hub {}", winner.generation, hub.name), serde_json::json!({"hub": hub.name, "generation": winner.generation}));
+                    self.say(format!(
+                        "[agent] desired generation {} carried to {} (it had {})",
+                        winner.generation,
+                        hub.name,
+                        d.as_ref()
+                            .map(|(_, d)| d.generation.to_string())
+                            .unwrap_or_else(|| "none".into())
+                    ))
+                    .await;
+                    self.event(
+                        "info",
+                        "release.desired_carried",
+                        format!(
+                            "desired generation {} carried to hub {}",
+                            winner.generation, hub.name
+                        ),
+                        serde_json::json!({"hub": hub.name, "generation": winner.generation}),
+                    );
                 }
             }
         }
@@ -383,7 +545,12 @@ impl App {
             return None;
         }
         if since > 0.0 {
-            let written = std::fs::metadata(&path).and_then(|m| m.modified()).ok()?.duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+            let written = std::fs::metadata(&path)
+                .and_then(|m| m.modified())
+                .ok()?
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(0.0);
             // File times are coarse (a clock tick): a second of slack, no more.
             if written + 1.0 < since {
                 return None;
@@ -413,7 +580,9 @@ fn goto_failure(f: &Fail) -> &'static str {
 /// What this device is (detected once, plus what the operator set).
 async fn my_facts(app: &App) -> rii_proto::Facts {
     let (pixi, root) = (app.cfg.pixi.clone(), app.cfg.root.clone());
-    tokio::task::spawn_blocking(move || crate::facts::current(&pixi, &root)).await.unwrap_or_default()
+    tokio::task::spawn_blocking(move || crate::facts::current(&pixi, &root))
+        .await
+        .unwrap_or_default()
 }
 
 /// The report of this device now, from the state and the persisted reconcile progress.
@@ -430,7 +599,12 @@ async fn make_report(app: &App) -> Report {
         "broken".to_string()
     } else if app.installing.load(Ordering::SeqCst) {
         "installing".to_string()
-    } else if unreadable.is_some() && (rs.seen.is_none() || rs.phase.is_empty() || rs.phase == "converged" || rs.phase == "idle") {
+    } else if unreadable.is_some()
+        && (rs.seen.is_none()
+            || rs.phase.is_empty()
+            || rs.phase == "converged"
+            || rs.phase == "idle")
+    {
         "pending".to_string()
     } else if rs.seen.is_none() {
         "idle".to_string()
@@ -448,8 +622,14 @@ async fn make_report(app: &App) -> Report {
         generation: rs.handled,
         seen_generation: seen_gen,
         health: app.current_health(st.release.as_ref(), 0.0),
-        release_sha256: st.release.as_ref().and_then(|r| app.recorded_sha("releases", r)),
-        model_sha256: st.model.as_ref().and_then(|m| app.recorded_sha("models", m)),
+        release_sha256: st
+            .release
+            .as_ref()
+            .and_then(|r| app.recorded_sha("releases", r)),
+        model_sha256: st
+            .model
+            .as_ref()
+            .and_then(|m| app.recorded_sha("models", m)),
         release: st.release,
         model: st.model,
         state,
@@ -464,13 +644,21 @@ async fn make_report(app: &App) -> Report {
 async fn push_report(app: &App) {
     let r = trust::sign_report(&make_report(app).await, &app.identity);
     for hub in &app.cfg.hubs {
-        let _ = app.http.put(format!("{}/reports/{}", hub.url, app.cfg.name)).json(&r).timeout(Duration::from_secs(3)).send().await;
+        let _ = app
+            .http
+            .put(format!("{}/reports/{}", hub.url, app.cfg.name))
+            .json(&r)
+            .timeout(Duration::from_secs(3))
+            .send()
+            .await;
     }
 }
 
 /// One step of reconciling: judge what a switch just did, look for a newer desired state, act on it.
 pub(super) async fn reconcile_tick(app: &App) {
-    let Ok(_one) = app.reconcile_lock.try_lock() else { return };
+    let Ok(_one) = app.reconcile_lock.try_lock() else {
+        return;
+    };
     let mut st = app.state().await;
     if st.error.is_some() {
         return;
@@ -480,8 +668,14 @@ pub(super) async fn reconcile_tick(app: &App) {
         Err(e) => {
             // Said once, not every tick; the report says it to the hubs all the time (`broken`).
             if app.fetch_said.locked().insert(format!("{RSTATE}|{e}")) {
-                app.say(format!("[agent] STATE BROKEN, nothing is reconciled: {e}")).await;
-                app.event("error", "state.corrupt", format!("the reconcile progress is broken, nothing is reconciled: {e}"), serde_json::json!({"error": e}));
+                app.say(format!("[agent] STATE BROKEN, nothing is reconciled: {e}"))
+                    .await;
+                app.event(
+                    "error",
+                    "state.corrupt",
+                    format!("the reconcile progress is broken, nothing is reconciled: {e}"),
+                    serde_json::json!({"error": e}),
+                );
             }
             return;
         }
@@ -498,7 +692,15 @@ pub(super) async fn reconcile_tick(app: &App) {
     }
     if let Some(d) = app.poll_desired().await {
         if rs.seen.as_ref().is_none_or(|s| d.wins_over(s)) {
-            app.say(format!("[agent] desired state, generation {}: release {}, model {} (rollout {}, wave {})", d.generation, d.release.as_deref().unwrap_or("—"), d.model.as_deref().unwrap_or("—"), d.rollout, d.wave)).await;
+            app.say(format!(
+                "[agent] desired state, generation {}: release {}, model {} (rollout {}, wave {})",
+                d.generation,
+                d.release.as_deref().unwrap_or("—"),
+                d.model.as_deref().unwrap_or("—"),
+                d.rollout,
+                d.wave
+            ))
+            .await;
             app.event(
                 "info",
                 "release.desired",
@@ -519,8 +721,17 @@ pub(super) async fn reconcile_tick(app: &App) {
             rs.handled = d.generation;
             rs.phase = "refused".into();
             rs.reason = Some(why.clone());
-            app.say(format!("[agent] generation {}: refused, {why}", d.generation)).await;
-            app.event("warn", "release.expired", format!("generation {}: refused, {why}", d.generation), serde_json::json!({"generation": d.generation, "why": why}));
+            app.say(format!(
+                "[agent] generation {}: refused, {why}",
+                d.generation
+            ))
+            .await;
+            app.event(
+                "warn",
+                "release.expired",
+                format!("generation {}: refused, {why}", d.generation),
+                serde_json::json!({"generation": d.generation, "why": why}),
+            );
             let _ = app.save_rstate(&rs);
             return;
         }
@@ -533,7 +744,9 @@ pub(super) async fn reconcile_tick(app: &App) {
 async fn apply(app: &App, rs: &mut RState, d: &Desired, st: &DeviceState) {
     // The release that runs is the one the record means only when the whole hash agrees: two archives can share the 16
     // characters of an id, and the folder on the disk is named by those.
-    let want_release = d.release.clone().filter(|r| st.release.as_ref() != Some(r) || app.recorded_sha("releases", r) != d.release_sha256);
+    let want_release = d.release.clone().filter(|r| {
+        st.release.as_ref() != Some(r) || app.recorded_sha("releases", r) != d.release_sha256
+    });
     let mut collision: Option<String> = None;
     if let (Some(r), Some(sha)) = (&want_release, &d.release_sha256) {
         if app.cfg.root.join("releases").join(r).exists() {
@@ -551,8 +764,14 @@ async fn apply(app: &App, rs: &mut RState, d: &Desired, st: &DeviceState) {
         rs.handled = d.generation;
         rs.phase = "refused".into();
         rs.reason = Some(why.clone());
-        app.say(format!("[agent] generation {}: {why}", d.generation)).await;
-        app.event("error", "release.reconcile", format!("generation {}: refused — {why}", d.generation), serde_json::json!({"generation": d.generation, "result": "refused", "why": why}));
+        app.say(format!("[agent] generation {}: {why}", d.generation))
+            .await;
+        app.event(
+            "error",
+            "release.reconcile",
+            format!("generation {}: refused — {why}", d.generation),
+            serde_json::json!({"generation": d.generation, "result": "refused", "why": why}),
+        );
         return;
     }
     // The compatibility gate, on the device: a record that asks for a release this device cannot run is
@@ -565,7 +784,11 @@ async fn apply(app: &App, rs: &mut RState, d: &Desired, st: &DeviceState) {
             rs.handled = d.generation;
             rs.phase = "held".into();
             rs.reason = Some(why.clone());
-            app.say(format!("[agent] generation {}: {why}; nothing was fetched", d.generation)).await;
+            app.say(format!(
+                "[agent] generation {}: {why}; nothing was fetched",
+                d.generation
+            ))
+            .await;
             app.event("warn", "device.held", format!("generation {}: {why}", d.generation), serde_json::json!({"generation": d.generation, "release": d.release, "unmet": unmet}));
             return;
         }
@@ -573,11 +796,26 @@ async fn apply(app: &App, rs: &mut RState, d: &Desired, st: &DeviceState) {
     if let Some(sc) = &d.scenario {
         // The scenario is part of the record: a drone that could not write it must not call the record done, or it
         // would fly on the old scenario while the hub counts it converged. Not handled, retried on the next tick.
-        if let Err(e) = write_atomic(&app.work().join("scenario.json"), rii_proto::to_json_pretty(sc).as_bytes()) {
+        if let Err(e) = write_atomic(
+            &app.work().join("scenario.json"),
+            rii_proto::to_json_pretty(sc).as_bytes(),
+        ) {
             let why = format!("cannot write scenario.json: {e}");
             if rs.reason.as_deref() != Some(why.as_str()) {
-                app.say(format!("[agent] generation {}: {why}; will retry", d.generation)).await;
-                app.event("warn", "release.reconcile", format!("generation {}: not done yet, will retry — {why}", d.generation), serde_json::json!({"generation": d.generation, "result": "retry", "why": why}));
+                app.say(format!(
+                    "[agent] generation {}: {why}; will retry",
+                    d.generation
+                ))
+                .await;
+                app.event(
+                    "warn",
+                    "release.reconcile",
+                    format!(
+                        "generation {}: not done yet, will retry — {why}",
+                        d.generation
+                    ),
+                    serde_json::json!({"generation": d.generation, "result": "retry", "why": why}),
+                );
             }
             rs.phase = "fetch-failed".into();
             rs.reason = Some(why);
@@ -585,7 +823,13 @@ async fn apply(app: &App, rs: &mut RState, d: &Desired, st: &DeviceState) {
         }
     }
     // NO_MODEL asks for "no model at all"; it is already so when the device has none.
-    let want_model = d.model.clone().filter(|m| if m == rii_proto::NO_MODEL { st.model.is_some() } else { st.model.as_ref() != Some(m) });
+    let want_model = d.model.clone().filter(|m| {
+        if m == rii_proto::NO_MODEL {
+            st.model.is_some()
+        } else {
+            st.model.as_ref() != Some(m)
+        }
+    });
     if want_release.is_none() && want_model.is_none() {
         rs.handled = d.generation;
         rs.reason = None;
@@ -601,8 +845,20 @@ async fn apply(app: &App, rs: &mut RState, d: &Desired, st: &DeviceState) {
         }
         rs.phase = "converged".into();
         // `fetched` stays: it says where the release that is running came from, and nothing was fetched now.
-        app.say(format!("[agent] generation {}: already on the desired release and model", d.generation)).await;
-        app.event("info", "release.reconcile", format!("generation {}: already on the desired state, nothing to do", d.generation), serde_json::json!({"generation": d.generation, "result": "unchanged"}));
+        app.say(format!(
+            "[agent] generation {}: already on the desired release and model",
+            d.generation
+        ))
+        .await;
+        app.event(
+            "info",
+            "release.reconcile",
+            format!(
+                "generation {}: already on the desired state, nothing to do",
+                d.generation
+            ),
+            serde_json::json!({"generation": d.generation, "result": "unchanged"}),
+        );
         return;
     }
     let first_try = rs.attempt != d.generation;
@@ -613,7 +869,15 @@ async fn apply(app: &App, rs: &mut RState, d: &Desired, st: &DeviceState) {
         rs.prev_release = st.release.clone();
         rs.prev_model = st.model.clone();
         rs.fetched = None;
-        app.say(format!("[agent] reconciling to generation {}: release {} → {}, model {} → {}", d.generation, st.release.as_deref().unwrap_or("—"), d.release.as_deref().unwrap_or("—"), st.model.as_deref().unwrap_or("—"), d.model.as_deref().unwrap_or("—"))).await;
+        app.say(format!(
+            "[agent] reconciling to generation {}: release {} → {}, model {} → {}",
+            d.generation,
+            st.release.as_deref().unwrap_or("—"),
+            d.release.as_deref().unwrap_or("—"),
+            st.model.as_deref().unwrap_or("—"),
+            d.model.as_deref().unwrap_or("—")
+        ))
+        .await;
         app.event(
             "info",
             "release.reconcile",
@@ -632,7 +896,15 @@ async fn apply(app: &App, rs: &mut RState, d: &Desired, st: &DeviceState) {
             rs.switching = false;
             rs.phase = "fetch-failed".into();
             rs.reason = Some(why.clone());
-            app.event("warn", "release.reconcile", format!("generation {}: not done yet, will retry — {why}", d.generation), serde_json::json!({"generation": d.generation, "result": "retry", "why": why}));
+            app.event(
+                "warn",
+                "release.reconcile",
+                format!(
+                    "generation {}: not done yet, will retry — {why}",
+                    d.generation
+                ),
+                serde_json::json!({"generation": d.generation, "result": "retry", "why": why}),
+            );
             return;
         }
     }
@@ -642,13 +914,41 @@ async fn apply(app: &App, rs: &mut RState, d: &Desired, st: &DeviceState) {
     let mut result: Result<(), Fail> = Ok(());
     if let Some(r) = want_release {
         let h = app.history("history.json").unwrap_or_default();
-        result = if h.contains(&r) && app.cfg.root.join("releases").join(&r).join("pixi.toml").exists() { do_rollback(app, Some(r), true).await } else { do_install(app, "releases", r, d.release_sha256.as_deref().unwrap_or_default()).await };
+        result = if h.contains(&r)
+            && app
+                .cfg
+                .root
+                .join("releases")
+                .join(&r)
+                .join("pixi.toml")
+                .exists()
+        {
+            do_rollback(app, Some(r), true).await
+        } else {
+            do_install(
+                app,
+                "releases",
+                r,
+                d.release_sha256.as_deref().unwrap_or_default(),
+            )
+            .await
+        };
     }
     if let (Ok(()), Some(m)) = (&result, want_model) {
         let h = app.history("model-history.json").unwrap_or_default();
         result = if m == rii_proto::NO_MODEL {
             do_models_clear(app).await
-        } else if h.contains(&m) { do_models_rollback(app, Some(m)).await } else { do_install(app, "models", m, d.model_sha256.as_deref().unwrap_or_default()).await };
+        } else if h.contains(&m) {
+            do_models_rollback(app, Some(m)).await
+        } else {
+            do_install(
+                app,
+                "models",
+                m,
+                d.model_sha256.as_deref().unwrap_or_default(),
+            )
+            .await
+        };
     }
     match result {
         Ok(()) => {
@@ -679,7 +979,12 @@ async fn apply(app: &App, rs: &mut RState, d: &Desired, st: &DeviceState) {
                     rs.handled = d.generation;
                     rs.phase = "refused".into();
                     rs.reason = Some(f.1.clone());
-                    app.event("error", "release.reconcile", format!("generation {}: refused — {first}", d.generation), serde_json::json!({"generation": d.generation, "result": "refused"}));
+                    app.event(
+                        "error",
+                        "release.reconcile",
+                        format!("generation {}: refused — {first}", d.generation),
+                        serde_json::json!({"generation": d.generation, "result": "refused"}),
+                    );
                 }
                 _ => {
                     // activate() has put the previous release back already.
@@ -706,26 +1011,45 @@ async fn settle(app: &App, rs: &mut RState, st: &DeviceState) {
     if rs.switched_at <= 0.0 {
         rs.switched_at = now(); // a file of an older agent: the wait counts from now
     }
-    let limit = d.gate.as_ref().and_then(|g| g.settle_seconds).unwrap_or(SETTLE_SECONDS);
+    let limit = d
+        .gate
+        .as_ref()
+        .and_then(|g| g.settle_seconds)
+        .unwrap_or(SETTLE_SECONDS);
     let late = now() - rs.switched_at > limit as f64;
     let mut judged = true;
     let why = if !st.running && st.docked {
         return; // stopped on purpose: nothing to judge
     } else if !st.running {
-        Some(format!("the new payload is not running ({})", app.starts.locked().last_exit.clone().unwrap_or_else(|| "it never came up".into())))
+        Some(format!(
+            "the new payload is not running ({})",
+            app.starts
+                .locked()
+                .last_exit
+                .clone()
+                .unwrap_or_else(|| "it never came up".into())
+        ))
     } else {
         // A model switch restarts nothing: its report must name the new model.
-        let report = app.current_health(st.release.as_ref(), rs.switched_at).filter(|h| {
-            d.model.as_ref().is_none_or(|m| h.model == (m != rii_proto::NO_MODEL).then(|| m.clone()))
-        });
+        let report = app
+            .current_health(st.release.as_ref(), rs.switched_at)
+            .filter(|h| {
+                d.model
+                    .as_ref()
+                    .is_none_or(|m| h.model == (m != rii_proto::NO_MODEL).then(|| m.clone()))
+            });
         match (report, &d.gate) {
             (None, _) if !late => return,
-            (None, Some(_)) => Some(format!("no health report from the new payload within {limit} s of the switch")),
+            (None, Some(_)) => Some(format!(
+                "no health report from the new payload within {limit} s of the switch"
+            )),
             (None, None) => {
                 judged = false;
                 None
             }
-            (Some(h), Some(g)) => evaluate(&h.numbers, &g.bounds, &g.require).red.map(|r| format!("its health is red under the new release: {r}")),
+            (Some(h), Some(g)) => evaluate(&h.numbers, &g.bounds, &g.require)
+                .red
+                .map(|r| format!("its health is red under the new release: {r}")),
             (Some(_), None) => {
                 judged = false;
                 None
@@ -736,11 +1060,20 @@ async fn settle(app: &App, rs: &mut RState, st: &DeviceState) {
         rs.phase = "converged".into();
         if judged {
             rs.reason = None;
-            app.event("info", "release.reconcile", format!("generation {}: converged, health is green", d.generation), serde_json::json!({"generation": d.generation, "result": "converged"}));
+            app.event(
+                "info",
+                "release.reconcile",
+                format!("generation {}: converged, health is green", d.generation),
+                serde_json::json!({"generation": d.generation, "result": "converged"}),
+            );
         } else {
             let note = "no gate in the record: the health was not held to any bound";
             rs.reason = Some(note.into());
-            app.say(format!("[agent] generation {}: converged, but {note}", d.generation)).await;
+            app.say(format!(
+                "[agent] generation {}: converged, but {note}",
+                d.generation
+            ))
+            .await;
             app.event("warn", "release.reconcile", format!("generation {}: converged, but {note}", d.generation), serde_json::json!({"generation": d.generation, "result": "converged", "judged": false}));
         }
         return;
@@ -755,7 +1088,11 @@ async fn settle(app: &App, rs: &mut RState, st: &DeviceState) {
 async fn self_rollback(app: &App, rs: &mut RState, d: &Desired, why: &str) {
     let mut notes: Vec<String> = Vec::new();
     let st = app.state().await;
-    if let Some(prev) = rs.prev_release.clone().filter(|p| st.release.as_ref() != Some(p)) {
+    if let Some(prev) = rs
+        .prev_release
+        .clone()
+        .filter(|p| st.release.as_ref() != Some(p))
+    {
         if let Err(e) = do_rollback(app, Some(prev.clone()), true).await {
             if e.1.starts_with(crate::AIRBORNE) {
                 // It took off again before the way back could be taken: the way back waits for the next landing.
@@ -766,7 +1103,11 @@ async fn self_rollback(app: &App, rs: &mut RState, d: &Desired, why: &str) {
             notes.push(format!("could not go back to release {prev}: {}", e.1));
         }
     }
-    if let Some(prev) = rs.prev_model.clone().filter(|p| st.model.as_ref() != Some(p)) {
+    if let Some(prev) = rs
+        .prev_model
+        .clone()
+        .filter(|p| st.model.as_ref() != Some(p))
+    {
         if let Err(e) = do_models_rollback(app, Some(prev.clone())).await {
             notes.push(format!("could not go back to model {prev}: {}", e.1));
         }
@@ -777,8 +1118,17 @@ async fn self_rollback(app: &App, rs: &mut RState, d: &Desired, why: &str) {
         }
     }
     rs.phase = "self-rollback".into();
-    let reason = format!("{why}; back on release {}{}", rs.prev_release.as_deref().unwrap_or("—"), if notes.is_empty() { String::new() } else { format!(" ({})", notes.join("; ")) });
-    app.say(format!("[agent] generation {}: {reason}", d.generation)).await;
+    let reason = format!(
+        "{why}; back on release {}{}",
+        rs.prev_release.as_deref().unwrap_or("—"),
+        if notes.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", notes.join("; "))
+        }
+    );
+    app.say(format!("[agent] generation {}: {reason}", d.generation))
+        .await;
     app.event("warn", "rollback.self", format!("generation {}: {reason}", d.generation), serde_json::json!({"generation": d.generation, "why": why, "to_release": rs.prev_release, "to_model": rs.prev_model}));
     rs.reason = Some(reason);
 }

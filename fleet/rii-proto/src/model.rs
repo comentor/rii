@@ -114,7 +114,11 @@ impl ModelFile {
 
 /// A name that is one path component and nothing that is hidden: safe to put under a folder of ours.
 pub fn plain_file_name(n: &str) -> bool {
-    !n.is_empty() && n.len() <= 128 && !n.contains(['/', '\\', '\0']) && !n.starts_with('.') && n.chars().all(|c| !c.is_control())
+    !n.is_empty()
+        && n.len() <= 128
+        && !n.contains(['/', '\\', '\0'])
+        && !n.starts_with('.')
+        && n.chars().all(|c| !c.is_control())
 }
 
 fn is_sha256(s: &str) -> bool {
@@ -140,7 +144,15 @@ pub fn parse_version(v: &str) -> Option<Vec<u64>> {
 /// `a >= b` for two versions of any length (`1.13` and `1.13.0` are equal).
 fn at_least(a: &[u64], b: &[u64]) -> bool {
     let n = a.len().max(b.len());
-    (0..n).map(|i| (a.get(i).copied().unwrap_or(0), b.get(i).copied().unwrap_or(0))).find(|(x, y)| x != y).is_none_or(|(x, y)| x > y)
+    (0..n)
+        .map(|i| {
+            (
+                a.get(i).copied().unwrap_or(0),
+                b.get(i).copied().unwrap_or(0),
+            )
+        })
+        .find(|(x, y)| x != y)
+        .is_none_or(|(x, y)| x > y)
 }
 
 /// What the agent found out about a drone and a model.
@@ -159,38 +171,99 @@ impl Manifest {
         let text = std::str::from_utf8(bytes).context("the manifest is not valid text")?;
         let raw: toml::Value = toml::from_str(text).context("the manifest is not valid TOML")?;
         let schema = raw.get("schema").and_then(|s| s.as_str()).unwrap_or("");
-        ensure!(schema == SCHEMA, "the manifest's schema is '{schema}'; this build reads '{SCHEMA}' only");
-        let m: Manifest = raw.try_into().context("the manifest is not a model manifest")?;
+        ensure!(
+            schema == SCHEMA,
+            "the manifest's schema is '{schema}'; this build reads '{SCHEMA}' only"
+        );
+        let m: Manifest = raw
+            .try_into()
+            .context("the manifest is not a model manifest")?;
         m.validate()?;
         Ok(m)
     }
 
     fn validate(&self) -> Result<()> {
-        ensure!(plain_file_name(&self.name) && self.name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)), "the model's name '{}' is not a plain name (letters, digits, . _ -)", self.name);
+        ensure!(
+            plain_file_name(&self.name)
+                && self
+                    .name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)),
+            "the model's name '{}' is not a plain name (letters, digits, . _ -)",
+            self.name
+        );
         for (light, r) in [("day", self.day), ("evening", self.evening)] {
-            ensure!((0.0..=1.0).contains(&r.p_detect) && r.false_per_km >= 0.0 && r.false_per_km.is_finite(), "[{light}]: p_detect must be 0..1 and false_per_km >= 0");
+            ensure!(
+                (0.0..=1.0).contains(&r.p_detect)
+                    && r.false_per_km >= 0.0
+                    && r.false_per_km.is_finite(),
+                "[{light}]: p_detect must be 0..1 and false_per_km >= 0"
+            );
         }
         let o = &self.onnx;
-        ensure!(plain_file_name(&o.file), "[onnx] file '{}' is not a plain file name", o.file);
-        ensure!(is_sha256(&o.sha256), "[onnx] sha256 is not a whole lowercase SHA-256");
-        ensure!(o.threshold > 0.0 && o.threshold <= 1.0, "[onnx] threshold must be in (0, 1]");
+        ensure!(
+            plain_file_name(&o.file),
+            "[onnx] file '{}' is not a plain file name",
+            o.file
+        );
+        ensure!(
+            is_sha256(&o.sha256),
+            "[onnx] sha256 is not a whole lowercase SHA-256"
+        );
+        ensure!(
+            o.threshold > 0.0 && o.threshold <= 1.0,
+            "[onnx] threshold must be in (0, 1]"
+        );
         match (&o.golden, &o.golden_sha256) {
             (None, None) => {}
             (Some(g), Some(h)) => {
-                ensure!(plain_file_name(g) && *g != o.file, "[onnx] golden '{g}' is not a plain file name of its own");
-                ensure!(is_sha256(h), "[onnx] golden_sha256 is not a whole lowercase SHA-256");
+                ensure!(
+                    plain_file_name(g) && *g != o.file,
+                    "[onnx] golden '{g}' is not a plain file name of its own"
+                );
+                ensure!(
+                    is_sha256(h),
+                    "[onnx] golden_sha256 is not a whole lowercase SHA-256"
+                );
             }
             _ => bail!("[onnx] golden and golden_sha256 go together"),
         }
         let c = &self.compat;
-        ensure!(!c.runtime.is_empty() && c.runtime.chars().all(|ch| ch.is_ascii_alphanumeric() || "_-".contains(ch)), "[compat] runtime '{}' is not a name", c.runtime);
-        ensure!(parse_version(&c.min_version).is_some(), "[compat] min_version '{}' is not a version", c.min_version);
+        ensure!(
+            !c.runtime.is_empty()
+                && c.runtime
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || "_-".contains(ch)),
+            "[compat] runtime '{}' is not a name",
+            c.runtime
+        );
+        ensure!(
+            parse_version(&c.min_version).is_some(),
+            "[compat] min_version '{}' is not a version",
+            c.min_version
+        );
         ensure!(c.opset > 0, "[compat] opset must be a positive number");
-        ensure!(!c.input.name.is_empty() && !c.input.dtype.is_empty() && !c.input.layout.is_empty() && !c.input.shape.is_empty() && c.input.shape.iter().all(|d| *d > 0), "[compat.input] needs a name, a dtype, a layout and a shape of positive sizes");
+        ensure!(
+            !c.input.name.is_empty()
+                && !c.input.dtype.is_empty()
+                && !c.input.layout.is_empty()
+                && !c.input.shape.is_empty()
+                && c.input.shape.iter().all(|d| *d > 0),
+            "[compat.input] needs a name, a dtype, a layout and a shape of positive sizes"
+        );
         if let Some(h) = &self.provenance.data_sha256 {
-            ensure!(is_sha256(h), "[provenance] data_sha256 is not a whole lowercase SHA-256");
+            ensure!(
+                is_sha256(h),
+                "[provenance] data_sha256 is not a whole lowercase SHA-256"
+            );
         }
-        ensure!(!self.provenance.trained_with.is_empty() && !self.provenance.trained_at.is_empty() && !self.provenance.trained_by.is_empty() && !self.provenance.data.is_empty(), "[provenance] says what trained the model, on which data, when and by whom");
+        ensure!(
+            !self.provenance.trained_with.is_empty()
+                && !self.provenance.trained_at.is_empty()
+                && !self.provenance.trained_by.is_empty()
+                && !self.provenance.data.is_empty(),
+            "[provenance] says what trained the model, on which data, when and by whom"
+        );
         Ok(())
     }
 
@@ -202,9 +275,15 @@ impl Manifest {
 
     /// The files that ship with the manifest: the network, and the golden frames when they are named.
     pub fn files(&self) -> Vec<ModelFile> {
-        let mut v = vec![ModelFile { name: self.onnx.file.clone(), sha256: self.onnx.sha256.clone() }];
+        let mut v = vec![ModelFile {
+            name: self.onnx.file.clone(),
+            sha256: self.onnx.sha256.clone(),
+        }];
         if let (Some(g), Some(h)) = (&self.onnx.golden, &self.onnx.golden_sha256) {
-            v.push(ModelFile { name: g.clone(), sha256: h.clone() });
+            v.push(ModelFile {
+                name: g.clone(),
+                sha256: h.clone(),
+            });
         }
         v
     }
@@ -212,8 +291,18 @@ impl Manifest {
     /// The ONNX file's own opset against the manifest's. A manifest that names another opset than its file is refused: the
     /// compatibility check would be made on a number nobody had looked at.
     pub fn check_network(&self, onnx_bytes: &[u8]) -> Result<()> {
-        let got = onnx_opset(onnx_bytes).ok_or_else(|| anyhow!("{} is not an ONNX file the agent can read the opset of", self.onnx.file))?;
-        ensure!(got == self.compat.opset, "REFUSED: the manifest says {} is written in ONNX opset {}, the file says opset {got}", self.onnx.file, self.compat.opset);
+        let got = onnx_opset(onnx_bytes).ok_or_else(|| {
+            anyhow!(
+                "{} is not an ONNX file the agent can read the opset of",
+                self.onnx.file
+            )
+        })?;
+        ensure!(
+            got == self.compat.opset,
+            "REFUSED: the manifest says {} is written in ONNX opset {}, the file says opset {got}",
+            self.onnx.file,
+            self.compat.opset
+        );
         Ok(())
     }
 
@@ -226,12 +315,26 @@ impl Manifest {
     /// manifest's rates and never loads the network, so there is nothing for a runtime to refuse.
     pub fn fits(&self, libs: &BTreeMap<String, String>) -> Result<Fit, String> {
         let c = &self.compat;
-        let need = format!("{} >= {} (ONNX opset {})", c.runtime, c.min_version, c.opset);
+        let need = format!(
+            "{} >= {} (ONNX opset {})",
+            c.runtime, c.min_version, c.opset
+        );
         let Some(found) = libs.get(&c.runtime) else {
             if libs.contains_key("brain") {
                 return Ok(Fit::Emulated);
             }
-            let says = if libs.is_empty() { "reports no library versions at all (no payload, or one that does not report them yet)".to_string() } else { format!("reports no {} (it reports {})", c.runtime, libs.iter().map(|(k, v)| format!("{k} {v}")).collect::<Vec<_>>().join(", ")) };
+            let says = if libs.is_empty() {
+                "reports no library versions at all (no payload, or one that does not report them yet)".to_string()
+            } else {
+                format!(
+                    "reports no {} (it reports {})",
+                    c.runtime,
+                    libs.iter()
+                        .map(|(k, v)| format!("{k} {v}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            };
             return Err(format!("REFUSED (compatibility): model {} needs {need}; this drone's payload {says}; with no version to check it is refused, not guessed", self.name));
         };
         let (have, want) = (parse_version(found), parse_version(&c.min_version));
@@ -292,7 +395,11 @@ pub fn onnx_opset(bytes: &[u8]) -> Option<u64> {
         .filter(|f| f.0 == 8 && f.1 == 2)
         .filter_map(|f| {
             let inner = fields(f.2)?;
-            let domain = inner.iter().find(|x| x.0 == 1 && x.1 == 2).map(|x| x.2).unwrap_or(b"");
+            let domain = inner
+                .iter()
+                .find(|x| x.0 == 1 && x.1 == 2)
+                .map(|x| x.2)
+                .unwrap_or(b"");
             let version = inner.iter().find(|x| x.0 == 2 && x.1 == 0).map(|x| x.3)?;
             (domain.is_empty() || domain == b"ai.onnx").then_some(version)
         })
@@ -313,13 +420,24 @@ impl Bundle {
     /// Reads the manifest at `path` and the files it names from the same folder. Refuses a file whose hash is not the one the
     /// manifest names: the operator's own mistake is caught on the operator's side, before anything is sent.
     pub fn load(path: &Path) -> Result<Bundle> {
-        let manifest_bytes = std::fs::read(path).with_context(|| format!("cannot read the model manifest {}", path.display()))?;
-        let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-        let manifest = Manifest::parse(&manifest_bytes).with_context(|| format!("{} is not a model manifest", path.display()))?;
+        let manifest_bytes = std::fs::read(path)
+            .with_context(|| format!("cannot read the model manifest {}", path.display()))?;
+        let dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let manifest = Manifest::parse(&manifest_bytes)
+            .with_context(|| format!("{} is not a model manifest", path.display()))?;
         let mut files = vec![];
         for f in manifest.files() {
             let p = dir.join(&f.name);
-            let bytes = std::fs::read(&p).with_context(|| format!("cannot read {}, which the manifest {} names", p.display(), path.display()))?;
+            let bytes = std::fs::read(&p).with_context(|| {
+                format!(
+                    "cannot read {}, which the manifest {} names",
+                    p.display(),
+                    path.display()
+                )
+            })?;
             files.push((f, bytes));
         }
         Bundle::from_parts(manifest_bytes, files)
@@ -329,18 +447,34 @@ impl Bundle {
     /// opset the manifest names.
     pub fn from_parts(manifest_bytes: Vec<u8>, files: Vec<(ModelFile, Vec<u8>)>) -> Result<Bundle> {
         let manifest = Manifest::parse(&manifest_bytes)?;
-        ensure!(files.iter().map(|(f, _)| f.clone()).collect::<Vec<_>>() == manifest.files(), "the files are not the ones the manifest names");
+        ensure!(
+            files.iter().map(|(f, _)| f.clone()).collect::<Vec<_>>() == manifest.files(),
+            "the files are not the ones the manifest names"
+        );
         for (f, bytes) in &files {
             let got = sha256_hex(bytes);
-            ensure!(got == f.sha256, "{} has SHA-256 {got}, the manifest names {}", f.name, f.sha256);
+            ensure!(
+                got == f.sha256,
+                "{} has SHA-256 {got}, the manifest names {}",
+                f.name,
+                f.sha256
+            );
         }
         manifest.check_network(&files[0].1)?;
-        Ok(Bundle { manifest_bytes, manifest, files })
+        Ok(Bundle {
+            manifest_bytes,
+            manifest,
+            files,
+        })
     }
 
     /// The model's id: the first 16 characters of the manifest's hash, a dash and `<name>.toml`.
     pub fn id(&self) -> String {
-        format!("{}-{}", &sha256_hex(&self.manifest_bytes)[..16], self.manifest.wire_name())
+        format!(
+            "{}-{}",
+            &sha256_hex(&self.manifest_bytes)[..16],
+            self.manifest.wire_name()
+        )
     }
 
     /// Every artifact of the model as (id, bytes): the manifest first, then its files.
@@ -382,7 +516,10 @@ pub mod testing {
     pub fn bundle_with(name: &str, tag: u8, extra: &str) -> Bundle {
         let onnx = tiny_onnx(17, tag);
         let text = manifest_text(name, &onnx, 17, "1.13", extra).into_bytes();
-        let f = Manifest::parse(&text).expect("a manifest of the tests").files().remove(0);
+        let f = Manifest::parse(&text)
+            .expect("a manifest of the tests")
+            .files()
+            .remove(0);
         Bundle::from_parts(text, vec![(f, onnx)]).expect("a bundle of the tests")
     }
 }
@@ -393,7 +530,10 @@ mod tests {
     use super::*;
 
     fn libs(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
     }
 
     #[test]
@@ -401,22 +541,52 @@ mod tests {
         let onnx = tiny_onnx(17, 1);
         let ok = manifest_text("m", &onnx, 17, "1.13", "");
         let m = Manifest::parse(ok.as_bytes()).unwrap();
-        assert_eq!((m.name.as_str(), m.compat.opset, m.files().len()), ("m", 17, 1));
+        assert_eq!(
+            (m.name.as_str(), m.compat.opset, m.files().len()),
+            ("m", 17, 1)
+        );
         assert_eq!(m.wire_name(), "m.toml");
         let e = Manifest::parse(ok.replace("detector.v2", "detector.v3").as_bytes()).unwrap_err();
-        assert!(format!("{e}").contains("schema is 'robolab.detector.v3'"), "{e}");
-        assert!(Manifest::parse(ok.replace("detector.v2", "detector.v1").as_bytes()).is_err(), "the old schema has no network, no compat, no provenance");
+        assert!(
+            format!("{e}").contains("schema is 'robolab.detector.v3'"),
+            "{e}"
+        );
+        assert!(
+            Manifest::parse(ok.replace("detector.v2", "detector.v1").as_bytes()).is_err(),
+            "the old schema has no network, no compat, no provenance"
+        );
         for (what, bad) in [
             ("a short hash", ok.replace(&sha256_hex(&onnx), "abc")),
-            ("an upper-case hash", ok.replace(&sha256_hex(&onnx), &sha256_hex(&onnx).to_uppercase())),
-            ("a path as the file name", ok.replace("file = \"m.onnx\"", "file = \"../m.onnx\"")),
+            (
+                "an upper-case hash",
+                ok.replace(&sha256_hex(&onnx), &sha256_hex(&onnx).to_uppercase()),
+            ),
+            (
+                "a path as the file name",
+                ok.replace("file = \"m.onnx\"", "file = \"../m.onnx\""),
+            ),
             ("no compat", ok.replace("[compat]", "[compatible]")),
-            ("a version that is not one", ok.replace("min_version = \"1.13\"", "min_version = \"new\"")),
-            ("a golden file with no hash", ok.replace("threshold = 0.5\n", "threshold = 0.5\ngolden = \"g.npz\"\n")),
-            ("a rate out of range", ok.replace("p_detect = 0.9", "p_detect = 1.9")),
-            ("a name with a slash", ok.replace("name = \"m\"", "name = \"a/b\"")),
+            (
+                "a version that is not one",
+                ok.replace("min_version = \"1.13\"", "min_version = \"new\""),
+            ),
+            (
+                "a golden file with no hash",
+                ok.replace("threshold = 0.5\n", "threshold = 0.5\ngolden = \"g.npz\"\n"),
+            ),
+            (
+                "a rate out of range",
+                ok.replace("p_detect = 0.9", "p_detect = 1.9"),
+            ),
+            (
+                "a name with a slash",
+                ok.replace("name = \"m\"", "name = \"a/b\""),
+            ),
         ] {
-            assert!(Manifest::parse(bad.as_bytes()).is_err(), "{what} must be refused");
+            assert!(
+                Manifest::parse(bad.as_bytes()).is_err(),
+                "{what} must be refused"
+            );
         }
     }
 
@@ -425,28 +595,71 @@ mod tests {
         assert_eq!(parse_version("1.11.1"), Some(vec![1, 11, 1]));
         assert_eq!(parse_version("1.32.0rc1"), Some(vec![1, 32, 0]));
         assert_eq!(parse_version("dev"), None);
-        let ge = |a: &str, b: &str| at_least(&parse_version(a).unwrap(), &parse_version(b).unwrap());
-        assert!(ge("1.32.0", "1.13") && ge("1.13", "1.13.0") && ge("1.13.0", "1.13") && ge("2.0", "1.99.9"));
-        assert!(!ge("1.11.1", "1.13") && !ge("1.9", "1.13"), "1.9 is older than 1.13 although '9' > '13' as text");
+        let ge =
+            |a: &str, b: &str| at_least(&parse_version(a).unwrap(), &parse_version(b).unwrap());
+        assert!(
+            ge("1.32.0", "1.13")
+                && ge("1.13", "1.13.0")
+                && ge("1.13.0", "1.13")
+                && ge("2.0", "1.99.9")
+        );
+        assert!(
+            !ge("1.11.1", "1.13") && !ge("1.9", "1.13"),
+            "1.9 is older than 1.13 although '9' > '13' as text"
+        );
     }
 
     #[test]
     fn the_drone_is_asked_what_it_runs_and_a_missing_answer_is_a_refusal() {
-        let m = Manifest::parse(manifest_text("m", &tiny_onnx(17, 1), 17, "1.13", "").as_bytes()).unwrap();
-        assert_eq!(m.fits(&libs(&[("onnxruntime", "1.32.0"), ("python", "3.13.1")])), Ok(Fit::Runs { runtime: "onnxruntime".into(), found: "1.32.0".into() }));
-        let old = m.fits(&libs(&[("onnxruntime", "1.11.1"), ("python", "3.10.14"), ("numpy", "1.26.4")])).unwrap_err();
-        for part in ["onnxruntime >= 1.13", "opset 17", "reports onnxruntime 1.11.1", "model m"] {
+        let m = Manifest::parse(manifest_text("m", &tiny_onnx(17, 1), 17, "1.13", "").as_bytes())
+            .unwrap();
+        assert_eq!(
+            m.fits(&libs(&[("onnxruntime", "1.32.0"), ("python", "3.13.1")])),
+            Ok(Fit::Runs {
+                runtime: "onnxruntime".into(),
+                found: "1.32.0".into()
+            })
+        );
+        let old = m
+            .fits(&libs(&[
+                ("onnxruntime", "1.11.1"),
+                ("python", "3.10.14"),
+                ("numpy", "1.26.4"),
+            ]))
+            .unwrap_err();
+        for part in [
+            "onnxruntime >= 1.13",
+            "opset 17",
+            "reports onnxruntime 1.11.1",
+            "model m",
+        ] {
             assert!(old.contains(part), "{part} must be in the refusal: {old}");
         }
         let none = m.fits(&libs(&[])).unwrap_err();
-        assert!(none.contains("no library versions") && none.contains("REFUSED"), "{none}");
-        let no_ort = m.fits(&libs(&[("python", "3.13.1"), ("numpy", "2.1.0")])).unwrap_err();
-        assert!(no_ort.contains("reports no onnxruntime") && no_ort.contains("numpy 2.1.0"), "{no_ort}");
-        assert!(m.fits(&libs(&[("onnxruntime", "latest")])).unwrap_err().contains("not a version"));
+        assert!(
+            none.contains("no library versions") && none.contains("REFUSED"),
+            "{none}"
+        );
+        let no_ort = m
+            .fits(&libs(&[("python", "3.13.1"), ("numpy", "2.1.0")]))
+            .unwrap_err();
+        assert!(
+            no_ort.contains("reports no onnxruntime") && no_ort.contains("numpy 2.1.0"),
+            "{no_ort}"
+        );
+        assert!(m
+            .fits(&libs(&[("onnxruntime", "latest")]))
+            .unwrap_err()
+            .contains("not a version"));
         // A brain flies the rates and never loads the network.
-        assert_eq!(m.fits(&libs(&[("brain", "0.1.0"), ("backend", "kinematic")])), Ok(Fit::Emulated));
+        assert_eq!(
+            m.fits(&libs(&[("brain", "0.1.0"), ("backend", "kinematic")])),
+            Ok(Fit::Emulated)
+        );
         // ...unless it says it also has the runtime: then the version counts.
-        assert!(m.fits(&libs(&[("brain", "0.1.0"), ("onnxruntime", "1.11.1")])).is_err());
+        assert!(m
+            .fits(&libs(&[("brain", "0.1.0"), ("onnxruntime", "1.11.1")]))
+            .is_err());
     }
 
     #[test]
@@ -458,9 +671,13 @@ mod tests {
         let mut cut = tiny_onnx(17, 1);
         cut.pop();
         assert_eq!(onnx_opset(&cut), None, "a file cut short is not read");
-        let m = Manifest::parse(manifest_text("m", &tiny_onnx(17, 1), 16, "1.13", "").as_bytes()).unwrap();
+        let m = Manifest::parse(manifest_text("m", &tiny_onnx(17, 1), 16, "1.13", "").as_bytes())
+            .unwrap();
         let e = m.check_network(&tiny_onnx(17, 1)).unwrap_err();
-        assert!(format!("{e}").contains("opset 16") && format!("{e}").contains("opset 17"), "{e}");
+        assert!(
+            format!("{e}").contains("opset 16") && format!("{e}").contains("opset 17"),
+            "{e}"
+        );
     }
 
     /// The real network of the repository is opset 17: the manifest of boat-good says so, and says it truthfully.
@@ -468,10 +685,15 @@ mod tests {
     fn the_real_models_of_the_repository_are_what_their_manifests_say() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../payloads/models");
         for name in ["boat-good", "boat-evening-blind"] {
-            let b = Bundle::load(&dir.join(format!("{name}.toml"))).unwrap_or_else(|e| panic!("{name}: {e:#}"));
+            let b = Bundle::load(&dir.join(format!("{name}.toml")))
+                .unwrap_or_else(|e| panic!("{name}: {e:#}"));
             assert_eq!(b.manifest.name, name);
             assert_eq!(onnx_opset(&b.files[0].1), Some(17), "{name}");
-            assert_eq!(b.manifest.files().len(), 2, "the golden frames ship with the model");
+            assert_eq!(
+                b.manifest.files().len(),
+                2,
+                "the golden frames ship with the model"
+            );
             assert!(b.id().ends_with(&format!("-{name}.toml")));
         }
     }
@@ -481,7 +703,8 @@ mod tests {
         let onnx = tiny_onnx(17, 1);
         let text = manifest_text("m", &onnx, 17, "1.13", "").into_bytes();
         let m = Manifest::parse(&text).unwrap();
-        let ok = Bundle::from_parts(text.clone(), vec![(m.files()[0].clone(), onnx.clone())]).unwrap();
+        let ok =
+            Bundle::from_parts(text.clone(), vec![(m.files()[0].clone(), onnx.clone())]).unwrap();
         assert_eq!(ok.artifacts().len(), 2);
         assert!(ok.id().starts_with(&sha256_hex(&text)[..16]));
         let swapped = tiny_onnx(17, 2);

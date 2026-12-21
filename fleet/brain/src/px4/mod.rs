@@ -54,7 +54,10 @@ pub const SUB_LOITER: u8 = 3;
 pub const SUB_LAND: u8 = 6;
 
 pub fn px4_mode(custom_mode: u32) -> (u8, u8) {
-    (((custom_mode >> 16) & 0xFF) as u8, ((custom_mode >> 24) & 0xFF) as u8)
+    (
+        ((custom_mode >> 16) & 0xFF) as u8,
+        ((custom_mode >> 24) & 0xFF) as u8,
+    )
 }
 
 pub fn mode_name(custom_mode: u32) -> String {
@@ -80,7 +83,10 @@ pub fn mode_name(custom_mode: u32) -> String {
 }
 
 fn hand_flown(main: u8) -> bool {
-    matches!(main, MAIN_MANUAL | MAIN_ALTCTL | MAIN_POSCTL | MAIN_ACRO | MAIN_STABILIZED)
+    matches!(
+        main,
+        MAIN_MANUAL | MAIN_ALTCTL | MAIN_POSCTL | MAIN_ACRO | MAIN_STABILIZED
+    )
 }
 
 /// What the autopilot told us.
@@ -116,16 +122,30 @@ pub struct Heard {
 /// The PX4 parameters that make up how it lands (v1.17): the descent speed above `MPC_LAND_ALT1`, the two altitudes
 /// between which it slows in a straight line, the speed below the second, and how long the land detector waits.
 /// The second field is PX4's documented default, used for a parameter PX4 does not answer.
-pub const LAND_PARAMS: [(&str, f32); 5] = [("MPC_Z_VEL_MAX_DN", 1.5), ("MPC_LAND_ALT1", 10.0), ("MPC_LAND_ALT2", 5.0), ("MPC_LAND_SPEED", 0.7), ("LNDMC_TRIG_TIME", 1.0)];
+pub const LAND_PARAMS: [(&str, f32); 5] = [
+    ("MPC_Z_VEL_MAX_DN", 1.5),
+    ("MPC_LAND_ALT1", 10.0),
+    ("MPC_LAND_ALT2", 5.0),
+    ("MPC_LAND_SPEED", 0.7),
+    ("LNDMC_TRIG_TIME", 1.0),
+];
 /// Seconds without all of [`LAND_PARAMS`] after which the defaults stand for the missing ones, and say so.
 const PARAM_WAIT_S: f64 = 20.0;
 
 /// The landing profile of `answered` (name -> value), a default for each parameter missing from it.
 pub fn land_profile(answered: &std::collections::BTreeMap<String, f32>) -> LandProfile {
     // a f32 off the wire, as the decimal it was set as (0.7 arrives as 0.699999988…)
-    let v = |i: usize| (*answered.get(LAND_PARAMS[i].0).unwrap_or(&LAND_PARAMS[i].1) as f64 * 1e4).round() / 1e4;
+    let v = |i: usize| {
+        (*answered.get(LAND_PARAMS[i].0).unwrap_or(&LAND_PARAMS[i].1) as f64 * 1e4).round() / 1e4
+    };
     // PX4 itself never lands slower than it descends (mc_pos_control: MPC_LAND_SPEED = min(MPC_LAND_SPEED, MPC_Z_VEL_MAX_DN))
-    LandProfile { fast_ms: v(0), alt1: v(1), alt2: v(2), slow_ms: v(3).min(v(0)), settle_s: v(4) }
+    LandProfile {
+        fast_ms: v(0),
+        alt1: v(1),
+        alt2: v(2),
+        slow_ms: v(3).min(v(0)),
+        settle_s: v(4),
+    }
 }
 
 /// A HEARTBEAT of an autopilot (component 1): what tells the first PX4 on the link from a companion or a GCS.
@@ -154,27 +174,61 @@ impl Heard {
         match m {
             MavMessage::HEARTBEAT(hb) => {
                 self.custom_mode = hb.custom_mode;
-                self.armed = hb.base_mode.contains(MavModeFlag::MAV_MODE_FLAG_SAFETY_ARMED);
-                self.critical = matches!(hb.system_status, MavState::MAV_STATE_CRITICAL | MavState::MAV_STATE_EMERGENCY);
+                self.armed = hb
+                    .base_mode
+                    .contains(MavModeFlag::MAV_MODE_FLAG_SAFETY_ARMED);
+                self.critical = matches!(
+                    hb.system_status,
+                    MavState::MAV_STATE_CRITICAL | MavState::MAV_STATE_EMERGENCY
+                );
             }
             MavMessage::LOCAL_POSITION_NED(p) => {
                 // PX4 sends NaN while its estimate is invalid. Such a sample is dropped: a NaN position would reach the
                 // brain's sorting and its auction. The last good one stays, and so does its age (`local_at`): the link is
                 // alive, the position is not, and `Px4::state` stops calling the vehicle ready once that has lasted
                 // `Px4Cfg::pos_timeout_s`.
-                let v = [p.x as f64, p.y as f64, p.z as f64, p.vx as f64, p.vy as f64, p.vz as f64];
+                let v = [
+                    p.x as f64,
+                    p.y as f64,
+                    p.z as f64,
+                    p.vx as f64,
+                    p.vy as f64,
+                    p.vz as f64,
+                ];
                 if v.iter().all(|x| x.is_finite()) {
                     self.local = Some(v);
                     self.local_at = Some(wall);
                 }
             }
-            MavMessage::GLOBAL_POSITION_INT(g) => self.global = Some([g.lat as f64 * 1e-7, g.lon as f64 * 1e-7, g.alt as f64 * 1e-3, g.relative_alt as f64 * 1e-3]),
-            MavMessage::GPS_GLOBAL_ORIGIN(o) => self.origin = Some([o.latitude as f64 * 1e-7, o.longitude as f64 * 1e-7, o.altitude as f64 * 1e-3]),
+            MavMessage::GLOBAL_POSITION_INT(g) => {
+                self.global = Some([
+                    g.lat as f64 * 1e-7,
+                    g.lon as f64 * 1e-7,
+                    g.alt as f64 * 1e-3,
+                    g.relative_alt as f64 * 1e-3,
+                ])
+            }
+            MavMessage::GPS_GLOBAL_ORIGIN(o) => {
+                self.origin = Some([
+                    o.latitude as f64 * 1e-7,
+                    o.longitude as f64 * 1e-7,
+                    o.altitude as f64 * 1e-3,
+                ])
+            }
             MavMessage::EXTENDED_SYS_STATE(s) => self.landed_state = Some(s.landed_state),
-            MavMessage::BATTERY_STATUS(b) if b.battery_remaining >= 0 => self.battery_pct = Some(b.battery_remaining),
-            MavMessage::SYS_STATUS(s) if s.battery_remaining >= 0 && self.battery_pct.is_none() => self.battery_pct = Some(s.battery_remaining),
+            MavMessage::BATTERY_STATUS(b) if b.battery_remaining >= 0 => {
+                self.battery_pct = Some(b.battery_remaining)
+            }
+            MavMessage::SYS_STATUS(s) if s.battery_remaining >= 0 && self.battery_pct.is_none() => {
+                self.battery_pct = Some(s.battery_remaining)
+            }
             MavMessage::PARAM_VALUE(v) if v.param_value.is_finite() => {
-                let name: String = v.param_id.iter().take_while(|c| **c != 0).map(|c| *c as char).collect();
+                let name: String = v
+                    .param_id
+                    .iter()
+                    .take_while(|c| **c != 0)
+                    .map(|c| *c as char)
+                    .collect();
                 if LAND_PARAMS.iter().any(|(n, _)| *n == name) {
                     self.params.insert(name, v.param_value);
                 }
@@ -190,7 +244,11 @@ impl Heard {
     pub fn on_ground(&self) -> bool {
         match self.landed_state {
             Some(MavLandedState::MAV_LANDED_STATE_ON_GROUND) => true,
-            Some(MavLandedState::MAV_LANDED_STATE_IN_AIR | MavLandedState::MAV_LANDED_STATE_TAKEOFF | MavLandedState::MAV_LANDED_STATE_LANDING) => false,
+            Some(
+                MavLandedState::MAV_LANDED_STATE_IN_AIR
+                | MavLandedState::MAV_LANDED_STATE_TAKEOFF
+                | MavLandedState::MAV_LANDED_STATE_LANDING,
+            ) => false,
             _ => !self.armed,
         }
     }
@@ -300,14 +358,25 @@ struct Ask {
 }
 
 impl Ask {
-    const NEW: Ask = Ask { sent_at: f64::NEG_INFINITY, tries: 0, quiet_until: f64::NEG_INFINITY, acked: false };
+    const NEW: Ask = Ask {
+        sent_at: f64::NEG_INFINITY,
+        tries: 0,
+        quiet_until: f64::NEG_INFINITY,
+        acked: false,
+    };
 
     /// Is a send due now? If it is, it is booked: the caller sends.
     fn due(&mut self, wall: f64) -> bool {
         if wall < self.quiet_until || (!self.acked && self.tries >= ASK_TRIES) {
             return false;
         }
-        if wall - self.sent_at < if self.acked { ASK_ACKED_WAIT_S } else { ASK_RETRY_S } {
+        if wall - self.sent_at
+            < if self.acked {
+                ASK_ACKED_WAIT_S
+            } else {
+                ASK_RETRY_S
+            }
+        {
             return false;
         }
         if self.acked {
@@ -321,7 +390,10 @@ impl Ask {
 
     /// The burst is over (refused, or out of tries): quiet for `ASK_QUIET_S`, then a new burst.
     fn go_quiet(&mut self, wall: f64) {
-        *self = Ask { quiet_until: wall + ASK_QUIET_S, ..Ask::NEW };
+        *self = Ask {
+            quiet_until: wall + ASK_QUIET_S,
+            ..Ask::NEW
+        };
     }
 
     /// Every try of the burst went out and the last one has had its second: nobody answered.
@@ -367,7 +439,14 @@ pub fn corridor_max(site: &Site, a: (f64, f64), b: (f64, f64)) -> f64 {
 
 impl Px4 {
     /// `rx`/`tx`: the link ([`udp_link`] for a real one); `wall`: the wall clock in seconds.
-    pub fn new(cfg: Px4Cfg, site: Arc<Site>, id: u8, rx: Rx, tx: Tx, wall: Box<dyn Fn() -> f64 + Send>) -> Px4 {
+    pub fn new(
+        cfg: Px4Cfg,
+        site: Arc<Site>,
+        id: u8,
+        rx: Rx,
+        tx: Tx,
+        wall: Box<dyn Fn() -> f64 + Send>,
+    ) -> Px4 {
         let hub = start_hub(&site, id);
         let mut body = Body::on_pad(site.hub(hub), cfg.charge_s);
         body.battery = cfg.params.charge_to.min(1.0);
@@ -437,12 +516,16 @@ impl Px4 {
     }
 
     fn link_ok(&self, wall: f64) -> bool {
-        self.heard.at.is_some_and(|a| wall - a <= self.cfg.link_timeout_s)
+        self.heard
+            .at
+            .is_some_and(|a| wall - a <= self.cfg.link_timeout_s)
     }
 
     /// A valid position arrived within `pos_timeout_s`.
     fn pos_fresh(&self, wall: f64) -> bool {
-        self.heard.local_at.is_some_and(|a| wall - a <= self.cfg.pos_timeout_s)
+        self.heard
+            .local_at
+            .is_some_and(|a| wall - a <= self.cfg.pos_timeout_s)
     }
 
     /// Why the vehicle is not ready (None: it is). The words hold no elapsed time, so they stay the same while the cause does.
@@ -450,7 +533,10 @@ impl Px4 {
         if self.heard.at.is_none() {
             Some("PX4 has not been heard yet".into())
         } else if !self.link_ok(wall) {
-            Some(format!("no message from PX4 for more than {} s (the link is lost)", self.cfg.link_timeout_s))
+            Some(format!(
+                "no message from PX4 for more than {} s (the link is lost)",
+                self.cfg.link_timeout_s
+            ))
         } else if self.heard.origin.is_none() {
             Some("PX4 has not sent its local origin (GPS_GLOBAL_ORIGIN) yet".into())
         } else if self.heard.local.is_none() {
@@ -477,12 +563,19 @@ impl Px4 {
         if !self.heard.on_ground() {
             return None;
         }
-        self.site.hubs.iter().find(|h| ((h.x - pos[0]).powi(2) + (h.y - pos[1]).powi(2)).sqrt() <= 10.0).map(|h| h.id)
+        self.site
+            .hubs
+            .iter()
+            .find(|h| ((h.x - pos[0]).powi(2) + (h.y - pos[1]).powi(2)).sqrt() <= 10.0)
+            .map(|h| h.id)
     }
 
     fn setpoint(&mut self, site_pos: [f64; 3], site_vel: [f64; 2]) {
         let Some(o) = self.heard.origin else { return };
-        let l = self.cfg.bay.to_local(site_pos[0], site_pos[1], site_pos[2], o[0], o[1]);
+        let l = self
+            .cfg
+            .bay
+            .to_local(site_pos[0], site_pos[1], site_pos[2], o[0], o[1]);
         let mut mask = PositionTargetTypemask::POSITION_TARGET_TYPEMASK_AX_IGNORE
             | PositionTargetTypemask::POSITION_TARGET_TYPEMASK_AY_IGNORE
             | PositionTargetTypemask::POSITION_TARGET_TYPEMASK_AZ_IGNORE
@@ -530,13 +623,19 @@ impl Px4 {
         }
         if main != MAIN_OFFBOARD {
             if self.ask_mode.due(wall) {
-                self.command(MavCmd::MAV_CMD_DO_SET_MODE, [1.0, MAIN_OFFBOARD as f32, 0.0, 0.0, 0.0, 0.0, 0.0]);
+                self.command(
+                    MavCmd::MAV_CMD_DO_SET_MODE,
+                    [1.0, MAIN_OFFBOARD as f32, 0.0, 0.0, 0.0, 0.0, 0.0],
+                );
             }
             return;
         }
         if !self.heard.armed {
             if self.ask_arm.due(wall) {
-                self.command(MavCmd::MAV_CMD_COMPONENT_ARM_DISARM, [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+                self.command(
+                    MavCmd::MAV_CMD_COMPONENT_ARM_DISARM,
+                    [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                );
             }
             return;
         }
@@ -553,7 +652,9 @@ impl Px4 {
                 _ => continue,
             };
             match result {
-                MavResult::MAV_RESULT_ACCEPTED | MavResult::MAV_RESULT_IN_PROGRESS => ask.acked = true,
+                MavResult::MAV_RESULT_ACCEPTED | MavResult::MAV_RESULT_IN_PROGRESS => {
+                    ask.acked = true
+                }
                 // "Not now": the next try of the burst is the answer to it.
                 MavResult::MAV_RESULT_TEMPORARILY_REJECTED => {}
                 refused => {
@@ -562,7 +663,10 @@ impl Px4 {
                 }
             }
         }
-        for (command, ask) in [(MavCmd::MAV_CMD_DO_SET_MODE, &mut self.ask_mode), (MavCmd::MAV_CMD_COMPONENT_ARM_DISARM, &mut self.ask_arm)] {
+        for (command, ask) in [
+            (MavCmd::MAV_CMD_DO_SET_MODE, &mut self.ask_mode),
+            (MavCmd::MAV_CMD_COMPONENT_ARM_DISARM, &mut self.ask_arm),
+        ] {
             if ask.ran_out(wall) {
                 ask.go_quiet(wall);
                 said.push(format!("PX4 did not accept {command:?} in {ASK_TRIES} tries; asking again in {ASK_QUIET_S} s"));
@@ -577,7 +681,8 @@ impl Px4 {
     /// The setpoint height for a leg to (x, y) at `agl`: the asked height over the target, and
     /// never less than `min_agl` over the highest ground of the leg.
     pub fn leg_z(&self, from: (f64, f64), to: (f64, f64), agl: f64) -> f64 {
-        (self.site.ground(to.0, to.1) + agl).max(corridor_max(&self.site, from, to) + self.cfg.min_agl)
+        (self.site.ground(to.0, to.1) + agl)
+            .max(corridor_max(&self.site, from, to) + self.cfg.min_agl)
     }
 }
 
@@ -602,9 +707,23 @@ impl Vehicle for Px4 {
             landed: pos.and_then(|p| self.pad_under(p)),
             vel_mps: self.vel,
             heading_deg: self.heading,
-            control: if self.human { Control::Human } else { Control::Brain },
-            control_note: if self.human { self.human_note.clone() } else { format!("mode {}", mode_name(self.heard.custom_mode)) },
-            link: if ok { "ok" } else if self.heard.at.is_some() { "lost" } else { "waiting" },
+            control: if self.human {
+                Control::Human
+            } else {
+                Control::Brain
+            },
+            control_note: if self.human {
+                self.human_note.clone()
+            } else {
+                format!("mode {}", mode_name(self.heard.custom_mode))
+            },
+            link: if ok {
+                "ok"
+            } else if self.heard.at.is_some() {
+                "lost"
+            } else {
+                "waiting"
+            },
             // Ready = the link is alive, PX4 has said where its frame is, and a valid position came within `pos_timeout_s`.
             ready: why_not_ready.is_none(),
             why_not_ready,
@@ -636,14 +755,22 @@ impl Vehicle for Px4 {
             self.send(hb);
         }
         // Ask for the streams and the origin until they come (and every 10 s after, cheaply).
-        let missing = self.heard.origin.is_none() || self.heard.local.is_none() || self.heard.landed_state.is_none();
+        let missing = self.heard.origin.is_none()
+            || self.heard.local.is_none()
+            || self.heard.landed_state.is_none();
         if self.heard.sysid.is_some() && wall - self.last_ask >= if missing { 1.0 } else { 10.0 } {
             self.last_ask = wall;
             for (id, hz) in STREAMS {
-                self.command(MavCmd::MAV_CMD_SET_MESSAGE_INTERVAL, [id as f32, 1e6 / hz, 0.0, 0.0, 0.0, 0.0, 0.0]);
+                self.command(
+                    MavCmd::MAV_CMD_SET_MESSAGE_INTERVAL,
+                    [id as f32, 1e6 / hz, 0.0, 0.0, 0.0, 0.0, 0.0],
+                );
             }
             if self.heard.origin.is_none() {
-                self.command(MavCmd::MAV_CMD_REQUEST_MESSAGE, [49.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+                self.command(
+                    MavCmd::MAV_CMD_REQUEST_MESSAGE,
+                    [49.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                );
             }
         }
 
@@ -651,21 +778,40 @@ impl Vehicle for Px4 {
         // way home will use, and after PARAM_WAIT_S say that PX4's documented defaults stand for what it did not answer.
         if self.heard.sysid.is_some() {
             let since = *self.param_wait_since.get_or_insert(wall);
-            let missing: Vec<&str> = LAND_PARAMS.iter().map(|(n, _)| *n).filter(|n| !self.heard.params.contains_key(*n)).collect();
+            let missing: Vec<&str> = LAND_PARAMS
+                .iter()
+                .map(|(n, _)| *n)
+                .filter(|n| !self.heard.params.contains_key(*n))
+                .collect();
             if !missing.is_empty() && wall - self.last_param_ask >= 1.0 {
                 self.last_param_ask = wall;
                 for name in &missing {
                     let mut id = [0u8; 16];
                     id[..name.len()].copy_from_slice(name.as_bytes());
                     let (target_system, target_component) = (self.target(), 1);
-                    self.send(MavMessage::PARAM_REQUEST_READ(PARAM_REQUEST_READ_DATA { param_index: -1, target_system, target_component, param_id: id.into() }));
+                    self.send(MavMessage::PARAM_REQUEST_READ(PARAM_REQUEST_READ_DATA {
+                        param_index: -1,
+                        target_system,
+                        target_component,
+                        param_id: id.into(),
+                    }));
                 }
             }
-            let state = if missing.is_empty() { Some(true) } else if wall - since >= PARAM_WAIT_S { Some(false) } else { None };
+            let state = if missing.is_empty() {
+                Some(true)
+            } else if wall - since >= PARAM_WAIT_S {
+                Some(false)
+            } else {
+                None
+            };
             if state.is_some() && state != self.landing_said {
                 self.landing_said = state;
                 let l = land_profile(&self.heard.params);
-                let line = if missing.is_empty() { format!("landing profile read from PX4: {l:?}") } else { format!("PX4 did not answer {missing:?}; its documented defaults stand for them: {l:?}") };
+                let line = if missing.is_empty() {
+                    format!("landing profile read from PX4: {l:?}")
+                } else {
+                    format!("PX4 did not answer {missing:?}; its documented defaults stand for them: {l:?}")
+                };
                 eprintln!("px4 d{}: {line}", self.id);
             }
         }
@@ -676,7 +822,14 @@ impl Vehicle for Px4 {
         if self.heard.landed_state == Some(MavLandedState::MAV_LANDED_STATE_ON_GROUND) {
             if let (Some(l), Some(_)) = (self.heard.local, self.heard.origin) {
                 if let Some(p) = self.site_pos() {
-                    if let Some(top) = self.cfg.bay.pads.iter().find(|q| ((q.1 - p[0]).powi(2) + (q.2 - p[1]).powi(2)).sqrt() <= 10.0).map(|q| q.3) {
+                    if let Some(top) = self
+                        .cfg
+                        .bay
+                        .pads
+                        .iter()
+                        .find(|q| ((q.1 - p[0]).powi(2) + (q.2 - p[1]).powi(2)).sqrt() <= 10.0)
+                        .map(|q| q.3)
+                    {
                         self.cfg.bay.spawn_top = top + l[2];
                     }
                 }
@@ -685,7 +838,10 @@ impl Vehicle for Px4 {
         if self.trace && wall - self.last_trace >= 2.0 {
             let dt = (wall - self.last_trace).min(1e6);
             self.last_trace = wall;
-            let hz: Vec<f64> = std::mem::take(&mut self.heard.counts).iter().map(|c| (*c as f64 / dt * 10.0).round() / 10.0).collect();
+            let hz: Vec<f64> = std::mem::take(&mut self.heard.counts)
+                .iter()
+                .map(|c| (*c as f64 / dt * 10.0).round() / 10.0)
+                .collect();
             eprintln!(
                 "px4 trace hz[hb,local,global,batt,ext]={hz:?} t={:.1} sys={:?} mode={} armed={} crit={} landed={:?} local={:?} global={:?} origin={:?} site={:?} batt={:?} engaged={} human={} streamed={} sent={}",
                 wall - self.t0, self.heard.sysid, mode_name(self.heard.custom_mode), self.heard.armed, self.heard.critical, self.heard.landed_state,
@@ -697,11 +853,16 @@ impl Vehicle for Px4 {
         // Who flies: a mode the brain did not set while it flew is a person (or PX4's failsafe).
         let (main, sub) = px4_mode(self.heard.custom_mode);
         let airborne = !self.heard.on_ground();
-        let ours = main == MAIN_OFFBOARD || (self.land_sent && main == MAIN_AUTO && sub == SUB_LAND);
+        let ours =
+            main == MAIN_OFFBOARD || (self.land_sent && main == MAIN_AUTO && sub == SUB_LAND);
         if !self.human && self.engaged && airborne && !ours {
             self.human = true;
             self.human_flew = hand_flown(main);
-            self.human_note = if self.heard.critical { format!("PX4 failsafe, mode {}", mode_name(self.heard.custom_mode)) } else { format!("mode {}", mode_name(self.heard.custom_mode)) };
+            self.human_note = if self.heard.critical {
+                format!("PX4 failsafe, mode {}", mode_name(self.heard.custom_mode))
+            } else {
+                format!("mode {}", mode_name(self.heard.custom_mode))
+            };
             self.engaged = false;
             self.streamed = 0;
             self.land_sent = false;
@@ -712,7 +873,9 @@ impl Vehicle for Px4 {
             }
             // A drone the operator took stays a person's until the operator gives it back, in the air or on the ground;
             // the two ways back below are for a pilot who switched PX4's mode by hand.
-            let handed_back = !self.human_forced && ((airborne && main == MAIN_AUTO && sub == SUB_LOITER && self.human_flew) || (!airborne && !self.heard.armed));
+            let handed_back = !self.human_forced
+                && ((airborne && main == MAIN_AUTO && sub == SUB_LOITER && self.human_flew)
+                    || (!airborne && !self.heard.armed));
             if handed_back {
                 self.human = false;
                 self.human_flew = false;
@@ -751,12 +914,21 @@ impl Vehicle for Px4 {
         a.moved_m = moved;
         self.vel = moved / dt.max(1e-6);
         if moved > 0.05 {
-            self.heading = ((pos[0] - last[0]).atan2(pos[1] - last[1]).to_degrees() + 360.0) % 360.0;
+            self.heading =
+                ((pos[0] - last[0]).atan2(pos[1] - last[1]).to_degrees() + 360.0) % 360.0;
         }
         if on_ground {
             self.body.landed = pad;
             if pad.is_some() {
-                a.charged = self.body.charge_tick_to(dt, if self.hub_charging { f64::INFINITY } else { self.cfg.charge_s }, p.charge_to);
+                a.charged = self.body.charge_tick_to(
+                    dt,
+                    if self.hub_charging {
+                        f64::INFINITY
+                    } else {
+                        self.cfg.charge_s
+                    },
+                    p.charge_to,
+                );
             }
         } else {
             self.body.landed = None;
@@ -792,7 +964,10 @@ impl Vehicle for Px4 {
                     let (ux, uy) = (dx / d, dy / d);
                     let ahead = d.min(look);
                     let v = p.speed * (d / look).min(1.0);
-                    self.setpoint([pos[0] + ux * ahead, pos[1] + uy * ahead, z], [ux * v, uy * v]);
+                    self.setpoint(
+                        [pos[0] + ux * ahead, pos[1] + uy * ahead, z],
+                        [ux * v, uy * v],
+                    );
                 } else {
                     self.setpoint([x, y, z], [0.0, 0.0]);
                 }
@@ -808,7 +983,10 @@ impl Vehicle for Px4 {
                     }
                     self.land_sent = false;
                 }
-                self.command(MavCmd::MAV_CMD_NAV_LAND, [0.0, 0.0, 0.0, f32::NAN, f32::NAN, f32::NAN, 0.0]);
+                self.command(
+                    MavCmd::MAV_CMD_NAV_LAND,
+                    [0.0, 0.0, 0.0, f32::NAN, f32::NAN, f32::NAN, 0.0],
+                );
                 self.land_sent = true;
                 self.land_at = (self.wall)();
             }
@@ -829,7 +1007,13 @@ impl Vehicle for Px4 {
                 h.x += sx;
                 h.y += sy;
                 let d = ((h.x - pos[0]).powi(2) + (h.y - pos[1]).powi(2)).sqrt();
-                let top = self.cfg.bay.pads.iter().find(|p| p.0 == h.name).map_or(h.z, |p| p.3);
+                let top = self
+                    .cfg
+                    .bay
+                    .pads
+                    .iter()
+                    .find(|p| p.0 == h.name)
+                    .map_or(h.z, |p| p.3);
                 if d > 1.5 {
                     // Over the pad first, at the height it came at.
                     self.setpoint([h.x, h.y, pos[2].max(top + 4.0)], [0.0, 0.0]);
@@ -837,7 +1021,10 @@ impl Vehicle for Px4 {
                     self.setpoint([h.x, h.y, top + 4.0], [0.0, 0.0]);
                 } else {
                     // NaN lat/lon: land where it is.
-                    self.command(MavCmd::MAV_CMD_NAV_LAND, [0.0, 0.0, 0.0, f32::NAN, f32::NAN, f32::NAN, 0.0]);
+                    self.command(
+                        MavCmd::MAV_CMD_NAV_LAND,
+                        [0.0, 0.0, 0.0, f32::NAN, f32::NAN, f32::NAN, 0.0],
+                    );
                     self.land_sent = true;
                     self.land_at = (self.wall)();
                 }
@@ -871,7 +1058,10 @@ impl Vehicle for Px4 {
             self.human_note = "handed to the operator".into();
             let (main, _) = px4_mode(self.heard.custom_mode);
             if !self.heard.on_ground() && (main == MAIN_OFFBOARD || main == MAIN_AUTO) {
-                self.command(MavCmd::MAV_CMD_DO_SET_MODE, [1.0, MAIN_POSCTL as f32, 0.0, 0.0, 0.0, 0.0, 0.0]);
+                self.command(
+                    MavCmd::MAV_CMD_DO_SET_MODE,
+                    [1.0, MAIN_POSCTL as f32, 0.0, 0.0, 0.0, 0.0, 0.0],
+                );
             }
         } else {
             self.human = false;
@@ -903,27 +1093,41 @@ pub fn udp_link(url: &str, own_sysid: u8) -> Result<(Rx, Tx)> {
         Some(addr) => {
             let socket = UdpSocket::bind(addr).with_context(|| format!("MAVLink {url}"))?;
             let (q, s, name) = (rx.clone(), slot.clone(), url.to_string());
-            std::thread::Builder::new().name("mavlink-rx".into()).spawn(move || {
-                let Some(conn) = pin_to_autopilot(socket, &name) else { return };
-                let conn = Arc::new(conn);
-                *s.lock().unwrap() = Some(conn.clone());
-                read_into(&conn, &q);
-            })?;
+            std::thread::Builder::new()
+                .name("mavlink-rx".into())
+                .spawn(move || {
+                    let Some(conn) = pin_to_autopilot(socket, &name) else {
+                        return;
+                    };
+                    let conn = Arc::new(conn);
+                    *s.lock().unwrap() = Some(conn.clone());
+                    read_into(&conn, &q);
+                })?;
         }
         None => {
-            let conn = Arc::new(mavlink::connect::<MavMessage>(url).with_context(|| format!("MAVLink {url}"))?);
+            let conn = Arc::new(
+                mavlink::connect::<MavMessage>(url).with_context(|| format!("MAVLink {url}"))?,
+            );
             *slot.lock().unwrap() = Some(conn.clone());
             let q = rx.clone();
-            std::thread::Builder::new().name("mavlink-rx".into()).spawn(move || read_into(&conn, &q))?;
+            std::thread::Builder::new()
+                .name("mavlink-rx".into())
+                .spawn(move || read_into(&conn, &q))?;
         }
     }
     let mut seq: u8 = 0;
     let mut reported: Option<Instant> = None;
     let tx: Tx = Box::new(move |m: &MavMessage| {
         // Until the autopilot has been heard on a pinned link there is nobody to send to.
-        let Some(conn) = slot.lock().unwrap().clone() else { return };
+        let Some(conn) = slot.lock().unwrap().clone() else {
+            return;
+        };
         seq = seq.wrapping_add(1);
-        let h = MavHeader { system_id: own_sysid as u32, component_id: MavComponent::MAV_COMP_ID_ONBOARD_COMPUTER as u8, sequence: seq };
+        let h = MavHeader {
+            system_id: own_sysid as u32,
+            component_id: MavComponent::MAV_COMP_ID_ONBOARD_COMPUTER as u8,
+            sequence: seq,
+        };
         if let Err(e) = conn.send(&h, m) {
             // A refused send (the autopilot's port is closed, no route) must not pass unseen — nor flood the log.
             if reported.is_none_or(|t| t.elapsed() >= SEND_ERROR_EVERY) {
@@ -962,7 +1166,10 @@ fn pin_to_autopilot(socket: UdpSocket, name: &str) -> Option<MavLink> {
             Err(_) => std::thread::sleep(std::time::Duration::from_millis(5)),
         }
     };
-    let conn = socket.connect(peer).and_then(|_| mavlink::UdpConfig::from_socket(socket, mavlink::UdpMode::Udpout)).and_then(|c| c.connect::<MavMessage>());
+    let conn = socket
+        .connect(peer)
+        .and_then(|_| mavlink::UdpConfig::from_socket(socket, mavlink::UdpMode::Udpout))
+        .and_then(|c| c.connect::<MavMessage>());
     match conn {
         Ok(c) => {
             eprintln!("MAVLink {name}: the autopilot is {peer}; nobody else is listened to");

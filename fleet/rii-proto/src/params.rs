@@ -160,14 +160,26 @@ pub fn lookup(name: &str) -> Option<ParamDef> {
 
 /// The default of a parameter by name (the registry has it; a name that is not there is a bug of the caller).
 pub fn default_of(name: &str) -> f64 {
-    lookup(name).unwrap_or_else(|| panic!("'{name}' is not a parameter")).default
+    lookup(name)
+        .unwrap_or_else(|| panic!("'{name}' is not a parameter"))
+        .default
 }
 
 /// A value for people: no more digits than the step has.
 pub fn show(d: &ParamDef, v: f64) -> String {
-    let digits = if d.step >= 1.0 { 0 } else if d.step >= 0.1 { 1 } else { 2 };
+    let digits = if d.step >= 1.0 {
+        0
+    } else if d.step >= 0.1 {
+        1
+    } else {
+        2
+    };
     let t = format!("{v:.digits$}");
-    let t = if v.fract() != 0.0 && digits == 0 { format!("{v}") } else { t };
+    let t = if v.fract() != 0.0 && digits == 0 {
+        format!("{v}")
+    } else {
+        t
+    };
     if d.unit.starts_with("share") || d.unit == "0..1" {
         t
     } else {
@@ -192,10 +204,22 @@ impl Envelope {
     pub fn from_toml(text: &str) -> Envelope {
         let v: toml::Value = match toml::from_str(text) {
             Ok(v) => v,
-            Err(e) => return Envelope { ranges: BTreeMap::new(), error: Some(format!("brain.toml cannot be read: {}", e.message())) },
+            Err(e) => {
+                return Envelope {
+                    ranges: BTreeMap::new(),
+                    error: Some(format!("brain.toml cannot be read: {}", e.message())),
+                }
+            }
         };
-        let Some(table) = v.get("envelope") else { return Envelope::default() };
-        let Some(table) = table.as_table() else { return Envelope { ranges: BTreeMap::new(), error: Some("[envelope] is not a table".into()) } };
+        let Some(table) = v.get("envelope") else {
+            return Envelope::default();
+        };
+        let Some(table) = table.as_table() else {
+            return Envelope {
+                ranges: BTreeMap::new(),
+                error: Some("[envelope] is not a table".into()),
+            };
+        };
         let mut ranges = BTreeMap::new();
         let mut problems = vec![];
         for (name, range) in table {
@@ -203,12 +227,19 @@ impl Envelope {
                 problems.push(format!("'{name}' is not a parameter"));
                 continue;
             };
-            let pair: Option<Vec<f64>> = range.as_array().filter(|a| a.len() == 2).and_then(|a| a.iter().map(|x| x.as_float().or_else(|| x.as_integer().map(|i| i as f64))).collect());
+            let pair: Option<Vec<f64>> = range.as_array().filter(|a| a.len() == 2).and_then(|a| {
+                a.iter()
+                    .map(|x| x.as_float().or_else(|| x.as_integer().map(|i| i as f64)))
+                    .collect()
+            });
             match pair {
                 Some(p) if p[0].is_finite() && p[1].is_finite() && p[0] <= p[1] => {
                     // A range that is all outside the hard limits allows nothing: a promise that cannot be kept.
                     if p[1] < def.hard_min || p[0] > def.hard_max {
-                        problems.push(format!("{name} = [{}, {}] is wholly outside the hard limits {}..{}", p[0], p[1], def.hard_min, def.hard_max));
+                        problems.push(format!(
+                            "{name} = [{}, {}] is wholly outside the hard limits {}..{}",
+                            p[0], p[1], def.hard_min, def.hard_max
+                        ));
                     } else {
                         ranges.insert(name.clone(), (p[0], p[1]));
                     }
@@ -217,9 +248,18 @@ impl Envelope {
             }
         }
         if problems.is_empty() {
-            Envelope { ranges, error: None }
+            Envelope {
+                ranges,
+                error: None,
+            }
         } else {
-            Envelope { ranges: BTreeMap::new(), error: Some(format!("[envelope] of brain.toml is not valid, so the release declares none: {}", problems.join("; "))) }
+            Envelope {
+                ranges: BTreeMap::new(),
+                error: Some(format!(
+                    "[envelope] of brain.toml is not valid, so the release declares none: {}",
+                    problems.join("; ")
+                )),
+            }
         }
     }
 
@@ -228,7 +268,10 @@ impl Envelope {
         match std::fs::read_to_string(dir.join("brain.toml")) {
             Ok(t) => Envelope::from_toml(&t),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Envelope::default(),
-            Err(e) => Envelope { ranges: BTreeMap::new(), error: Some(format!("brain.toml cannot be read: {e}")) },
+            Err(e) => Envelope {
+                ranges: BTreeMap::new(),
+                error: Some(format!("brain.toml cannot be read: {e}")),
+            },
         }
     }
 
@@ -246,11 +289,23 @@ impl Envelope {
 /// Why a set of values is not to be applied now; empty = fine. The one check of every holder of a value: the CLI before it signs,
 /// the agent before it keeps a record, the brain before it flies one. `flying`: the drone is off its pad with a payload that runs.
 /// `ceiling`: the highest height this drone is limited to now (never above the registry's). Every reason is a sentence for a person.
-pub fn check_values(values: &BTreeMap<String, f64>, env: &Envelope, flying: bool, ceiling: Option<f64>) -> Vec<String> {
+pub fn check_values(
+    values: &BTreeMap<String, f64>,
+    env: &Envelope,
+    flying: bool,
+    ceiling: Option<f64>,
+) -> Vec<String> {
     let mut why = vec![];
     for (name, &v) in values {
         let Some(def) = lookup(name) else {
-            why.push(format!("'{name}' is not a parameter (have: {})", registry().iter().map(|d| d.name).collect::<Vec<_>>().join(", ")));
+            why.push(format!(
+                "'{name}' is not a parameter (have: {})",
+                registry()
+                    .iter()
+                    .map(|d| d.name)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
             continue;
         };
         if !v.is_finite() {
@@ -263,12 +318,18 @@ pub fn check_values(values: &BTreeMap<String, f64>, env: &Envelope, flying: bool
         }
         if name == "agl" {
             if let Some(c) = ceiling.filter(|c| v > *c) {
-                why.push(format!("agl {} is above this drone's ceiling {}", show(&def, v), show(&def, c)));
+                why.push(format!(
+                    "agl {} is above this drone's ceiling {}",
+                    show(&def, v),
+                    show(&def, c)
+                ));
                 continue;
             }
         }
         if !def.in_flight && flying {
-            why.push(format!("{name} is changed only while the drone is on its pad (it is flying)"));
+            why.push(format!(
+                "{name} is changed only while the drone is on its pad (it is flying)"
+            ));
             continue;
         }
         match env.allowed(name) {
@@ -299,14 +360,33 @@ pub fn check_values(values: &BTreeMap<String, f64>, env: &Envelope, flying: bool
 pub fn parse_pairs(words: &[String]) -> Result<Vec<(String, Option<f64>)>, String> {
     let mut out: Vec<(String, Option<f64>)> = vec![];
     for w in words {
-        let (name, value) = w.split_once('=').ok_or_else(|| format!("'{w}' is not name=value (like agl=75)"))?;
+        let (name, value) = w
+            .split_once('=')
+            .ok_or_else(|| format!("'{w}' is not name=value (like agl=75)"))?;
         if lookup(name).is_none() {
-            return Err(format!("'{name}' is not a parameter (have: {})", registry().iter().map(|d| d.name).collect::<Vec<_>>().join(", ")));
+            return Err(format!(
+                "'{name}' is not a parameter (have: {})",
+                registry()
+                    .iter()
+                    .map(|d| d.name)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
         }
         if out.iter().any(|(n, _)| n == name) {
             return Err(format!("{name} is given twice"));
         }
-        let v = if value == "default" { None } else { Some(value.parse::<f64>().ok().filter(|x| x.is_finite()).ok_or_else(|| format!("'{value}' is not a number (for {name})"))?) };
+        let v = if value == "default" {
+            None
+        } else {
+            Some(
+                value
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|x| x.is_finite())
+                    .ok_or_else(|| format!("'{value}' is not a number (for {name})"))?,
+            )
+        };
         out.push((name.to_string(), v));
     }
     if out.is_empty() {
@@ -346,20 +426,35 @@ impl ParamRecord {
 }
 
 pub fn sign_params(r: &ParamRecord, key: &KeyPair) -> Signed {
-    key.sign(PURPOSE_PARAMS, serde_json::to_string(r).expect("a record serialises"))
+    key.sign(
+        PURPOSE_PARAMS,
+        serde_json::to_string(r).expect("a record serialises"),
+    )
 }
 
 /// The record in `s`, when an operator key signed it for this device and fleet and it is well formed. Time and order are the
 /// caller's: [`params_expired`] and the generation it holds.
-pub fn open_params(s: &Signed, operator_keys: &[String], device: &str, fleet: &str) -> Result<ParamRecord, String> {
+pub fn open_params(
+    s: &Signed,
+    operator_keys: &[String],
+    device: &str,
+    fleet: &str,
+) -> Result<ParamRecord, String> {
     let text = s.verify(PURPOSE_PARAMS, operator_keys)?;
-    let r: ParamRecord = serde_json::from_str(text).map_err(|e| format!("the signed text is not a parameter record ({e})"))?;
+    let r: ParamRecord = serde_json::from_str(text)
+        .map_err(|e| format!("the signed text is not a parameter record ({e})"))?;
     r.check_proto()?;
     if r.device != device {
-        return Err(format!("the record is signed for {}, not for {device}", r.device));
+        return Err(format!(
+            "the record is signed for {}, not for {device}",
+            r.device
+        ));
     }
     if r.fleet != fleet {
-        return Err(format!("the record is signed for fleet '{}', not for '{fleet}'", r.fleet));
+        return Err(format!(
+            "the record is signed for fleet '{}', not for '{fleet}'",
+            r.fleet
+        ));
     }
     if r.expires_at <= 0.0 {
         return Err("the record has no expiry".into());
@@ -374,7 +469,13 @@ pub fn open_params(s: &Signed, operator_keys: &[String], device: &str, fleet: &s
 }
 
 pub fn params_expired(r: &ParamRecord, now: f64) -> Option<String> {
-    (r.expires_at < now).then(|| format!("the parameter record (generation {}) expired {:.0} s ago", r.generation, now - r.expires_at))
+    (r.expires_at < now).then(|| {
+        format!(
+            "the parameter record (generation {}) expired {:.0} s ago",
+            r.generation,
+            now - r.expires_at
+        )
+    })
 }
 
 /// The record inside an envelope read only for its order and its device (a hub does not trust it; the drone checks).
@@ -458,13 +559,36 @@ mod tests {
     /// The table in docs/params.md is the registry written out; this fails when one is edited without the other.
     #[test]
     fn the_table_in_the_docs_is_the_registry() {
-        let doc = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/params.md")).expect("docs/params.md");
-        let rows: Vec<&str> = doc.lines().filter(|l| l.starts_with("| `") && (l.ends_with("| in flight |") || l.ends_with("| pad only |"))).collect();
+        let doc =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/params.md"))
+                .expect("docs/params.md");
+        let rows: Vec<&str> = doc
+            .lines()
+            .filter(|l| {
+                l.starts_with("| `")
+                    && (l.ends_with("| in flight |") || l.ends_with("| pad only |"))
+            })
+            .collect();
         for d in registry() {
-            let want = format!("| `{}` | {} | {}..{} | {} | {} |", d.name, d.unit, d.hard_min, d.hard_max, d.default, if d.in_flight { "in flight" } else { "pad only" });
-            assert!(rows.contains(&want.as_str()), "docs/params.md has no row {want:?}");
+            let want = format!(
+                "| `{}` | {} | {}..{} | {} | {} |",
+                d.name,
+                d.unit,
+                d.hard_min,
+                d.hard_max,
+                d.default,
+                if d.in_flight { "in flight" } else { "pad only" }
+            );
+            assert!(
+                rows.contains(&want.as_str()),
+                "docs/params.md has no row {want:?}"
+            );
         }
-        assert_eq!(rows.len(), registry().len(), "docs/params.md lists a parameter the registry does not have");
+        assert_eq!(
+            rows.len(),
+            registry().len(),
+            "docs/params.md lists a parameter the registry does not have"
+        );
     }
     use super::*;
     use crate::trust::KeyPair;
@@ -491,7 +615,14 @@ mod tests {
     fn every_default_is_inside_its_own_hard_limits_and_the_names_are_unique() {
         let r = registry();
         for d in &r {
-            assert!(d.hard_min <= d.default && d.default <= d.hard_max, "{} default {} outside {}..{}", d.name, d.default, d.hard_min, d.hard_max);
+            assert!(
+                d.hard_min <= d.default && d.default <= d.hard_max,
+                "{} default {} outside {}..{}",
+                d.name,
+                d.default,
+                d.hard_min,
+                d.hard_max
+            );
             assert!(d.hard_min < d.hard_max);
         }
         let mut names: Vec<&str> = r.iter().map(|d| d.name).collect();
@@ -507,21 +638,37 @@ mod tests {
         let health = t["health"].as_table().unwrap();
         for d in registry() {
             for m in d.moves {
-                assert!(health.contains_key(*m), "{} says it moves {m}, which fleet-policy.toml has no bound for", d.name);
+                assert!(
+                    health.contains_key(*m),
+                    "{} says it moves {m}, which fleet-policy.toml has no bound for",
+                    d.name
+                );
             }
         }
     }
 
     #[test]
     fn an_envelope_is_read_cut_by_the_hard_limits_and_a_bad_one_is_none() {
-        let e = env("logic = \"v2\"\n[envelope]\nagl = [50, 90]\nspeed = [6.5, 12]\nceiling = [60, 200]\n");
+        let e = env(
+            "logic = \"v2\"\n[envelope]\nagl = [50, 90]\nspeed = [6.5, 12]\nceiling = [60, 200]\n",
+        );
         assert_eq!(e.error, None);
         assert_eq!(e.allowed("agl"), Some((50.0, 90.0)));
         assert_eq!(e.allowed("speed"), Some((6.5, 12.0)));
-        assert_eq!(e.allowed("ceiling"), Some((60.0, 120.0)), "the hard maximum cuts a crafted envelope");
+        assert_eq!(
+            e.allowed("ceiling"),
+            Some((60.0, 120.0)),
+            "the hard maximum cuts a crafted envelope"
+        );
         assert_eq!(e.allowed("reserve"), None, "no entry: no live range");
         assert_eq!(env("logic = \"v2\"\n").ranges.len(), 0);
-        for bad in ["[envelope]\nagl = [90, 50]\n", "[envelope]\nagl = 70\n", "[envelope]\nwarp = [1, 2]\n", "[envelope]\nagl = [500, 600]\n", "logic = ["] {
+        for bad in [
+            "[envelope]\nagl = [90, 50]\n",
+            "[envelope]\nagl = 70\n",
+            "[envelope]\nwarp = [1, 2]\n",
+            "[envelope]\nagl = [500, 600]\n",
+            "logic = [",
+        ] {
             let e = env(bad);
             assert!(e.error.is_some() && e.ranges.is_empty(), "{bad}: {e:?}");
         }
@@ -533,23 +680,44 @@ mod tests {
         let ok = |p: &[(&str, f64)], flying: bool| check_values(&vals(p), &e, flying, Some(120.0));
         assert!(ok(&[("agl", 75.0)], true).is_empty());
         let w = ok(&[("agl", 100.0)], true);
-        assert!(w[0].contains("outside this release's envelope") && w[0].contains("config rollout"), "{w:?}");
-        let w = check_values(&vals(&[("agl", 150.0)]), &env("[envelope]\nagl = [20, 300]\n"), true, Some(120.0));
-        assert!(w[0].contains("hard limits"), "a crafted envelope does not lift the hard maximum: {w:?}");
-        let w = check_values(&vals(&[("agl", 100.0)]), &env("[envelope]\nagl = [20, 120]\n"), true, Some(90.0));
+        assert!(
+            w[0].contains("outside this release's envelope") && w[0].contains("config rollout"),
+            "{w:?}"
+        );
+        let w = check_values(
+            &vals(&[("agl", 150.0)]),
+            &env("[envelope]\nagl = [20, 300]\n"),
+            true,
+            Some(120.0),
+        );
+        assert!(
+            w[0].contains("hard limits"),
+            "a crafted envelope does not lift the hard maximum: {w:?}"
+        );
+        let w = check_values(
+            &vals(&[("agl", 100.0)]),
+            &env("[envelope]\nagl = [20, 120]\n"),
+            true,
+            Some(90.0),
+        );
         assert!(w[0].contains("above this drone's ceiling"), "{w:?}");
         assert!(ok(&[("speed", 9.0)], true)[0].contains("declares no envelope"));
         assert!(ok(&[("charge_to", 0.6)], true)[0].contains("only while the drone is on its pad"));
         assert!(ok(&[("charge_to", 0.6)], false).is_empty());
         assert!(ok(&[("warp", 1.0)], true)[0].contains("not a parameter"));
         assert!(ok(&[("agl", f64::NAN)], true)[0].contains("not a number"));
-        assert!(ok(&[("agl", 80.0), ("ceiling", 70.0)], true).iter().any(|w| w.contains("above the ceiling")));
+        assert!(ok(&[("agl", 80.0), ("ceiling", 70.0)], true)
+            .iter()
+            .any(|w| w.contains("above the ceiling")));
     }
 
     #[test]
     fn pairs_are_read_and_default_drops_an_override() {
         let w = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
-        assert_eq!(parse_pairs(&w("agl=75 speed=default")).unwrap(), vec![("agl".to_string(), Some(75.0)), ("speed".to_string(), None)]);
+        assert_eq!(
+            parse_pairs(&w("agl=75 speed=default")).unwrap(),
+            vec![("agl".to_string(), Some(75.0)), ("speed".to_string(), None)]
+        );
         assert!(parse_pairs(&w("agl")).is_err());
         assert!(parse_pairs(&w("agl=x")).is_err());
         assert!(parse_pairs(&w("warp=1")).is_err());
@@ -558,7 +726,17 @@ mod tests {
     }
 
     fn record(device: &str, generation: u64) -> ParamRecord {
-        ParamRecord { proto: 1, device: device.into(), fleet: "f".into(), generation, set_at: 1000.0, expires_at: 2000.0, values: vals(&[("agl", 70.0)]), by: "ab".into(), note: String::new() }
+        ParamRecord {
+            proto: 1,
+            device: device.into(),
+            fleet: "f".into(),
+            generation,
+            set_at: 1000.0,
+            expires_at: 2000.0,
+            values: vals(&[("agl", 70.0)]),
+            by: "ab".into(),
+            note: String::new(),
+        }
     }
 
     #[test]
@@ -567,12 +745,23 @@ mod tests {
         let keys = vec![k.public_hex()];
         let s = sign_params(&record("d1", 3), &k);
         assert_eq!(open_params(&s, &keys, "d1", "f").unwrap().generation, 3);
-        assert!(open_params(&s, &keys, "d2", "f").unwrap_err().contains("not for d2"));
-        assert!(open_params(&s, &keys, "d1", "g").unwrap_err().contains("fleet"));
+        assert!(open_params(&s, &keys, "d2", "f")
+            .unwrap_err()
+            .contains("not for d2"));
+        assert!(open_params(&s, &keys, "d1", "g")
+            .unwrap_err()
+            .contains("fleet"));
         let stranger = KeyPair::generate();
-        assert!(open_params(&sign_params(&record("d1", 3), &stranger), &keys, "d1", "f").unwrap_err().contains("not one this device trusts"));
+        assert!(
+            open_params(&sign_params(&record("d1", 3), &stranger), &keys, "d1", "f")
+                .unwrap_err()
+                .contains("not one this device trusts")
+        );
         // A signature made for a release record is none for a parameter record.
-        let as_desired = k.sign(crate::trust::PURPOSE_DESIRED, serde_json::to_string(&record("d1", 3)).unwrap());
+        let as_desired = k.sign(
+            crate::trust::PURPOSE_DESIRED,
+            serde_json::to_string(&record("d1", 3)).unwrap(),
+        );
         assert!(open_params(&as_desired, &keys, "d1", "f").is_err());
         assert!(params_expired(&record("d1", 3), 2500.0).is_some());
         assert!(params_expired(&record("d1", 3), 1500.0).is_none());

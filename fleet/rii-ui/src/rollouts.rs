@@ -13,8 +13,19 @@ use std::time::{Duration, SystemTime};
 /// The level of a rollout step, by its kind.
 pub fn step_level(kind: &str) -> &'static str {
     match kind {
-        "health.red" | "device.refused" | "rollback.failed" | "rollout.failed" | "preflight.red" | "rollback.unverified" | "rollout.held" => "error",
-        "rollback.done" | "rollout.stopped" | "rollout.not_started" | "hub.failed" | "health.note" | "device.held" => "warn",
+        "health.red"
+        | "device.refused"
+        | "rollback.failed"
+        | "rollout.failed"
+        | "preflight.red"
+        | "rollback.unverified"
+        | "rollout.held" => "error",
+        "rollback.done"
+        | "rollout.stopped"
+        | "rollout.not_started"
+        | "hub.failed"
+        | "health.note"
+        | "device.held" => "warn",
         "" => "debug",
         _ => "info",
     }
@@ -63,13 +74,23 @@ impl Watch {
             if self.known.get(&n).is_some_and(|k| k.0 == mtime) {
                 continue;
             }
-            let rec = match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| e.to_string())) {
+            let rec = match std::fs::read_to_string(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| e.to_string()))
+            {
                 Ok(rec) => rec,
                 Err(why) => {
                     // A record that cannot be read is shown, not left out: the page has a row for it (verdict `unreadable`)
                     // and the logs say so, once for this version of the file. rii does not number a rollout over it.
                     let why = format!("the record rollouts/{n}.json cannot be read: {why}");
-                    let mut e = entry(0.0, "fleet", "error", "rollout.unreadable", format!("rollout {n}: {why}"), "rollout");
+                    let mut e = entry(
+                        0.0,
+                        "fleet",
+                        "error",
+                        "rollout.unreadable",
+                        format!("rollout {n}: {why}"),
+                        "rollout",
+                    );
                     e["rollout"] = n.into();
                     bus.log(e);
                     self.known.insert(n, (mtime, 0, "unreadable".into()));
@@ -79,22 +100,49 @@ impl Watch {
             };
             let steps = rec["steps"].as_array().cloned().unwrap_or_default();
             let verdict = rec["verdict"].as_str().unwrap_or("").to_string();
-            let (logged, was) = self.known.get(&n).map(|k| (k.1, k.2.clone())).unwrap_or((if self.primed { 0 } else { steps.len() }, if self.primed { String::new() } else { verdict.clone() }));
+            let (logged, was) = self.known.get(&n).map(|k| (k.1, k.2.clone())).unwrap_or((
+                if self.primed { 0 } else { steps.len() },
+                if self.primed {
+                    String::new()
+                } else {
+                    verdict.clone()
+                },
+            ));
             for s in steps.iter().skip(logged) {
                 let kind = s["kind"].as_str().unwrap_or("");
-                let dev = s["device"].as_str().filter(|d| !d.is_empty()).unwrap_or("fleet");
-                let mut e = entry(s["at"].as_f64().unwrap_or(0.0), dev, step_level(kind), &format!("rollout.{}", if kind.is_empty() { "detail" } else { kind }), s["what"].as_str().unwrap_or("").to_string(), "rollout");
+                let dev = s["device"]
+                    .as_str()
+                    .filter(|d| !d.is_empty())
+                    .unwrap_or("fleet");
+                let mut e = entry(
+                    s["at"].as_f64().unwrap_or(0.0),
+                    dev,
+                    step_level(kind),
+                    &format!("rollout.{}", if kind.is_empty() { "detail" } else { kind }),
+                    s["what"].as_str().unwrap_or("").to_string(),
+                    "rollout",
+                );
                 e["rollout"] = n.into();
                 bus.log(e);
             }
             if verdict != was && verdict != "running" && !verdict.is_empty() {
-                let reason = rec["reason"].as_str().map(|r| format!(" — {r}")).unwrap_or_default();
+                let reason = rec["reason"]
+                    .as_str()
+                    .map(|r| format!(" — {r}"))
+                    .unwrap_or_default();
                 let level = match verdict.as_str() {
                     "green" => "info",
                     "partial" => "warn",
                     _ => "error",
                 };
-                let mut e = entry(rec["finished"].as_f64().unwrap_or(0.0), "fleet", level, "rollout.verdict", format!("rollout {n} → {}{reason}", verdict_word(&verdict)), "rollout");
+                let mut e = entry(
+                    rec["finished"].as_f64().unwrap_or(0.0),
+                    "fleet",
+                    level,
+                    "rollout.verdict",
+                    format!("rollout {n} → {}{reason}", verdict_word(&verdict)),
+                    "rollout",
+                );
                 e["rollout"] = n.into();
                 bus.log(e);
             }
@@ -120,7 +168,11 @@ mod tests {
     use super::*;
 
     fn write(dir: &Path, n: u32, verdict: &str, steps: &[(&str, &str, &str)]) {
-        let steps: Vec<Value> = steps.iter().enumerate().map(|(i, (d, k, w))| json!({"at": i as f64, "device": d, "kind": k, "what": w})).collect();
+        let steps: Vec<Value> = steps
+            .iter()
+            .enumerate()
+            .map(|(i, (d, k, w))| json!({"at": i as f64, "device": d, "kind": k, "what": w}))
+            .collect();
         let rec = json!({"n": n, "kind": "code", "verdict": verdict, "steps": steps, "reason": if verdict == "rolled-back" { json!("d1 (wave 1): return_cost_error = 0.05, must be ≤ 0.025") } else { Value::Null }, "finished": 9.0});
         std::fs::write(dir.join(format!("{n}.json")), rec.to_string()).unwrap();
         // The watcher tells a rewrite by its time: make every write a new one.
@@ -128,7 +180,18 @@ mod tests {
     }
 
     fn kinds(bus: &Bus) -> Vec<String> {
-        bus.read(|s| s.logs.iter().map(|e| format!("{}:{}", e["device"].as_str().unwrap(), e["kind"].as_str().unwrap())).collect())
+        bus.read(|s| {
+            s.logs
+                .iter()
+                .map(|e| {
+                    format!(
+                        "{}:{}",
+                        e["device"].as_str().unwrap(),
+                        e["kind"].as_str().unwrap()
+                    )
+                })
+                .collect()
+        })
     }
 
     #[test]
@@ -145,29 +208,80 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let bus = Bus::new(json!({}));
         let mut w = Watch::default();
-        write(&dir, 1, "green", &[("", "rollout.start", "rollout 1"), ("", "rollout.green", "green")]);
-        write(&dir, 2, "running", &[("", "rollout.start", "rollout 2"), ("", "wave.start", "wave 1 of 2: d1")]);
+        write(
+            &dir,
+            1,
+            "green",
+            &[
+                ("", "rollout.start", "rollout 1"),
+                ("", "rollout.green", "green"),
+            ],
+        );
+        write(
+            &dir,
+            2,
+            "running",
+            &[
+                ("", "rollout.start", "rollout 2"),
+                ("", "wave.start", "wave 1 of 2: d1"),
+            ],
+        );
         w.scan(&dir, &bus);
-        write(&dir, 2, "running", &[("", "rollout.start", "rollout 2"), ("", "wave.start", "wave 1 of 2: d1"), ("d1", "device.updated", "d1 updated")]);
+        write(
+            &dir,
+            2,
+            "running",
+            &[
+                ("", "rollout.start", "rollout 2"),
+                ("", "wave.start", "wave 1 of 2: d1"),
+                ("d1", "device.updated", "d1 updated"),
+            ],
+        );
         w.scan(&dir, &bus);
-        assert_eq!(kinds(&bus), ["d1:rollout.device.updated"], "only the new step is a log line");
+        assert_eq!(
+            kinds(&bus),
+            ["d1:rollout.device.updated"],
+            "only the new step is a log line"
+        );
 
         std::fs::remove_file(dir.join("1.json")).unwrap();
         w.scan(&dir, &bus);
         w.scan(&dir, &bus);
-        assert_eq!(kinds(&bus), ["d1:rollout.device.updated"], "nothing is logged a second time");
-        assert_eq!(bus.read(|s| s.rollouts.keys().copied().collect::<Vec<_>>()), [2], "the page has the one that is left");
+        assert_eq!(
+            kinds(&bus),
+            ["d1:rollout.device.updated"],
+            "nothing is logged a second time"
+        );
+        assert_eq!(
+            bus.read(|s| s.rollouts.keys().copied().collect::<Vec<_>>()),
+            [2],
+            "the page has the one that is left"
+        );
 
         // and it still follows that one: the next step is a new log line, once
-        write(&dir, 2, "running", &[("", "rollout.start", "rollout 2"), ("", "wave.start", "wave 1 of 2: d1"), ("d1", "device.updated", "d1 updated"), ("d1", "health.green", "health green")]);
+        write(
+            &dir,
+            2,
+            "running",
+            &[
+                ("", "rollout.start", "rollout 2"),
+                ("", "wave.start", "wave 1 of 2: d1"),
+                ("d1", "device.updated", "d1 updated"),
+                ("d1", "health.green", "health green"),
+            ],
+        );
         w.scan(&dir, &bus);
-        assert_eq!(kinds(&bus), ["d1:rollout.device.updated", "d1:rollout.health.green"]);
+        assert_eq!(
+            kinds(&bus),
+            ["d1:rollout.device.updated", "d1:rollout.health.green"]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_record_that_cannot_be_read_gets_a_row_and_a_log_line_not_silence() {
-        let dir = std::env::temp_dir().join(format!("rii-ui-rollouts-unreadable-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("rii-ui-rollouts-unreadable-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let bus = Bus::new(json!({}));
@@ -177,11 +291,26 @@ mod tests {
         std::thread::sleep(Duration::from_millis(15)); // the watcher tells a rewrite by its time
         w.scan(&dir, &bus);
         w.scan(&dir, &bus);
-        let row = bus.read(|s| s.rollouts.get(&2).cloned()).expect("the page has a row for rollout 2");
+        let row = bus
+            .read(|s| s.rollouts.get(&2).cloned())
+            .expect("the page has a row for rollout 2");
         assert_eq!(row["verdict"], "unreadable", "{row}");
-        assert!(row["reason"].as_str().unwrap().contains("rollouts/2.json cannot be read"), "{row}");
-        assert_eq!(kinds(&bus), ["fleet:rollout.unreadable"], "said once, on the first look too");
-        assert_eq!(bus.read(|s| s.logs.back().unwrap()["level"].clone()), "error");
+        assert!(
+            row["reason"]
+                .as_str()
+                .unwrap()
+                .contains("rollouts/2.json cannot be read"),
+            "{row}"
+        );
+        assert_eq!(
+            kinds(&bus),
+            ["fleet:rollout.unreadable"],
+            "said once, on the first look too"
+        );
+        assert_eq!(
+            bus.read(|s| s.logs.back().unwrap()["level"].clone()),
+            "error"
+        );
 
         // Mended: the record takes the row's place and nothing more is said.
         write(&dir, 2, "green", &[("", "rollout.start", "rollout 2")]);
@@ -197,19 +326,60 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let bus = Bus::new(json!({}));
         let mut w = Watch::default();
-        write(&dir, 1, "green", &[("", "rollout.start", "rollout 1"), ("", "rollout.green", "green")]);
+        write(
+            &dir,
+            1,
+            "green",
+            &[
+                ("", "rollout.start", "rollout 1"),
+                ("", "rollout.green", "green"),
+            ],
+        );
         w.scan(&dir, &bus);
-        assert!(kinds(&bus).is_empty(), "the history before the page started is not replayed into the logs");
+        assert!(
+            kinds(&bus).is_empty(),
+            "the history before the page started is not replayed into the logs"
+        );
         assert_eq!(bus.read(|s| s.rollouts.len()), 1);
 
-        write(&dir, 2, "running", &[("", "rollout.start", "rollout 2"), ("", "wave.start", "wave 1 of 2: d1")]);
+        write(
+            &dir,
+            2,
+            "running",
+            &[
+                ("", "rollout.start", "rollout 2"),
+                ("", "wave.start", "wave 1 of 2: d1"),
+            ],
+        );
         w.scan(&dir, &bus);
-        write(&dir, 2, "rolled-back", &[("", "rollout.start", "rollout 2"), ("", "wave.start", "wave 1 of 2: d1"), ("d1", "health.red", "health RED"), ("d1", "rollback.done", "rolled back")]);
+        write(
+            &dir,
+            2,
+            "rolled-back",
+            &[
+                ("", "rollout.start", "rollout 2"),
+                ("", "wave.start", "wave 1 of 2: d1"),
+                ("d1", "health.red", "health RED"),
+                ("d1", "rollback.done", "rolled back"),
+            ],
+        );
         w.scan(&dir, &bus);
         w.scan(&dir, &bus);
-        assert_eq!(kinds(&bus), ["fleet:rollout.rollout.start", "fleet:rollout.wave.start", "d1:rollout.health.red", "d1:rollout.rollback.done", "fleet:rollout.verdict"]);
+        assert_eq!(
+            kinds(&bus),
+            [
+                "fleet:rollout.rollout.start",
+                "fleet:rollout.wave.start",
+                "d1:rollout.health.red",
+                "d1:rollout.rollback.done",
+                "fleet:rollout.verdict"
+            ]
+        );
         let last = bus.read(|s| s.logs.back().cloned().unwrap());
-        assert_eq!(last["text"], "rollout 2 → ROLLED-BACK — d1 (wave 1): return_cost_error = 0.05, must be ≤ 0.025");
+        assert_eq!(
+            last["text"],
+            "rollout 2 → ROLLED-BACK — d1 (wave 1): return_cost_error = 0.05, must be ≤ 0.025"
+        );
         assert_eq!(last["level"], "error");
 
         // A fresh fleet wipes the folder: the history starts again.

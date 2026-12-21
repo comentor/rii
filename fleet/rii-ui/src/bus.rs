@@ -42,7 +42,11 @@ impl Tidy {
         for r in roots {
             add(r, "");
         }
-        if let Some(s) = state.filter(|s| !roots.iter().any(|r| s.trim_end_matches('/').starts_with(r.trim_end_matches('/')))) {
+        if let Some(s) = state.filter(|s| {
+            !roots
+                .iter()
+                .any(|r| s.trim_end_matches('/').starts_with(r.trim_end_matches('/')))
+        }) {
             add(s, "<state>");
         }
         if let Some(h) = home {
@@ -117,12 +121,22 @@ pub fn tidy(mut v: Value) -> Value {
 }
 
 pub fn now() -> f64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
 }
 
 /// One line of the logs: who, how bad, what kind, what, and where it came from
 /// (`agent` · `agent-log` · `rollout` · `telemetry` · `ui`).
-pub fn entry(t: f64, device: &str, level: &str, kind: &str, text: impl Into<String>, src: &str) -> Value {
+pub fn entry(
+    t: f64,
+    device: &str,
+    level: &str,
+    kind: &str,
+    text: impl Into<String>,
+    src: &str,
+) -> Value {
     json!({"t": t, "device": device, "level": level, "kind": kind, "text": text.into(), "src": src})
 }
 
@@ -155,11 +169,20 @@ pub struct Bus {
 
 impl Bus {
     pub fn new(info: Value) -> Bus {
-        Bus { tx: broadcast::channel(16384).0, store: Mutex::new(Store { info, hdr: json!({}), ..Store::default() }) }
+        Bus {
+            tx: broadcast::channel(16384).0,
+            store: Mutex::new(Store {
+                info,
+                hdr: json!({}),
+                ..Store::default()
+            }),
+        }
     }
 
     fn send(&self, ty: &str, d: &Value) {
-        let _ = self.tx.send(Arc::from(json!({"t": ty, "d": d}).to_string()));
+        let _ = self
+            .tx
+            .send(Arc::from(json!({"t": ty, "d": d}).to_string()));
     }
 
     /// The snapshot every new tab starts from, and the stream after it.
@@ -181,7 +204,9 @@ impl Bus {
     /// The newest frame of a device. `rx` is added: when it arrived, by this machine's clock, so that the page can tell
     /// a drone that went quiet from one that is flying (the publisher's own `t` may be on another clock).
     pub fn telemetry(&self, mut v: Value) {
-        let Some(dev) = v["device"].as_str().map(str::to_string) else { return };
+        let Some(dev) = v["device"].as_str().map(str::to_string) else {
+            return;
+        };
         if dev.is_empty() || dev.len() > DEVICE_NAME_MAX {
             return;
         }
@@ -255,7 +280,14 @@ impl Bus {
         s.jobs.insert(id, v);
         // Only the newest are kept; the oldest one that is no longer running goes first.
         while s.jobs.len() > JOBS_KEPT {
-            let Some(old) = s.jobs.iter().find(|(_, j)| j["state"] != "running").map(|(k, _)| *k) else { break };
+            let Some(old) = s
+                .jobs
+                .iter()
+                .find(|(_, j)| j["state"] != "running")
+                .map(|(k, _)| *k)
+            else {
+                break;
+            };
             s.jobs.remove(&old);
         }
     }
@@ -309,7 +341,11 @@ impl Bus {
 }
 
 fn snapshot(s: &Store) -> Value {
-    let logs: Vec<&Value> = s.logs.iter().skip(s.logs.len().saturating_sub(LOGS_IN_SNAPSHOT)).collect();
+    let logs: Vec<&Value> = s
+        .logs
+        .iter()
+        .skip(s.logs.len().saturating_sub(LOGS_IN_SNAPSHOT))
+        .collect();
     json!({
         "info": s.info,
         "telemetry": s.telemetry.values().collect::<Vec<_>>(),
@@ -333,51 +369,109 @@ mod tests {
 
     #[test]
     fn the_home_and_the_root_folders_are_rewritten_before_the_text_reaches_the_page() {
-        let t = Tidy::new(Some("/Users/ann"), &["/Users/ann/dev/rii"], Some("/tmp/rii-state"));
+        let t = Tidy::new(
+            Some("/Users/ann"),
+            &["/Users/ann/dev/rii"],
+            Some("/tmp/rii-state"),
+        );
         // The root becomes a relative path, the home folder `~`, a state folder outside both a short name.
-        assert_eq!(t.text("saved to /Users/ann/dev/rii/out/ui-state/rollouts/7.json"), "saved to out/ui-state/rollouts/7.json");
+        assert_eq!(
+            t.text("saved to /Users/ann/dev/rii/out/ui-state/rollouts/7.json"),
+            "saved to out/ui-state/rollouts/7.json"
+        );
         assert_eq!(t.text("root /Users/ann/dev/rii"), "root .");
-        assert_eq!(t.text("prefix /Users/ann/.pixi/envs/default/lib"), "prefix ~/.pixi/envs/default/lib");
-        assert_eq!(t.text("Load model from /Users/ann/dev/rii-other/m.onnx (/Users/ann/dev/rii/x)"), "Load model from ~/dev/rii-other/m.onnx (x)");
+        assert_eq!(
+            t.text("prefix /Users/ann/.pixi/envs/default/lib"),
+            "prefix ~/.pixi/envs/default/lib"
+        );
+        assert_eq!(
+            t.text("Load model from /Users/ann/dev/rii-other/m.onnx (/Users/ann/dev/rii/x)"),
+            "Load model from ~/dev/rii-other/m.onnx (x)"
+        );
         assert_eq!(t.text("log /tmp/rii-state/d1/log"), "log <state>/d1/log");
         // A longer name that only starts like the folder, and a path that merely contains it, are left alone.
-        assert_eq!(t.text("/Users/annabel/x and /srv/Users/ann/x"), "/Users/annabel/x and /srv/Users/ann/x");
+        assert_eq!(
+            t.text("/Users/annabel/x and /srv/Users/ann/x"),
+            "/Users/annabel/x and /srv/Users/ann/x"
+        );
         // Every string of a report, not its keys.
         let mut v = json!({"/Users/ann": ["/Users/ann/a", {"root": "/Users/ann/dev/rii/out/ui-state/d1"}], "n": 3});
         t.value(&mut v);
-        assert_eq!(v, json!({"/Users/ann": ["~/a", {"root": "out/ui-state/d1"}], "n": 3}));
-        assert_eq!(Tidy::new(None, &[], None).text("/Users/ann/x"), "/Users/ann/x");
+        assert_eq!(
+            v,
+            json!({"/Users/ann": ["~/a", {"root": "out/ui-state/d1"}], "n": 3})
+        );
+        assert_eq!(
+            Tidy::new(None, &[], None).text("/Users/ann/x"),
+            "/Users/ann/x"
+        );
     }
 
     #[test]
     fn a_new_reader_gets_the_snapshot_and_then_only_what_came_after() {
         let bus = Bus::new(json!({"devices": []}));
-        bus.log(entry(1.0, "d1", "info", "release.started", "before", "agent"));
+        bus.log(entry(
+            1.0,
+            "d1",
+            "info",
+            "release.started",
+            "before",
+            "agent",
+        ));
         let (snap, mut rx) = bus.subscribe();
-        bus.log(entry(2.0, "d1", "warn", "rollback.release", "after", "agent"));
+        bus.log(entry(
+            2.0,
+            "d1",
+            "warn",
+            "rollback.release",
+            "after",
+            "agent",
+        ));
         let snap: Value = serde_json::from_str(&snap).unwrap();
         assert_eq!(snap["d"]["logs"].as_array().unwrap().len(), 1);
         let next: Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
-        assert_eq!((next["t"].as_str(), next["d"]["text"].as_str()), (Some("log"), Some("after")));
+        assert_eq!(
+            (next["t"].as_str(), next["d"]["text"].as_str()),
+            (Some("log"), Some("after"))
+        );
         assert!(rx.try_recv().is_err(), "nothing else");
     }
 
     #[test]
     fn telemetry_is_bounded_by_the_devices_and_stamped_with_its_arrival() {
         let bus = Bus::new(json!({}));
-        let frame = |d: &str| json!({"device": d, "kind": "drone", "t": 1.0, "pos_m": [1.0, 2.0, 3.0]});
+        let frame =
+            |d: &str| json!({"device": d, "kind": "drone", "t": 1.0, "pos_m": [1.0, 2.0, 3.0]});
         for i in 0..DEVICES_KEPT + 20 {
             bus.telemetry(frame(&format!("x{i}")));
         }
-        assert_eq!((bus.read(|s| s.telemetry.len()), bus.read(|s| s.trails.len())), (DEVICES_KEPT, DEVICES_KEPT), "a publisher cannot grow the maps without bound");
+        assert_eq!(
+            (
+                bus.read(|s| s.telemetry.len()),
+                bus.read(|s| s.trails.len())
+            ),
+            (DEVICES_KEPT, DEVICES_KEPT),
+            "a publisher cannot grow the maps without bound"
+        );
         bus.telemetry(frame("x0"));
-        assert_eq!(bus.read(|s| s.trails["x0"].len()), 2, "a device already known goes on");
+        assert_eq!(
+            bus.read(|s| s.trails["x0"].len()),
+            2,
+            "a device already known goes on"
+        );
         bus.telemetry(frame(""));
         bus.telemetry(frame(&"n".repeat(DEVICE_NAME_MAX + 1)));
         bus.telemetry(json!([1, 2, 3]));
-        assert_eq!(bus.read(|s| s.telemetry.len()), DEVICES_KEPT, "an empty, a huge or no name is ignored");
+        assert_eq!(
+            bus.read(|s| s.telemetry.len()),
+            DEVICES_KEPT,
+            "an empty, a huge or no name is ignored"
+        );
         let rx = bus.read(|s| s.telemetry["x0"]["rx"].as_f64()).unwrap();
-        assert!((now() - rx).abs() < 5.0, "rx is the arrival time, by this machine's clock");
+        assert!(
+            (now() - rx).abs() < 5.0,
+            "rx is the arrival time, by this machine's clock"
+        );
     }
 
     #[test]
@@ -389,7 +483,10 @@ mod tests {
         }
         let ids: Vec<u64> = bus.read(|s| s.jobs.keys().copied().collect());
         assert_eq!(ids.len(), JOBS_KEPT);
-        assert!(ids.contains(&1) && ids.contains(&(JOBS_KEPT as u64 + 50)), "the running one and the newest stay");
+        assert!(
+            ids.contains(&1) && ids.contains(&(JOBS_KEPT as u64 + 50)),
+            "the running one and the newest stay"
+        );
         assert!(!ids.contains(&2), "the oldest finished one went");
     }
 
@@ -403,6 +500,9 @@ mod tests {
         let (_, mut rx) = bus.subscribe();
         bus.fleet("d1", json!({"presence": "Online"}));
         bus.fleet("d1", json!({"presence": "Online"}));
-        assert!(rx.try_recv().is_ok() && rx.try_recv().is_err(), "an unchanged state is not sent again");
+        assert!(
+            rx.try_recv().is_ok() && rx.try_recv().is_err(),
+            "an unchanged state is not sent again"
+        );
     }
 }

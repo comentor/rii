@@ -13,7 +13,10 @@ use axum::extract::{Path as AxPath, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use rii_proto::params::{check_values, default_of, open_params, params_expired, peek_params, AppliedParams, CommandOrder, Envelope, ParamsFile, ParamsView, COMMANDS};
+use rii_proto::params::{
+    check_values, default_of, open_params, params_expired, peek_params, AppliedParams,
+    CommandOrder, Envelope, ParamsFile, ParamsView, COMMANDS,
+};
 use rii_proto::trust::Signed;
 use rii_proto::Kind;
 use serde::{Deserialize, Serialize};
@@ -21,7 +24,10 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 pub(super) fn routes() -> Router<App> {
-    Router::new().route("/params", get(get_params).post(post_params)).route("/params/{device}", get(get_params_of).put(put_params_of)).route("/cmd", post(post_cmd))
+    Router::new()
+        .route("/params", get(get_params).post(post_params))
+        .route("/params/{device}", get(get_params_of).put(put_params_of))
+        .route("/cmd", post(post_cmd))
 }
 
 /// What the drone's agent remembers of the records (`params-state.json` in its root).
@@ -39,11 +45,17 @@ const REFUSED_KEPT: usize = 10;
 
 impl App {
     fn params_state(&self) -> Book {
-        std::fs::read_to_string(self.cfg.root.join("params-state.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+        std::fs::read_to_string(self.cfg.root.join("params-state.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default()
     }
 
     fn params_save(&self, s: &Book) {
-        let _ = write_atomic(&self.cfg.root.join("params-state.json"), rii_proto::to_json_pretty(s).as_bytes());
+        let _ = write_atomic(
+            &self.cfg.root.join("params-state.json"),
+            rii_proto::to_json_pretty(s).as_bytes(),
+        );
     }
 
     fn work_json<T: serde::de::DeserializeOwned>(&self, name: &str) -> Option<T> {
@@ -66,12 +78,25 @@ impl App {
         let n = s.refused.len().saturating_sub(REFUSED_KEPT);
         s.refused.drain(..n);
         self.params_save(&s);
-        self.event("warn", "param.refused", format!("{} refuses parameter record (generation {generation}): {why}", self.cfg.name), serde_json::json!({"device": self.cfg.name, "generation": generation, "why": why}));
+        self.event(
+            "warn",
+            "param.refused",
+            format!(
+                "{} refuses parameter record (generation {generation}): {why}",
+                self.cfg.name
+            ),
+            serde_json::json!({"device": self.cfg.name, "generation": generation, "why": why}),
+        );
     }
 
     /// Takes a signed record for this drone, or says why not. The one entry of both ways in (a hub's answer, the operator's POST).
     pub(super) async fn accept_params(&self, env: &Signed) -> Result<ParamsFile, String> {
-        let r = match open_params(env, &self.cfg.operator_keys, &self.cfg.name, &self.cfg.fleet) {
+        let r = match open_params(
+            env,
+            &self.cfg.operator_keys,
+            &self.cfg.name,
+            &self.cfg.fleet,
+        ) {
             Ok(r) => r,
             Err(e) => {
                 // What was not signed by the operator says nothing about order: its generation is not remembered.
@@ -88,22 +113,53 @@ impl App {
         let envelope = self.running_envelope(state.release.as_deref());
         let applied: Option<AppliedParams> = self.work_json("params-applied.json");
         // A value that is already in force (or is the registry's default, a dropped override) was judged when it was set.
-        let in_force = |k: &str, v: f64| applied.as_ref().is_some_and(|a| a.values.get(k) == Some(&v)) || default_of(k) == v;
-        let to_check: BTreeMap<String, f64> = r.values.iter().filter(|(k, v)| !in_force(k, **v)).map(|(k, v)| (k.clone(), *v)).collect();
+        let in_force = |k: &str, v: f64| {
+            applied
+                .as_ref()
+                .is_some_and(|a| a.values.get(k) == Some(&v))
+                || default_of(k) == v
+        };
+        let to_check: BTreeMap<String, f64> = r
+            .values
+            .iter()
+            .filter(|(k, v)| !in_force(k, **v))
+            .map(|(k, v)| (k.clone(), *v))
+            .collect();
         let mut why = check_values(&to_check, &envelope, flying, None);
         // An unknown name is refused even when it would be "in force".
-        why.extend(r.values.keys().filter(|k| rii_proto::params::lookup(k).is_none() && !to_check.contains_key(*k)).map(|k| format!("'{k}' is not a parameter")));
+        why.extend(
+            r.values
+                .keys()
+                .filter(|k| rii_proto::params::lookup(k).is_none() && !to_check.contains_key(*k))
+                .map(|k| format!("'{k}' is not a parameter")),
+        );
         let _one = self.store_lock.locked();
         let mut st = self.params_state();
         // The same record twice (the hub's copy and the operator's own POST race each other) is taken once and is no refusal.
         if r.generation == st.accepted {
-            let file = ParamsFile { generation: r.generation, set_at: r.set_at, by: r.by.clone(), values: r.values.clone() };
-            if self.work_json::<ParamsFile>("params.json").is_some_and(|k| k.generation == file.generation && k.set_at == file.set_at && k.by == file.by && k.values == file.values) {
+            let file = ParamsFile {
+                generation: r.generation,
+                set_at: r.set_at,
+                by: r.by.clone(),
+                values: r.values.clone(),
+            };
+            if self
+                .work_json::<ParamsFile>("params.json")
+                .is_some_and(|k| {
+                    k.generation == file.generation
+                        && k.set_at == file.set_at
+                        && k.by == file.by
+                        && k.values == file.values
+                })
+            {
                 return Ok(file);
             }
         }
         if r.generation <= st.accepted {
-            let e = format!("generation {} is not above {} already accepted", r.generation, st.accepted);
+            let e = format!(
+                "generation {} is not above {} already accepted",
+                r.generation, st.accepted
+            );
             drop(_one);
             self.refuse_params(r.generation, &e);
             return Err(e);
@@ -114,8 +170,17 @@ impl App {
             self.refuse_params(r.generation, &e);
             return Err(e);
         }
-        let file = ParamsFile { generation: r.generation, set_at: r.set_at, by: r.by.clone(), values: r.values.clone() };
-        write_atomic(&self.work().join("params.json"), rii_proto::to_json_pretty(&file).as_bytes()).map_err(|e| format!("cannot keep the record: {e}"))?;
+        let file = ParamsFile {
+            generation: r.generation,
+            set_at: r.set_at,
+            by: r.by.clone(),
+            values: r.values.clone(),
+        };
+        write_atomic(
+            &self.work().join("params.json"),
+            rii_proto::to_json_pretty(&file).as_bytes(),
+        )
+        .map_err(|e| format!("cannot keep the record: {e}"))?;
         st.accepted = r.generation;
         st.seen = st.seen.max(r.generation);
         self.params_save(&st);
@@ -125,11 +190,26 @@ impl App {
             .values
             .iter()
             .map(|(k, v)| {
-                let old = now_in_force.get(k).copied().unwrap_or_else(|| default_of(k));
+                let old = now_in_force
+                    .get(k)
+                    .copied()
+                    .unwrap_or_else(|| default_of(k));
                 serde_json::json!({"name": k, "old": old, "new": v})
             })
             .collect();
-        let line: Vec<String> = r.values.iter().map(|(k, v)| format!("{k} {}→{v}", now_in_force.get(k).copied().unwrap_or_else(|| default_of(k)))).collect();
+        let line: Vec<String> = r
+            .values
+            .iter()
+            .map(|(k, v)| {
+                format!(
+                    "{k} {}→{v}",
+                    now_in_force
+                        .get(k)
+                        .copied()
+                        .unwrap_or_else(|| default_of(k))
+                )
+            })
+            .collect();
         self.event(
             "info",
             "param.set",
@@ -144,17 +224,36 @@ impl App {
         let seen = self.params_state().seen;
         let mut best: Option<(u64, Signed)> = None;
         for hub in &self.cfg.hubs {
-            let r = self.http.get(format!("{}/params/{}", hub.url, self.cfg.name)).timeout(Duration::from_secs(3)).send().await;
+            let r = self
+                .http
+                .get(format!("{}/params/{}", hub.url, self.cfg.name))
+                .timeout(Duration::from_secs(3))
+                .send()
+                .await;
             let Ok(r) = r else { continue };
             if !r.status().is_success() {
                 continue;
             }
-            let Ok(env) = r.json::<Signed>().await else { continue };
+            let Ok(env) = r.json::<Signed>().await else {
+                continue;
+            };
             let Ok(p) = peek_params(&env) else { continue };
             // A record no operator key signed is said once, not at every poll.
-            if let Err(e) = open_params(&env, &self.cfg.operator_keys, &self.cfg.name, &self.cfg.fleet) {
-                if self.fetch_said.locked().insert(format!("params|{}|{}", hub.name, p.generation)) {
-                    self.refuse_params(0, &format!("hub {} holds a record this device REFUSES: {e}", hub.name));
+            if let Err(e) = open_params(
+                &env,
+                &self.cfg.operator_keys,
+                &self.cfg.name,
+                &self.cfg.fleet,
+            ) {
+                if self
+                    .fetch_said
+                    .locked()
+                    .insert(format!("params|{}|{}", hub.name, p.generation))
+                {
+                    self.refuse_params(
+                        0,
+                        &format!("hub {} holds a record this device REFUSES: {e}", hub.name),
+                    );
                 }
                 continue;
             }
@@ -173,40 +272,77 @@ impl App {
 
 fn hub_params(app: &App, device: Option<&str>) -> Result<(), Fail> {
     if app.cfg.kind != Kind::Hub {
-        return Err(fail(StatusCode::NOT_FOUND, "only a hub keeps parameter records"));
+        return Err(fail(
+            StatusCode::NOT_FOUND,
+            "only a hub keeps parameter records",
+        ));
     }
     if device.is_some_and(|d| !plain_name(d)) {
-        return Err(fail(StatusCode::BAD_REQUEST, "the device must be a plain name"));
+        return Err(fail(
+            StatusCode::BAD_REQUEST,
+            "the device must be a plain name",
+        ));
     }
     Ok(())
 }
 
-async fn put_params_of(State(app): State<App>, AxPath(device): AxPath<String>, Json(env): Json<Signed>) -> Result<Json<Signed>, Fail> {
+async fn put_params_of(
+    State(app): State<App>,
+    AxPath(device): AxPath<String>,
+    Json(env): Json<Signed>,
+) -> Result<Json<Signed>, Fail> {
     hub_params(&app, Some(&device))?;
     // A hub keeps no record that the operator did not sign for this device: what it would serve could only be refused.
-    let r = open_params(&env, &app.cfg.operator_keys, &device, &app.cfg.fleet).map_err(|e| fail(StatusCode::FORBIDDEN, format!("this hub stores only what the operator signed for {device}: {e}")))?;
+    let r = open_params(&env, &app.cfg.operator_keys, &device, &app.cfg.fleet).map_err(|e| {
+        fail(
+            StatusCode::FORBIDDEN,
+            format!("this hub stores only what the operator signed for {device}: {e}"),
+        )
+    })?;
     let (winner, stored) = {
         let _one = app.store_lock.locked();
         match app.store_get::<Signed>("params", &device) {
-            Err(e) => return Err(fail(StatusCode::CONFLICT, format!("{e}; this hub stores nothing over it"))),
-            Ok(Some(cur)) if peek_params(&cur).is_ok_and(|c| c.generation >= r.generation) => (cur, false),
+            Err(e) => {
+                return Err(fail(
+                    StatusCode::CONFLICT,
+                    format!("{e}; this hub stores nothing over it"),
+                ))
+            }
+            Ok(Some(cur)) if peek_params(&cur).is_ok_and(|c| c.generation >= r.generation) => {
+                (cur, false)
+            }
             Ok(_) => {
-                app.store_put("params", &device, &rii_proto::to_json_pretty(&env)).map_err(oops)?;
+                app.store_put("params", &device, &rii_proto::to_json_pretty(&env))
+                    .map_err(oops)?;
                 (env, true)
             }
         }
     };
     if stored {
-        app.event("info", "param.stored", format!("parameters for {device}: generation {} kept by this hub", r.generation), serde_json::json!({"device": device, "generation": r.generation}));
+        app.event(
+            "info",
+            "param.stored",
+            format!(
+                "parameters for {device}: generation {} kept by this hub",
+                r.generation
+            ),
+            serde_json::json!({"device": device, "generation": r.generation}),
+        );
     }
     Ok(Json(winner))
 }
 
-async fn get_params_of(State(app): State<App>, AxPath(device): AxPath<String>) -> Result<Json<Signed>, Fail> {
+async fn get_params_of(
+    State(app): State<App>,
+    AxPath(device): AxPath<String>,
+) -> Result<Json<Signed>, Fail> {
     hub_params(&app, Some(&device))?;
     match app.store_get::<Signed>("params", &device) {
         Ok(Some(d)) => Ok(Json(d)),
-        Ok(None) => Err(fail(StatusCode::NOT_FOUND, format!("no parameter record for {device}"))),
+        Ok(None) => Err(fail(
+            StatusCode::NOT_FOUND,
+            format!("no parameter record for {device}"),
+        )),
         Err(e) => Err(oops(e)),
     }
 }
@@ -236,11 +372,20 @@ async fn get_params(State(app): State<App>) -> Result<Json<serde_json::Value>, F
 }
 
 /// The operator's own hand: the signed record, straight to the drone (the hubs have it too; this is the fast way).
-async fn post_params(State(app): State<App>, Json(env): Json<Signed>) -> Result<Json<ParamsFile>, Fail> {
+async fn post_params(
+    State(app): State<App>,
+    Json(env): Json<Signed>,
+) -> Result<Json<ParamsFile>, Fail> {
     if app.cfg.kind != Kind::Drone {
-        return Err(fail(StatusCode::NOT_FOUND, "a hub keeps parameter records; it flies none"));
+        return Err(fail(
+            StatusCode::NOT_FOUND,
+            "a hub keeps parameter records; it flies none",
+        ));
     }
-    app.accept_params(&env).await.map(Json).map_err(|e| fail(StatusCode::UNPROCESSABLE_ENTITY, format!("refused: {e}")))
+    app.accept_params(&env)
+        .await
+        .map(Json)
+        .map_err(|e| fail(StatusCode::UNPROCESSABLE_ENTITY, format!("refused: {e}")))
 }
 
 #[derive(Deserialize)]
@@ -252,28 +397,70 @@ struct CmdQ {
 }
 
 /// A command in flight. The signature (which covers the query, so the name and the id) and the single use are the middleware's.
-async fn post_cmd(State(app): State<App>, Query(q): Query<CmdQ>) -> Result<Json<CommandOrder>, Fail> {
+async fn post_cmd(
+    State(app): State<App>,
+    Query(q): Query<CmdQ>,
+) -> Result<Json<CommandOrder>, Fail> {
     if app.cfg.kind != Kind::Drone {
-        return Err(fail(StatusCode::NOT_FOUND, "only a drone takes a command in flight"));
+        return Err(fail(
+            StatusCode::NOT_FOUND,
+            "only a drone takes a command in flight",
+        ));
     }
     if !COMMANDS.contains(&q.name.as_str()) {
-        return Err(fail(StatusCode::BAD_REQUEST, format!("'{}' is not a command ({})", q.name, COMMANDS.join(", "))));
+        return Err(fail(
+            StatusCode::BAD_REQUEST,
+            format!("'{}' is not a command ({})", q.name, COMMANDS.join(", ")),
+        ));
     }
-    if q.id.is_empty() || q.id.len() > 64 || !q.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-        return Err(fail(StatusCode::BAD_REQUEST, "the command id is 1 to 64 letters, digits or dashes"));
+    if q.id.is_empty()
+        || q.id.len() > 64
+        || !q.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
+        return Err(fail(
+            StatusCode::BAD_REQUEST,
+            "the command id is 1 to 64 letters, digits or dashes",
+        ));
     }
     let state = app.state().await;
     if !state.running {
         let why = "no payload runs, so nothing can carry the command out";
-        app.event("warn", "command.refused", format!("{} refuses '{}': {why}", app.cfg.name, q.name), serde_json::json!({"device": app.cfg.name, "name": q.name, "id": q.id, "why": why}));
+        app.event(
+            "warn",
+            "command.refused",
+            format!("{} refuses '{}': {why}", app.cfg.name, q.name),
+            serde_json::json!({"device": app.cfg.name, "name": q.name, "id": q.id, "why": why}),
+        );
         return Err(fail(StatusCode::CONFLICT, why));
     }
     let last: Option<CommandOrder> = app.work_json("command.json");
     if last.is_some_and(|l| l.id == q.id) {
         return Err(fail(StatusCode::CONFLICT, "this command id was used"));
     }
-    let order = CommandOrder { id: q.id.clone(), name: q.name.clone(), at: now() };
-    write_atomic(&app.work().join("command.json"), rii_proto::to_json_pretty(&order).as_bytes()).map_err(oops)?;
-    app.event("info", "command.sent", format!("{} told to {} by {}", app.cfg.name, q.name, if q.by.is_empty() { "the operator" } else { &q.by }), serde_json::json!({"device": app.cfg.name, "name": q.name, "id": q.id, "by": q.by}));
+    let order = CommandOrder {
+        id: q.id.clone(),
+        name: q.name.clone(),
+        at: now(),
+    };
+    write_atomic(
+        &app.work().join("command.json"),
+        rii_proto::to_json_pretty(&order).as_bytes(),
+    )
+    .map_err(oops)?;
+    app.event(
+        "info",
+        "command.sent",
+        format!(
+            "{} told to {} by {}",
+            app.cfg.name,
+            q.name,
+            if q.by.is_empty() {
+                "the operator"
+            } else {
+                &q.by
+            }
+        ),
+        serde_json::json!({"device": app.cfg.name, "name": q.name, "id": q.id, "by": q.by}),
+    );
     Ok(Json(order))
 }

@@ -14,7 +14,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 fn unix() -> f64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs_f64()
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64()
 }
 
 struct Swarm {
@@ -33,29 +36,76 @@ impl Swarm {
         std::fs::create_dir_all(&dir).unwrap();
         let site = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../patrol/site-bc");
         let epoch = (unix() * 1000.0).round() / 1000.0;
-        let common: Vec<String> = ["--site", site.to_str().unwrap(), "--mesh-base", &base.to_string(), "--epoch", &epoch.to_string(), "--time-scale", &scale.to_string()]
-            .iter()
-            .map(|s| s.to_string())
-            .chain(extra.iter().map(|s| s.to_string()))
-            .collect();
+        let common: Vec<String> = [
+            "--site",
+            site.to_str().unwrap(),
+            "--mesh-base",
+            &base.to_string(),
+            "--epoch",
+            &epoch.to_string(),
+            "--time-scale",
+            &scale.to_string(),
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .chain(extra.iter().map(|s| s.to_string()))
+        .collect();
         let mut kids = vec![];
         let mut spawn = |dev: String, args: Vec<String>| {
             let log = std::fs::File::create(dir.join(format!("{dev}.log"))).unwrap();
             let mut c = Command::new(env!("CARGO_BIN_EXE_brain"));
-            for k in ["RII_KIND", "RII_INDEX", "RII_NAME", "RII_WORK", "RII_ROOT", "RII_RELEASE", "RII_SITE"] {
+            for k in [
+                "RII_KIND",
+                "RII_INDEX",
+                "RII_NAME",
+                "RII_WORK",
+                "RII_ROOT",
+                "RII_RELEASE",
+                "RII_SITE",
+            ] {
                 c.env_remove(k);
             }
-            let child = c.args(&args).args(&common).stdin(Stdio::null()).stdout(log.try_clone().unwrap()).stderr(log).spawn().unwrap();
+            let child = c
+                .args(&args)
+                .args(&common)
+                .stdin(Stdio::null())
+                .stdout(log.try_clone().unwrap())
+                .stderr(log)
+                .spawn()
+                .unwrap();
             kids.push((dev, child));
         };
         for hub in ["beach", "hill"] {
-            spawn(format!("hub-{hub}"), vec!["--role".into(), "hub".into(), "--hub".into(), hub.into()]);
+            spawn(
+                format!("hub-{hub}"),
+                vec!["--role".into(), "hub".into(), "--hub".into(), hub.into()],
+            );
         }
         for i in 1..=4 {
             let work = dir.join(format!("d{i}"));
-            spawn(format!("d{i}"), vec!["--role".into(), "drone".into(), "--id".into(), i.to_string(), "--logic".into(), "v2".into(), "--work".into(), work.to_str().unwrap().into(), "--fresh".into()]);
+            spawn(
+                format!("d{i}"),
+                vec![
+                    "--role".into(),
+                    "drone".into(),
+                    "--id".into(),
+                    i.to_string(),
+                    "--logic".into(),
+                    "v2".into(),
+                    "--work".into(),
+                    work.to_str().unwrap().into(),
+                    "--fresh".into(),
+                ],
+            );
         }
-        Swarm { dir, site, base, epoch, scale, kids }
+        Swarm {
+            dir,
+            site,
+            base,
+            epoch,
+            scale,
+            kids,
+        }
     }
 
     fn sim_now(&self) -> f64 {
@@ -64,7 +114,14 @@ impl Swarm {
 
     fn log_tail(&self, dev: &str) -> String {
         let t = std::fs::read_to_string(self.dir.join(format!("{dev}.log"))).unwrap_or_default();
-        t.lines().rev().take(15).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n")
+        t.lines()
+            .rev()
+            .take(15)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     /// Waits until sim time `t`; panics if a process died that was not killed on purpose.
@@ -91,11 +148,26 @@ impl Swarm {
         let before = self.sim_now();
         let id = &dev[1..];
         let out = Command::new(env!("CARGO_BIN_EXE_brain"))
-            .args(["--role", "control", "--id", id, "--human", &human.to_string(), "--site", self.site.to_str().unwrap(), "--mesh-base", &self.base.to_string()])
+            .args([
+                "--role",
+                "control",
+                "--id",
+                id,
+                "--human",
+                &human.to_string(),
+                "--site",
+                self.site.to_str().unwrap(),
+                "--mesh-base",
+                &self.base.to_string(),
+            ])
             .env_remove("RII_KIND")
             .output()
             .unwrap();
-        assert!(out.status.success(), "control: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "control: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         (before, self.sim_now())
     }
 
@@ -130,7 +202,11 @@ impl Swarm {
     }
 
     fn lines(&self, dev: &str, file: &str) -> Vec<Value> {
-        std::fs::read_to_string(self.dir.join(dev).join(file)).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+        std::fs::read_to_string(self.dir.join(dev).join(file))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect()
     }
 }
 
@@ -153,7 +229,10 @@ fn ownership(s: &Swarm, end: &BTreeMap<String, f64>) -> Vec<(String, u64, f64, f
         for (i, r) in recs.iter().enumerate() {
             if r["owned"] == true {
                 let from = r["sim_t"].as_f64().unwrap();
-                let to = recs.get(i + 1).and_then(|n| n["sim_t"].as_f64()).unwrap_or(end[d]);
+                let to = recs
+                    .get(i + 1)
+                    .and_then(|n| n["sim_t"].as_f64())
+                    .unwrap_or(end[d]);
                 out.push((d.to_string(), r["sector"].as_u64().unwrap(), from, to));
             }
         }
@@ -169,7 +248,10 @@ fn double_owners(own: &[(String, u64, f64, f64)]) -> Vec<String> {
             if a.0 != b.0 && a.1 == b.1 {
                 let overlap = a.3.min(b.3) - a.2.max(b.2);
                 if overlap > 1e-6 {
-                    bad.push(format!("sector {}: {} [{:.1}, {:.1}) and {} [{:.1}, {:.1})", a.1, a.0, a.2, a.3, b.0, b.2, b.3));
+                    bad.push(format!(
+                        "sector {}: {} [{:.1}, {:.1}) and {} [{:.1}, {:.1})",
+                        a.1, a.0, a.2, a.3, b.0, b.2, b.3
+                    ));
                 }
             }
         }
@@ -182,7 +264,11 @@ fn airborne_min(s: &Swarm, from: f64, to: f64) -> (usize, f64) {
     let mut changes: Vec<(f64, usize, bool)> = vec![];
     for (i, d) in DRONES.iter().enumerate() {
         for r in s.lines(d, "state.jsonl") {
-            changes.push((r["sim_t"].as_f64().unwrap(), i, r["landed"] == false && r["lost"] == false));
+            changes.push((
+                r["sim_t"].as_f64().unwrap(),
+                i,
+                r["landed"] == false && r["lost"] == false,
+            ));
         }
     }
     changes.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
@@ -211,7 +297,12 @@ fn airborne_min(s: &Swarm, from: f64, to: f64) -> (usize, f64) {
 fn thirty_sim_minutes_under_loss_and_delay_one_owner_per_sector_two_in_the_air_nobody_empty() {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     // 5 % of the gossip lost and 0..0.5 s of delay on every receiver; 30 sim minutes at x30.
-    let mut s = Swarm::start("loss", 17740, 30.0, &["--net-loss", "0.05", "--net-delay", "0,0.5", "--seed", "4"]);
+    let mut s = Swarm::start(
+        "loss",
+        17740,
+        30.0,
+        &["--net-loss", "0.05", "--net-delay", "0,0.5", "--seed", "4"],
+    );
     let minutes = 30.0;
     s.wait_sim(minutes * 60.0 + 1.0);
     let end = s.sim_now();
@@ -222,7 +313,11 @@ fn thirty_sim_minutes_under_loss_and_delay_one_owner_per_sector_two_in_the_air_n
     let bad = double_owners(&own);
     assert!(bad.is_empty(), "two owners of a sector: {bad:?}");
     let sectors: std::collections::BTreeSet<u64> = own.iter().map(|o| o.1).collect();
-    assert_eq!(sectors.len(), 4, "every sector had an owner at some point: {sectors:?}");
+    assert_eq!(
+        sectors.len(),
+        4,
+        "every sector had an owner at some point: {sectors:?}"
+    );
 
     let (air, at) = airborne_min(&s, 60.0, minutes * 60.0);
     assert!(air >= 2, "only {air} in the air at {at:.1} s");
@@ -230,17 +325,33 @@ fn thirty_sim_minutes_under_loss_and_delay_one_owner_per_sector_two_in_the_air_n
     let mut landings = vec![];
     for d in DRONES {
         let recs = s.lines(d, "state.jsonl");
-        assert!(recs.iter().all(|r| r["lost"] == false), "{d} ran its battery empty");
-        for e in s.lines(d, "events.jsonl").iter().filter(|e| e["kind"] == "energy.landed") {
+        assert!(
+            recs.iter().all(|r| r["lost"] == false),
+            "{d} ran its battery empty"
+        );
+        for e in s
+            .lines(d, "events.jsonl")
+            .iter()
+            .filter(|e| e["kind"] == "energy.landed")
+        {
             landings.push((d, e["data"]["battery"].as_f64().unwrap()));
         }
     }
-    assert!(landings.len() >= 4, "the drones landed and charged: {landings:?}");
+    assert!(
+        landings.len() >= 4,
+        "the drones landed and charged: {landings:?}"
+    );
     let lowest = landings.iter().map(|l| l.1).fold(1.0, f64::min);
-    assert!(lowest >= 0.18, "a landing below the 0.18 bound: {landings:?}");
+    assert!(
+        lowest >= 0.18,
+        "a landing below the 0.18 bound: {landings:?}"
+    );
     // health.json: the last sortie's numbers, as the rii agent reads them.
     for d in DRONES {
-        let h: Value = serde_json::from_str(&std::fs::read_to_string(s.dir.join(d).join("health.json")).unwrap()).unwrap();
+        let h: Value = serde_json::from_str(
+            &std::fs::read_to_string(s.dir.join(d).join("health.json")).unwrap(),
+        )
+        .unwrap();
         assert_eq!(h["stub"], false);
         assert_eq!(h["numbers"]["auction_conflicts"], 0.0, "{d}: {h}");
         // `at` is the wall time the report was written: the core only has the sim clock (it leaves 0.0 in its own
@@ -262,7 +373,11 @@ fn a_killed_drone_is_dropped_after_the_liveness_window_and_its_sector_is_named_f
     s.wait_sim(300.0);
     let victim = "d2";
     let before = s.lines(victim, "state.jsonl");
-    let sector = before.last().filter(|r| r["owned"] == true).and_then(|r| r["sector"].as_u64()).expect("d2 owns a sector at 300 s");
+    let sector = before
+        .last()
+        .filter(|r| r["owned"] == true)
+        .and_then(|r| r["sector"].as_u64())
+        .expect("d2 owns a sector at 300 s");
     let killed_at = s.kill(victim);
 
     // What the brain guarantees is that the sector is FREE after the liveness window (checked below). Whether a
@@ -277,7 +392,11 @@ fn a_killed_drone_is_dropped_after_the_liveness_window_and_its_sector_is_named_f
     while s.sim_now() < killed_at + RETAKE_WATCH_S && taken.is_none() {
         s.wait_sim(s.sim_now() + 10.0);
         for d in DRONES.iter().filter(|d| **d != victim) {
-            if let Some(r) = s.lines(d, "state.jsonl").iter().find(|r| r["owned"] == true && r["sector"].as_u64() == Some(sector) && r["sim_t"].as_f64().unwrap() > killed_at) {
+            if let Some(r) = s.lines(d, "state.jsonl").iter().find(|r| {
+                r["owned"] == true
+                    && r["sector"].as_u64() == Some(sector)
+                    && r["sim_t"].as_f64().unwrap() > killed_at
+            }) {
                 taken = Some((d.to_string(), r["sim_t"].as_f64().unwrap()));
             }
         }
@@ -288,12 +407,23 @@ fn a_killed_drone_is_dropped_after_the_liveness_window_and_its_sector_is_named_f
 
     // Every survivor dropped d2 once it had been silent for the liveness window (5 s) and freed its sector.
     for d in DRONES.iter().filter(|d| **d != victim) {
-        let lost = s.lines(d, "events.jsonl").into_iter().find(|e| e["kind"] == "link.peer_lost" && e["data"]["peer"] == victim).unwrap_or_else(|| panic!("{d} never dropped {victim}"));
+        let lost = s
+            .lines(d, "events.jsonl")
+            .into_iter()
+            .find(|e| e["kind"] == "link.peer_lost" && e["data"]["peer"] == victim)
+            .unwrap_or_else(|| panic!("{d} never dropped {victim}"));
         let after = lost["sim_t"].as_f64().unwrap() - killed_at;
         // The window runs from the last message heard, which on a loaded machine can be well before the kill (a CI
         // runner: 4.28 s, so the victim's last message was 0.72 sim s, 24 ms of wall time, older than the kill).
-        assert!((4.0..=6.0).contains(&after), "{d} dropped {victim} {after:.2} s after the kill (window 5 s)");
-        assert_eq!(lost["data"]["sector"].as_u64(), Some(sector), "{d}: the sector named free");
+        assert!(
+            (4.0..=6.0).contains(&after),
+            "{d} dropped {victim} {after:.2} s after the kill (window 5 s)"
+        );
+        assert_eq!(
+            lost["data"]["sector"].as_u64(),
+            Some(sector),
+            "{d}: the sector named free"
+        );
         println!("{d} dropped {victim} {after:.2} s after the kill");
     }
     match taken {
@@ -316,7 +446,12 @@ fn a_person_takes_a_drone_over_its_peers_hear_it_and_the_brain_rejoins_when_give
     let mut s = Swarm::start("hand", 17940, 30.0, &[]);
     let pilot = "d3";
     s.wait_sim(300.0);
-    let sector = s.lines(pilot, "state.jsonl").last().filter(|r| r["owned"] == true).and_then(|r| r["sector"].as_u64()).expect("d3 owns a sector at 300 s");
+    let sector = s
+        .lines(pilot, "state.jsonl")
+        .last()
+        .filter(|r| r["owned"] == true)
+        .and_then(|r| r["sector"].as_u64())
+        .expect("d3 owns a sector at 300 s");
     let (take0, take1) = s.control(pilot, true);
     s.wait_sim(take1 + 120.0);
     let (give0, give1) = s.control(pilot, false);
@@ -326,43 +461,94 @@ fn a_person_takes_a_drone_over_its_peers_hear_it_and_the_brain_rejoins_when_give
 
     // The pilot's own log: a manual stretch from the takeover to the hand-back, owning nothing, in the air.
     let recs = s.lines(pilot, "state.jsonl");
-    let first = recs.iter().position(|r| r["human"] == true).expect("d3 never went manual");
+    let first = recs
+        .iter()
+        .position(|r| r["human"] == true)
+        .expect("d3 never went manual");
     let took = recs[first]["sim_t"].as_f64().unwrap();
-    assert!((take0..=take1 + 1.0).contains(&took), "manual at {took:.1}, the put was in [{take0:.1}, {take1:.1}]");
-    let back = recs.iter().position(|r| r["human"] == false && r["sim_t"].as_f64().unwrap() > took).expect("d3 never came back to the brain");
+    assert!(
+        (take0..=take1 + 1.0).contains(&took),
+        "manual at {took:.1}, the put was in [{take0:.1}, {take1:.1}]"
+    );
+    let back = recs
+        .iter()
+        .position(|r| r["human"] == false && r["sim_t"].as_f64().unwrap() > took)
+        .expect("d3 never came back to the brain");
     let gave = recs[back]["sim_t"].as_f64().unwrap();
-    assert!((give0..=give1 + 1.0).contains(&gave), "back at {gave:.1}, the put was in [{give0:.1}, {give1:.1}]");
+    assert!(
+        (give0..=give1 + 1.0).contains(&gave),
+        "back at {gave:.1}, the put was in [{give0:.1}, {give1:.1}]"
+    );
     for r in &recs[first..back] {
         assert_eq!(r["phase"], "manual", "{r}");
-        assert!(r["owned"] == false && r["landed"] == false, "a manual drone owns no sector and stays in the air: {r}");
+        assert!(
+            r["owned"] == false && r["landed"] == false,
+            "a manual drone owns no sector and stays in the air: {r}"
+        );
     }
     assert_ne!(recs[back]["phase"], "manual", "{}", recs[back]);
     let events = s.lines(pilot, "events.jsonl");
-    let took_over = events.iter().find(|e| e["kind"] == "human.took_over").expect("d3 said a person flies it");
-    assert_eq!(took_over["data"]["sector"].as_u64(), Some(sector), "the sector given up: {took_over}");
+    let took_over = events
+        .iter()
+        .find(|e| e["kind"] == "human.took_over")
+        .expect("d3 said a person flies it");
+    assert_eq!(
+        took_over["data"]["sector"].as_u64(),
+        Some(sector),
+        "the sector given up: {took_over}"
+    );
 
     // Every peer heard it within a couple of seconds, both ways. The lag runs from the pilot's own events, logged at the
     // moment it happened: state.jsonl is sampled periodically, so its first `human` change can come after a peer's event.
-    let released = events.iter().find(|e| e["kind"] == "human.released").expect("d3 said the brain flies it again");
-    let (took_at, gave_at) = (took_over["sim_t"].as_f64().unwrap(), released["sim_t"].as_f64().unwrap());
+    let released = events
+        .iter()
+        .find(|e| e["kind"] == "human.released")
+        .expect("d3 said the brain flies it again");
+    let (took_at, gave_at) = (
+        took_over["sim_t"].as_f64().unwrap(),
+        released["sim_t"].as_f64().unwrap(),
+    );
     // The processes share one epoch but each stamps events from its own wall clock read, scaled by `s.scale` (30): two
     // processes that are 10 ms of wall time apart (a loaded runner) are 0.3 sim s apart, so a peer's event can carry an
     // earlier sim time than the pilot's. The lower bound is therefore not 0 but a stated wall-clock tolerance of 50 ms.
     let skew = 0.05 * s.scale;
     for d in DRONES.iter().filter(|d| **d != pilot) {
         let ev = s.lines(d, "events.jsonl");
-        for (kind, at) in [("human.peer_took_over", took_at), ("human.peer_released", gave_at)] {
-            let e = ev.iter().find(|e| e["kind"] == kind && e["data"]["peer"] == pilot).unwrap_or_else(|| panic!("{d}: no {kind}"));
+        for (kind, at) in [
+            ("human.peer_took_over", took_at),
+            ("human.peer_released", gave_at),
+        ] {
+            let e = ev
+                .iter()
+                .find(|e| e["kind"] == kind && e["data"]["peer"] == pilot)
+                .unwrap_or_else(|| panic!("{d}: no {kind}"));
             let lag = e["sim_t"].as_f64().unwrap() - at;
-            assert!((-skew..=3.0).contains(&lag), "{d}: {kind} {lag:.2} s after it happened (allowed {:.2} to 3.0)", -skew);
+            assert!(
+                (-skew..=3.0).contains(&lag),
+                "{d}: {kind} {lag:.2} s after it happened (allowed {:.2} to 3.0)",
+                -skew
+            );
         }
     }
 
     // The brain flies it again: d3 owns a sector or goes home to charge after the hand-back.
-    let rejoined = recs[back..].iter().find(|r| r["owned"] == true).map(|r| (format!("owns sector {}", r["sector"]), r["sim_t"].as_f64().unwrap()));
-    let home = events.iter().find(|e| e["kind"] == "energy.landed" && e["sim_t"].as_f64().unwrap() > gave).map(|e| ("landed to charge".to_string(), e["sim_t"].as_f64().unwrap()));
-    let (what, at) = rejoined.or(home).expect("d3 neither patrolled nor landed after the hand-back");
-    println!("d3 manual {took:.1} → {gave:.1}; then {what} {:.1} s after the hand-back", at - gave);
+    let rejoined = recs[back..].iter().find(|r| r["owned"] == true).map(|r| {
+        (
+            format!("owns sector {}", r["sector"]),
+            r["sim_t"].as_f64().unwrap(),
+        )
+    });
+    let home = events
+        .iter()
+        .find(|e| e["kind"] == "energy.landed" && e["sim_t"].as_f64().unwrap() > gave)
+        .map(|e| ("landed to charge".to_string(), e["sim_t"].as_f64().unwrap()));
+    let (what, at) = rejoined
+        .or(home)
+        .expect("d3 neither patrolled nor landed after the hand-back");
+    println!(
+        "d3 manual {took:.1} → {gave:.1}; then {what} {:.1} s after the hand-back",
+        at - gave
+    );
 
     let ends: BTreeMap<String, f64> = DRONES.iter().map(|d| (d.to_string(), end)).collect();
     let bad = double_owners(&ownership(&s, &ends));

@@ -37,13 +37,23 @@ twin — the fast twin of the patrol
 fn pair(s: &str) -> Result<(f64, f64), String> {
     let v: Vec<&str> = s.split(',').collect();
     if v.len() != 2 {
-        return Err(format!("expected two numbers separated by a comma, got '{s}'"));
+        return Err(format!(
+            "expected two numbers separated by a comma, got '{s}'"
+        ));
     }
-    Ok((v[0].trim().parse().map_err(|_| format!("not a number: '{}'", v[0]))?, v[1].trim().parse().map_err(|_| format!("not a number: '{}'", v[1]))?))
+    Ok((
+        v[0].trim()
+            .parse()
+            .map_err(|_| format!("not a number: '{}'", v[0]))?,
+        v[1].trim()
+            .parse()
+            .map_err(|_| format!("not a number: '{}'", v[1]))?,
+    ))
 }
 
 fn num<T: std::str::FromStr>(name: &str, v: String) -> Result<T, String> {
-    v.parse().map_err(|_| format!("{name}: not a number: '{v}'"))
+    v.parse()
+        .map_err(|_| format!("{name}: not a number: '{v}'"))
 }
 
 struct Args {
@@ -58,7 +68,16 @@ struct Args {
 }
 
 fn parse() -> Result<Args, String> {
-    let mut a = Args { cfg: Config::default(), site: PathBuf::from(twin::DEFAULT_SITE), out: PathBuf::from("out/twin"), trace: true, pads: None, health: PathBuf::from("payloads/brain-v2"), swath: None, agl: None };
+    let mut a = Args {
+        cfg: Config::default(),
+        site: PathBuf::from(twin::DEFAULT_SITE),
+        out: PathBuf::from("out/twin"),
+        trace: true,
+        pads: None,
+        health: PathBuf::from("payloads/brain-v2"),
+        swath: None,
+        agl: None,
+    };
     let cfg = &mut a.cfg;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -73,7 +92,13 @@ fn parse() -> Result<Args, String> {
             "--no-trace" => a.trace = false,
             "--health" => a.health = PathBuf::from(val("--health")?),
             "--fleet" => {
-                cfg.fleet = val("--fleet")?.split(',').map(|s| Logic::parse(s.trim()).ok_or(format!("unknown logic '{s}' (use v1, v2 or v3)"))).collect::<Result<_, _>>()?
+                cfg.fleet = val("--fleet")?
+                    .split(',')
+                    .map(|s| {
+                        Logic::parse(s.trim())
+                            .ok_or(format!("unknown logic '{s}' (use v1, v2 or v3)"))
+                    })
+                    .collect::<Result<_, _>>()?
             }
             "--minutes" => cfg.minutes = num("--minutes", val("--minutes")?)?,
             "--wind" => {
@@ -87,12 +112,20 @@ fn parse() -> Result<Args, String> {
             "--swath" => a.swath = Some(num("--swath", val("--swath")?)?),
             "--agl" => a.agl = Some(num("--agl", val("--agl")?)?),
             "--fresh-t" => cfg.params.fresh_t = num("--fresh-t", val("--fresh-t")?)?,
-            "--targets" => cfg.targets = val("--targets")?.split(',').map(|s| num("--targets", s.trim().to_string())).collect::<Result<_, _>>()?,
+            "--targets" => {
+                cfg.targets = val("--targets")?
+                    .split(',')
+                    .map(|s| num("--targets", s.trim().to_string()))
+                    .collect::<Result<_, _>>()?
+            }
             "--pads" => a.pads = Some(num("--pads", val("--pads")?)?),
-            "--detector" => cfg.detector = Some(Detector::load(&PathBuf::from(val("--detector")?))?),
+            "--detector" => {
+                cfg.detector = Some(Detector::load(&PathBuf::from(val("--detector")?))?)
+            }
             "--light" => {
                 let v = val("--light")?;
-                cfg.light = Light::parse(&v).ok_or(format!("--light: '{v}' (use day or evening)"))?;
+                cfg.light =
+                    Light::parse(&v).ok_or(format!("--light: '{v}' (use day or evening)"))?;
             }
             "--boats" => cfg.boats = num("--boats", val("--boats")?)?,
             "--boat-dwell" => cfg.boat_dwell_s = num("--boat-dwell", val("--boat-dwell")?)?,
@@ -100,7 +133,10 @@ fn parse() -> Result<Args, String> {
             "--kill" => {
                 let v = val("--kill")?;
                 let (id, at) = v.split_once('@').ok_or("--kill expects ID@SECONDS")?;
-                cfg.kill = Some((id.parse().map_err(|_| "--kill: bad id".to_string())?, at.parse().map_err(|_| "--kill: bad time".to_string())?));
+                cfg.kill = Some((
+                    id.parse().map_err(|_| "--kill: bad id".to_string())?,
+                    at.parse().map_err(|_| "--kill: bad time".to_string())?,
+                ));
             }
             other => return Err(format!("unknown option '{other}' (see --help)")),
         }
@@ -115,7 +151,16 @@ fn fail(msg: String) -> ! {
 }
 
 fn main() {
-    let Args { mut cfg, site: site_dir, out, trace: want_trace, pads, health, swath, agl } = match parse() {
+    let Args {
+        mut cfg,
+        site: site_dir,
+        out,
+        trace: want_trace,
+        pads,
+        health,
+        swath,
+        agl,
+    } = match parse() {
         Ok(v) => v,
         Err(e) => {
             eprintln!("twin: {e}");
@@ -125,7 +170,10 @@ fn main() {
     let mut site = match load_site(&site_dir) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("twin: cannot load the site from {}: {e}", site_dir.display());
+            eprintln!(
+                "twin: cannot load the site from {}: {e}",
+                site_dir.display()
+            );
             std::process::exit(1);
         }
     };
@@ -149,16 +197,25 @@ fn main() {
         eprintln!("twin: {e}");
         std::process::exit(2);
     }
-    std::fs::create_dir_all(&out).unwrap_or_else(|e| fail(format!("cannot create the output folder {}: {e}", out.display())));
+    std::fs::create_dir_all(&out).unwrap_or_else(|e| {
+        fail(format!(
+            "cannot create the output folder {}: {e}",
+            out.display()
+        ))
+    });
     let started = Instant::now();
     let outcome = if want_trace {
         let path = out.join("trace.jsonl");
-        let mut w = BufWriter::new(std::fs::File::create(&path).unwrap_or_else(|e| fail(format!("cannot create {}: {e}", path.display()))));
+        let mut w = BufWriter::new(
+            std::fs::File::create(&path)
+                .unwrap_or_else(|e| fail(format!("cannot create {}: {e}", path.display()))),
+        );
         let o = run(site, &cfg, Some(&mut w));
         if let Some(e) = &o.trace_error {
             fail(format!("cannot write {}: {e}", path.display()));
         }
-        w.flush().unwrap_or_else(|e| fail(format!("cannot write {}: {e}", path.display())));
+        w.flush()
+            .unwrap_or_else(|e| fail(format!("cannot write {}: {e}", path.display())));
         o
     } else {
         run(site, &cfg, None)
@@ -168,15 +225,34 @@ fn main() {
     summary["wall_ms"] = serde_json::json!((wall_ms * 10.0).round() / 10.0);
     summary["speedup"] = serde_json::json!((outcome.sim_seconds / (wall_ms / 1000.0)).round());
     let summary_path = out.join("summary.json");
-    std::fs::write(&summary_path, serde_json::to_string_pretty(&summary).unwrap() + "\n").unwrap_or_else(|e| fail(format!("cannot write {}: {e}", summary_path.display())));
+    std::fs::write(
+        &summary_path,
+        serde_json::to_string_pretty(&summary).unwrap() + "\n",
+    )
+    .unwrap_or_else(|e| fail(format!("cannot write {}: {e}", summary_path.display())));
 
     let f = &summary["freshness_after_warmup"];
     println!("fleet            {}", summary["config"]["fleet"]);
     println!("after warm-up    mean age {} s · 95 % of every sector seen within {} s · all sectors fresh {} of the time", f["mean_weighted_age_s"], f["worst_sector_p95_age_s"], f["all_sectors_fresh_share"]);
-    let targets: Vec<String> = summary["fresh_targets"]["targets"].as_array().into_iter().flatten().map(|t| format!("T {} s → {}", t["target_s"], t["all_sectors_fresh_share"])).collect();
-    println!("all fresh within {} (from second {})", targets.join(" · "), summary["fresh_targets"]["window_from_s"]);
-    println!("landings         min charge {} · empty batteries {}", summary["min_landing_battery"], summary["empty_battery_landings"]);
-    println!("fleet rules      min in the air {} · double-owned sector {} s", summary["min_airborne_after_first_minute"], summary["sector_double_owner_s"]);
+    let targets: Vec<String> = summary["fresh_targets"]["targets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|t| format!("T {} s → {}", t["target_s"], t["all_sectors_fresh_share"]))
+        .collect();
+    println!(
+        "all fresh within {} (from second {})",
+        targets.join(" · "),
+        summary["fresh_targets"]["window_from_s"]
+    );
+    println!(
+        "landings         min charge {} · empty batteries {}",
+        summary["min_landing_battery"], summary["empty_battery_landings"]
+    );
+    println!(
+        "fleet rules      min in the air {} · double-owned sector {} s",
+        summary["min_airborne_after_first_minute"], summary["sector_double_owner_s"]
+    );
     let d = &summary["detector"];
     if !d.is_null() {
         println!(
@@ -184,7 +260,12 @@ fn main() {
             d["model"], d["light"], d["boats"], d["detected"], d["missed"], d["mean_time_to_detect_s"], d["false_alarms"], d["false_alarms_per_sortie"], d["circling_s"]
         );
     }
-    println!("{} simulated minutes in {:.0} ms  →  {}", cfg.minutes, wall_ms, out.join("summary.json").display());
+    println!(
+        "{} simulated minutes in {:.0} ms  →  {}",
+        cfg.minutes,
+        wall_ms,
+        out.join("summary.json").display()
+    );
 
     // Every number against its bound, and one line of verdict.
     println!();
@@ -192,7 +273,10 @@ fn main() {
         Ok(m) if !m.health.is_empty() => {
             let color = std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
             let r = report::health(&summary, &m.health, color);
-            println!("health against the bounds of {} (its [tool.rii] policy)", health.display());
+            println!(
+                "health against the bounds of {} (its [tool.rii] policy)",
+                health.display()
+            );
             for l in &r.lines {
                 println!("  {l}");
             }

@@ -245,10 +245,15 @@ pub fn this_platform() -> Option<&'static str> {
 /// None when the environment or the platform is not in the lock (an environment with
 /// `packages: {}` has none on any platform: an empty list).
 pub fn lock_packages(lock: &str, environment: &str, platform: &str) -> Option<(u32, Vec<Package>)> {
-    let version = lock.lines().find_map(|l| l.strip_prefix("version:")).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+    let version = lock
+        .lines()
+        .find_map(|l| l.strip_prefix("version:"))
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(0);
     // 1. environments.<env>.packages.<platform>: "- conda: URL" / "- pypi: URL".
     let mut urls: Vec<(String, String)> = Vec::new();
-    let (mut in_envs, mut in_env, mut in_pkgs, mut in_plat, mut found) = (false, false, false, false, false);
+    let (mut in_envs, mut in_env, mut in_pkgs, mut in_plat, mut found) =
+        (false, false, false, false, false);
     for l in lock.lines() {
         let indent = l.len() - l.trim_start().len();
         let t = l.trim();
@@ -300,7 +305,10 @@ pub fn lock_packages(lock: &str, environment: &str, platform: &str) -> Option<(u
             cur = t[2..].split_once(": ").map(|(_, u)| u.trim().to_string());
         } else if indent == 2 {
             if let (Some(u), Some((k, v))) = (&cur, t.split_once(": ")) {
-                info.entry(u.clone()).or_default().insert(k.to_string(), v.trim().trim_matches(['\'', '"']).to_string());
+                info.entry(u.clone()).or_default().insert(
+                    k.to_string(),
+                    v.trim().trim_matches(['\'', '"']).to_string(),
+                );
             }
         }
     }
@@ -325,7 +333,16 @@ pub fn lock_packages(lock: &str, environment: &str, platform: &str) -> Option<(u
                 }
             } else {
                 let (name, version) = wheel_name(&url);
-                Package { name: field("name").unwrap_or(name), version: field("version").unwrap_or(version), build: None, channel: Some("pypi".into()), kind, subdir: None, size_bytes, license }
+                Package {
+                    name: field("name").unwrap_or(name),
+                    version: field("version").unwrap_or(version),
+                    build: None,
+                    channel: Some("pypi".into()),
+                    kind,
+                    subdir: None,
+                    size_bytes,
+                    license,
+                }
             }
         })
         .collect();
@@ -335,7 +352,10 @@ pub fn lock_packages(lock: &str, environment: &str, platform: &str) -> Option<(u
 
 /// What changed from `before` to `after`, by package name: (name, version+build before, after);
 /// None on a side = the package is not there. Sorted by name; unchanged packages left out.
-pub fn package_diff(before: &[Package], after: &[Package]) -> Vec<(String, Option<String>, Option<String>)> {
+pub fn package_diff(
+    before: &[Package],
+    after: &[Package],
+) -> Vec<(String, Option<String>, Option<String>)> {
     let label = |p: &Package| match &p.build {
         Some(b) => format!("{} {b}", p.version),
         None => p.version.clone(),
@@ -345,7 +365,11 @@ pub fn package_diff(before: &[Package], after: &[Package]) -> Vec<(String, Optio
     let mut names: Vec<&str> = a.keys().chain(b.keys()).copied().collect();
     names.sort();
     names.dedup();
-    names.into_iter().filter(|n| a.get(n) != b.get(n)).map(|n| (n.to_string(), a.get(n).cloned(), b.get(n).cloned())).collect()
+    names
+        .into_iter()
+        .filter(|n| a.get(n) != b.get(n))
+        .map(|n| (n.to_string(), a.get(n).cloned(), b.get(n).cloned()))
+        .collect()
 }
 
 /// https://conda.anaconda.org/conda-forge/osx-arm64/numpy-2.1.0-py312h1_0.conda →
@@ -354,8 +378,14 @@ fn conda_url(url: &str) -> (Option<String>, Option<String>, String, String, Stri
     let parts: Vec<&str> = url.trim_end_matches('/').rsplitn(3, '/').collect();
     let file = parts.first().copied().unwrap_or(url);
     let subdir = parts.get(1).map(|s| s.to_string());
-    let channel = parts.get(2).and_then(|c| c.rsplit('/').next()).map(str::to_string);
-    let stem = file.strip_suffix(".conda").or_else(|| file.strip_suffix(".tar.bz2")).unwrap_or(file);
+    let channel = parts
+        .get(2)
+        .and_then(|c| c.rsplit('/').next())
+        .map(str::to_string);
+    let stem = file
+        .strip_suffix(".conda")
+        .or_else(|| file.strip_suffix(".tar.bz2"))
+        .unwrap_or(file);
     let mut it = stem.rsplitn(3, '-');
     let build = it.next().unwrap_or("").to_string();
     let version = it.next().unwrap_or("").to_string();
@@ -367,7 +397,11 @@ fn conda_url(url: &str) -> (Option<String>, Option<String>, String, String, Stri
 fn wheel_name(url: &str) -> (String, String) {
     let file = url.rsplit('/').next().unwrap_or(url);
     let file = file.split(['#', '?']).next().unwrap_or(file);
-    let stem = file.strip_suffix(".whl").or_else(|| file.strip_suffix(".tar.gz")).or_else(|| file.strip_suffix(".zip")).unwrap_or(file);
+    let stem = file
+        .strip_suffix(".whl")
+        .or_else(|| file.strip_suffix(".tar.gz"))
+        .or_else(|| file.strip_suffix(".zip"))
+        .unwrap_or(file);
     let mut it = stem.splitn(3, '-');
     let name = it.next().unwrap_or(stem).replace('_', "-").to_lowercase();
     let version = it.next().unwrap_or("").to_string();
@@ -414,19 +448,61 @@ packages:
         assert_eq!(v, 6);
         assert_eq!(p.len(), 3);
         let numpy = p.iter().find(|x| x.name == "numpy").unwrap();
-        assert_eq!((numpy.version.as_str(), numpy.build.as_deref(), numpy.channel.as_deref(), numpy.subdir.as_deref()), ("2.1.0", Some("py312h1_0"), Some("conda-forge"), Some("osx-arm64")));
-        assert_eq!((numpy.size_bytes, numpy.license.as_deref()), (Some(5000), Some("BSD-3-Clause")));
+        assert_eq!(
+            (
+                numpy.version.as_str(),
+                numpy.build.as_deref(),
+                numpy.channel.as_deref(),
+                numpy.subdir.as_deref()
+            ),
+            (
+                "2.1.0",
+                Some("py312h1_0"),
+                Some("conda-forge"),
+                Some("osx-arm64")
+            )
+        );
+        assert_eq!(
+            (numpy.size_bytes, numpy.license.as_deref()),
+            (Some(5000), Some("BSD-3-Clause"))
+        );
         let tz = p.iter().find(|x| x.name == "tzdata").unwrap();
-        assert_eq!((tz.version.as_str(), tz.subdir.as_deref(), tz.license.as_deref()), ("2024a", Some("noarch"), None));
+        assert_eq!(
+            (
+                tz.version.as_str(),
+                tz.subdir.as_deref(),
+                tz.license.as_deref()
+            ),
+            ("2024a", Some("noarch"), None)
+        );
         let og = p.iter().find(|x| x.kind == "pypi").unwrap();
-        assert_eq!((og.name.as_str(), og.version.as_str(), og.channel.as_deref(), og.build.as_ref()), ("onnx-graphsurgeon", "0.5.2", Some("pypi"), None));
+        assert_eq!(
+            (
+                og.name.as_str(),
+                og.version.as_str(),
+                og.channel.as_deref(),
+                og.build.as_ref()
+            ),
+            ("onnx-graphsurgeon", "0.5.2", Some("pypi"), None)
+        );
         // Another environment, another platform; and one the lock does not have.
-        assert_eq!(lock_packages(LOCK, "gpu", "osx-arm64").unwrap().1[0].version, "2.0.0");
-        assert_eq!(lock_packages(LOCK, "default", "linux-64").unwrap().1[0].build.as_deref(), Some("py312h2_0"));
+        assert_eq!(
+            lock_packages(LOCK, "gpu", "osx-arm64").unwrap().1[0].version,
+            "2.0.0"
+        );
+        assert_eq!(
+            lock_packages(LOCK, "default", "linux-64").unwrap().1[0]
+                .build
+                .as_deref(),
+            Some("py312h2_0")
+        );
         assert!(lock_packages(LOCK, "default", "win-64").is_none());
         assert!(lock_packages(LOCK, "cuda", "osx-arm64").is_none());
         let empty = "version: 7\nenvironments:\n  default:\n    channels:\n    - url: https://conda.anaconda.org/conda-forge/\n    packages: {}\npackages: []\n";
-        assert_eq!(lock_packages(empty, "default", "osx-arm64"), Some((7, vec![])));
+        assert_eq!(
+            lock_packages(empty, "default", "osx-arm64"),
+            Some((7, vec![]))
+        );
     }
 
     #[test]
@@ -436,15 +512,30 @@ packages:
             let lock = std::fs::read_to_string(root.join(dir).join("pixi.lock")).unwrap();
             let (v, p) = lock_packages(&lock, "default", "osx-arm64").unwrap();
             assert!(v >= 5 && p.len() > 10, "{dir}: {} packages", p.len());
-            assert!(p.iter().all(|x| !x.name.is_empty() && !x.version.is_empty()));
-            p.into_iter().find(|x| x.name == "onnxruntime").unwrap().version
+            assert!(p
+                .iter()
+                .all(|x| !x.name.is_empty() && !x.version.is_empty()));
+            p.into_iter()
+                .find(|x| x.name == "onnxruntime")
+                .unwrap()
+                .version
         };
         assert!(ort("perception-ort131").starts_with("1.31"));
         assert!(ort("perception-ort111").starts_with("1.11"));
         // The diff between the two names onnxruntime, and only what differs.
-        let pk = |dir: &str| lock_packages(&std::fs::read_to_string(root.join(dir).join("pixi.lock")).unwrap(), "default", "osx-arm64").unwrap().1;
+        let pk = |dir: &str| {
+            lock_packages(
+                &std::fs::read_to_string(root.join(dir).join("pixi.lock")).unwrap(),
+                "default",
+                "osx-arm64",
+            )
+            .unwrap()
+            .1
+        };
         let d = package_diff(&pk("perception-ort131"), &pk("perception-ort111"));
-        assert!(d.iter().any(|(n, a, b)| n == "onnxruntime" && a.as_deref().is_some_and(|v| v.starts_with("1.31")) && b.as_deref().is_some_and(|v| v.starts_with("1.11"))));
+        assert!(d.iter().any(|(n, a, b)| n == "onnxruntime"
+            && a.as_deref().is_some_and(|v| v.starts_with("1.31"))
+            && b.as_deref().is_some_and(|v| v.starts_with("1.11"))));
         assert!(package_diff(&pk("perception-ort131"), &pk("perception-ort131")).is_empty());
     }
 }

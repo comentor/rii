@@ -22,7 +22,11 @@ pub const PX4_EARTH_R: f64 = 6371000.0;
 pub fn geo_to_ecef(lat: f64, lon: f64, h: f64) -> [f64; 3] {
     let (s, c) = (lat.sin(), lat.cos());
     let n = WGS84_A / (1.0 - WGS84_E2 * s * s).sqrt();
-    [(n + h) * c * lon.cos(), (n + h) * c * lon.sin(), (n * (1.0 - WGS84_E2) + h) * s]
+    [
+        (n + h) * c * lon.cos(),
+        (n + h) * c * lon.sin(),
+        (n * (1.0 - WGS84_E2) + h) * s,
+    ]
 }
 
 pub fn ecef_to_geo(p: [f64; 3]) -> (f64, f64, f64) {
@@ -44,7 +48,11 @@ pub fn ecef_to_geo(p: [f64; 3]) -> (f64, f64, f64) {
 /// ECEF → ENU rotation at (lat0, lon0).
 pub fn enu_rot(lat0: f64, lon0: f64) -> [[f64; 3]; 3] {
     let (sl, cl, so, co) = (lat0.sin(), lat0.cos(), lon0.sin(), lon0.cos());
-    [[-so, co, 0.0], [-sl * co, -sl * so, cl], [cl * co, cl * so, sl]]
+    [
+        [-so, co, 0.0],
+        [-sl * co, -sl * so, cl],
+        [cl * co, cl * so, sl],
+    ]
 }
 
 /// lat/lon (rad) → PX4 local x north, y east (m).
@@ -54,7 +62,10 @@ pub fn px4_project(lat0: f64, lon0: f64, lat: f64, lon: f64) -> (f64, f64) {
     let arg = (sl0 * sl + cl0 * cl * cdl).clamp(-1.0, 1.0);
     let c = arg.acos();
     let k = if c.abs() > 0.0 { c / c.sin() } else { 1.0 };
-    (k * (cl0 * sl - sl0 * cl * cdl) * PX4_EARTH_R, k * cl * (lon - lon0).sin() * PX4_EARTH_R)
+    (
+        k * (cl0 * sl - sl0 * cl * cdl) * PX4_EARTH_R,
+        k * cl * (lon - lon0).sin() * PX4_EARTH_R,
+    )
 }
 
 /// PX4 local x north, y east (m) → lat/lon (rad).
@@ -92,12 +103,23 @@ pub struct Bay {
 impl Bay {
     pub fn new(lat0_deg: f64, lon0_deg: f64, h0: f64, spawn_top: f64) -> Bay {
         let (lat0, lon0) = (lat0_deg.to_radians(), lon0_deg.to_radians());
-        Bay { lat0, lon0, h0, ecef0: geo_to_ecef(lat0, lon0, h0), rot: enu_rot(lat0, lon0), spawn_top, pads: vec![], site_origin: (0.0, 0.0) }
+        Bay {
+            lat0,
+            lon0,
+            h0,
+            ecef0: geo_to_ecef(lat0, lon0, h0),
+            rot: enu_rot(lat0, lon0),
+            spawn_top,
+            pads: vec![],
+            site_origin: (0.0, 0.0),
+        }
     }
 
     /// Reads the world file (bc.json); the vehicle spawned on `spawn_pad` (None: the world's own spawn pad).
     pub fn load(path: &Path, spawn_pad: Option<&str>) -> Result<Bay> {
-        let v: Value = serde_json::from_str(&std::fs::read_to_string(path).with_context(|| format!("{}", path.display()))?)?;
+        let v: Value = serde_json::from_str(
+            &std::fs::read_to_string(path).with_context(|| format!("{}", path.display()))?,
+        )?;
         let sph = &v["spherical"];
         let pads = v["pads"]
             .as_array()
@@ -105,18 +127,37 @@ impl Bay {
             .iter()
             .enumerate()
             .map(|(i, p)| -> Result<(String, f64, f64, f64)> {
-                let num = |x: &Value, what: &str| x.as_f64().with_context(|| format!("{}: pad {i} has no number for {what}", path.display()));
+                let num = |x: &Value, what: &str| {
+                    x.as_f64().with_context(|| {
+                        format!("{}: pad {i} has no number for {what}", path.display())
+                    })
+                };
                 Ok((
-                    p["name"].as_str().with_context(|| format!("{}: pad {i} has no name", path.display()))?.to_string(),
+                    p["name"]
+                        .as_str()
+                        .with_context(|| format!("{}: pad {i} has no name", path.display()))?
+                        .to_string(),
                     num(&p["center_m"][0], "center_m[0]")?,
                     num(&p["center_m"][1], "center_m[1]")?,
                     num(&p["top_z_m"], "top_z_m")?,
                 ))
             })
             .collect::<Result<Vec<_>>>()?;
-        let spawn = spawn_pad.map(str::to_string).or_else(|| v["spawn"]["pad"].as_str().map(str::to_string)).context("spawn pad")?;
-        let top = pads.iter().find(|p| p.0 == spawn).with_context(|| format!("no pad '{spawn}' in {}", path.display()))?.3;
-        let mut b = Bay::new(sph["lat_deg"].as_f64().context("lat_deg")?, sph["lon_deg"].as_f64().context("lon_deg")?, sph["elevation_m"].as_f64().unwrap_or(0.0), top);
+        let spawn = spawn_pad
+            .map(str::to_string)
+            .or_else(|| v["spawn"]["pad"].as_str().map(str::to_string))
+            .context("spawn pad")?;
+        let top = pads
+            .iter()
+            .find(|p| p.0 == spawn)
+            .with_context(|| format!("no pad '{spawn}' in {}", path.display()))?
+            .3;
+        let mut b = Bay::new(
+            sph["lat_deg"].as_f64().context("lat_deg")?,
+            sph["lon_deg"].as_f64().context("lon_deg")?,
+            sph["elevation_m"].as_f64().unwrap_or(0.0),
+            top,
+        );
         b.pads = pads;
         Ok(b)
     }
@@ -125,7 +166,11 @@ impl Bay {
     /// frame and its pad is at the same place in the world, so the origin of the site is the difference. Pad
     /// centres are moved into the site frame too. Errors if the pad is not in the world file.
     pub fn align_site(&mut self, hub: &str, sx: f64, sy: f64) -> Result<()> {
-        let p = self.pads.iter().find(|p| p.0 == hub).with_context(|| format!("no pad '{hub}' in the world file"))?;
+        let p = self
+            .pads
+            .iter()
+            .find(|p| p.0 == hub)
+            .with_context(|| format!("no pad '{hub}' in the world file"))?;
         self.site_origin = (p.1 - sx, p.2 - sy);
         for p in &mut self.pads {
             p.1 -= self.site_origin.0;
@@ -157,9 +202,16 @@ impl Bay {
 
     fn geo_to_world_frame(&self, lat: f64, lon: f64, h: f64) -> (f64, f64) {
         let e = geo_to_ecef(lat, lon, h);
-        let d = [e[0] - self.ecef0[0], e[1] - self.ecef0[1], e[2] - self.ecef0[2]];
+        let d = [
+            e[0] - self.ecef0[0],
+            e[1] - self.ecef0[1],
+            e[2] - self.ecef0[2],
+        ];
         let r = &self.rot;
-        (r[0][0] * d[0] + r[0][1] * d[1] + r[0][2] * d[2], r[1][0] * d[0] + r[1][1] * d[1] + r[1][2] * d[2])
+        (
+            r[0][0] * d[0] + r[0][1] * d[1] + r[0][2] * d[2],
+            r[1][0] * d[0] + r[1][1] * d[1] + r[1][2] * d[2],
+        )
     }
 
     /// PX4 local position (NED, around the reference in degrees) → site (x, y, z of the landing gear).
@@ -205,7 +257,12 @@ mod tests {
     #[test]
     fn px4_sphere_both_ways_as_baylib() {
         let b = bay();
-        let (n, e) = px4_project(b.lat0, b.lon0, 49.1650f64.to_radians(), (-123.9490f64).to_radians());
+        let (n, e) = px4_project(
+            b.lat0,
+            b.lon0,
+            49.1650f64.to_radians(),
+            (-123.9490f64).to_radians(),
+        );
         close(n, 333.6003766383226, 1e-6);
         close(e, 414.4382306104231, 1e-6);
         let (lat, lon) = px4_reproject(b.lat0, b.lon0, 510.0, -120.0);
@@ -248,11 +305,24 @@ mod tests {
         close(b.lon0.to_degrees(), -123.9547, 1e-9);
         close(b.spawn_top, 3.643, 1e-9);
         assert_eq!(b.pads.len(), 2);
-        close(Bay::load(&root.join("sim/world/bc/bc.json"), Some("hill")).unwrap().spawn_top, 11.6871, 1e-9);
-        let site: Value = serde_json::from_str(&std::fs::read_to_string(root.join("patrol/site-bc/site.json")).unwrap()).unwrap();
+        close(
+            Bay::load(&root.join("sim/world/bc/bc.json"), Some("hill"))
+                .unwrap()
+                .spawn_top,
+            11.6871,
+            1e-9,
+        );
+        let site: Value = serde_json::from_str(
+            &std::fs::read_to_string(root.join("patrol/site-bc/site.json")).unwrap(),
+        )
+        .unwrap();
         for h in site["hubs"].as_array().unwrap() {
             let name = h["name"].as_str().unwrap();
-            let pad = b.pads.iter().find(|p| p.0 == name).unwrap_or_else(|| panic!("no pad {name}"));
+            let pad = b
+                .pads
+                .iter()
+                .find(|p| p.0 == name)
+                .unwrap_or_else(|| panic!("no pad {name}"));
             close(pad.1, h["x_km"].as_f64().unwrap() * 1000.0, 1.0);
             close(pad.2, h["y_km"].as_f64().unwrap() * 1000.0, 1.0);
         }
@@ -280,24 +350,41 @@ mod tests {
     fn a_world_file_with_a_pad_missing_a_number_is_refused() {
         let dir = std::env::temp_dir().join(format!("brain-bay-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let world = |pad: &str| format!(r#"{{"spherical": {{"lat_deg": 49.0, "lon_deg": -123.0}}, "spawn": {{"pad": "a"}}, "pads": [{pad}]}}"#);
+        let world = |pad: &str| {
+            format!(
+                r#"{{"spherical": {{"lat_deg": 49.0, "lon_deg": -123.0}}, "spawn": {{"pad": "a"}}, "pads": [{pad}]}}"#
+            )
+        };
         let load = |name: &str, pad: &str| {
             let p = dir.join(name);
             std::fs::write(&p, world(pad)).unwrap();
             Bay::load(&p, None)
         };
-        let b = load("ok.json", r#"{"name": "a", "center_m": [1.0, 2.0], "top_z_m": 3.0}"#).unwrap();
+        let b = load(
+            "ok.json",
+            r#"{"name": "a", "center_m": [1.0, 2.0], "top_z_m": 3.0}"#,
+        )
+        .unwrap();
         assert_eq!(b.pads, vec![("a".to_string(), 1.0, 2.0, 3.0)]);
         for (what, pad) in [
             ("top_z_m", r#"{"name": "a", "center_m": [1.0, 2.0]}"#),
-            ("center_m[1]", r#"{"name": "a", "center_m": [1.0], "top_z_m": 3.0}"#),
+            (
+                "center_m[1]",
+                r#"{"name": "a", "center_m": [1.0], "top_z_m": 3.0}"#,
+            ),
             ("center_m[0]", r#"{"name": "a", "top_z_m": 3.0}"#),
-            ("center_m[0]", r#"{"name": "a", "center_m": ["x", 2.0], "top_z_m": 3.0}"#),
+            (
+                "center_m[0]",
+                r#"{"name": "a", "center_m": ["x", 2.0], "top_z_m": 3.0}"#,
+            ),
         ] {
             let e = format!("{:#}", load("bad.json", pad).unwrap_err());
             assert!(e.contains(what) && e.contains("pad 0"), "{what}: {e}");
         }
-        let e = format!("{:#}", load("noname.json", r#"{"center_m": [1.0, 2.0], "top_z_m": 3.0}"#).unwrap_err());
+        let e = format!(
+            "{:#}",
+            load("noname.json", r#"{"center_m": [1.0, 2.0], "top_z_m": 3.0}"#).unwrap_err()
+        );
         assert!(e.contains("no name"), "{e}");
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -32,8 +32,12 @@ use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use rii_proto::{INSTALL_TIMEOUT_SECONDS, evaluate, hash_id, read_manifest, sha256_hex, unpack, CacheInfo, Desired, DeviceState, FetchInfo, FleetEvent, Health, Kind, Report, Scenario, AGENT_VERSION, MODEL_DIR_SUFFIX};
 use rii_proto::model::Manifest as ModelManifest;
+use rii_proto::{
+    evaluate, hash_id, read_manifest, sha256_hex, unpack, CacheInfo, Desired, DeviceState,
+    FetchInfo, FleetEvent, Health, Kind, Report, Scenario, AGENT_VERSION, INSTALL_TIMEOUT_SECONDS,
+    MODEL_DIR_SUFFIX,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -52,8 +56,8 @@ use lock::Locked;
 mod params;
 mod reconcile;
 mod tls_listener;
-pub use tls_listener::{Peer, TlsListener};
 pub use facts::set_from_flags;
+pub use tls_listener::{Peer, TlsListener};
 mod system;
 
 #[derive(Clone, Debug)]
@@ -96,11 +100,16 @@ impl std::str::FromStr for HubRef {
     type Err = String;
     /// `name=http://host:port`
     fn from_str(s: &str) -> Result<Self, String> {
-        let (name, url) = s.split_once('=').ok_or_else(|| format!("'{s}': expected name=http://host:port"))?;
+        let (name, url) = s
+            .split_once('=')
+            .ok_or_else(|| format!("'{s}': expected name=http://host:port"))?;
         if name.is_empty() || !url.starts_with("http") {
             return Err(format!("'{s}': expected name=http://host:port"));
         }
-        Ok(HubRef { name: name.into(), url: url.trim_end_matches('/').into() })
+        Ok(HubRef {
+            name: name.into(),
+            url: url.trim_end_matches('/').into(),
+        })
     }
 }
 
@@ -115,7 +124,11 @@ pub fn find_pixi(given: Option<PathBuf>) -> PathBuf {
         .chain(which("pixi", &path))
         .chain(std::env::var_os("HOME").map(|h| Path::new(&h).join(".pixi/bin/pixi")));
     for c in candidates {
-        let c = if c.components().count() == 1 { which(&c.to_string_lossy(), &path).unwrap_or(c) } else { c };
+        let c = if c.components().count() == 1 {
+            which(&c.to_string_lossy(), &path).unwrap_or(c)
+        } else {
+            c
+        };
         if is_exec(&c) {
             return std::fs::canonicalize(&c).unwrap_or(c);
         }
@@ -133,7 +146,10 @@ fn which(prog: &str, path: &str) -> Option<PathBuf> {
     if prog.contains('/') {
         return None;
     }
-    path.split(':').filter(|d| !d.is_empty()).map(|d| Path::new(d).join(prog)).find(|p| is_exec(p))
+    path.split(':')
+        .filter(|d| !d.is_empty())
+        .map(|d| Path::new(d).join(prog))
+        .find(|p| is_exec(p))
 }
 
 /// What the agent keeps beside a release once its environment is installed: everything a start
@@ -180,14 +196,33 @@ struct Env {
 
 /// The agent's variables a payload in a pixi environment still gets (besides the activation and
 /// RII_*): who and where, not what software. The agent adds RII_TLS_DIR (the folder of its own certificate), so that a brain speaks Zenoh as this device.
-const PASS_TO_PAYLOAD: [&str; 9] = ["HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "TZ", "TERM", "RII_TWIN", "RII_SITE"];
+const PASS_TO_PAYLOAD: [&str; 9] = [
+    "HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "TZ", "TERM", "RII_TWIN", "RII_SITE",
+];
 
 /// The agent's variables `pixi` itself gets: where its cache and config are, how to reach the
 /// channels. The rest is dropped, so an agent started inside `pixi run` (PIXI_*, CONDA_*) does not
 /// leak its own project into the release's install.
 const PASS_TO_PIXI: [&str; 19] = [
-    "HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "PIXI_CACHE_DIR", "PIXI_HOME", "RATTLER_CACHE_DIR", "RATTLER_AUTH_FILE", "XDG_CACHE_HOME", "XDG_CONFIG_HOME",
-    "XDG_DATA_HOME", "SSL_CERT_FILE", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "LANG",
+    "TMPDIR",
+    "PIXI_CACHE_DIR",
+    "PIXI_HOME",
+    "RATTLER_CACHE_DIR",
+    "RATTLER_AUTH_FILE",
+    "XDG_CACHE_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "SSL_CERT_FILE",
+    "HTTPS_PROXY",
+    "HTTP_PROXY",
+    "NO_PROXY",
+    "https_proxy",
+    "http_proxy",
+    "no_proxy",
 ];
 const BASE_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 /// The longest grace between SIGTERM and SIGKILL, whatever the manifest says. A stop runs under the agent's lock,
@@ -285,7 +320,10 @@ pub fn ensure_identity(root: &Path) -> anyhow::Result<String> {
 const EVENTS_KEPT: usize = 256;
 
 fn now() -> f64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
 }
 
 /// Writes a file so that a crash leaves either the old content or the new one, never half of it:
@@ -295,8 +333,15 @@ fn now() -> f64 {
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let tmp = path.with_file_name(format!("{name}.{}-{}.tmp", std::process::id(), SERIAL.fetch_add(1, Ordering::Relaxed)));
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let tmp = path.with_file_name(format!(
+        "{name}.{}-{}.tmp",
+        std::process::id(),
+        SERIAL.fetch_add(1, Ordering::Relaxed)
+    ));
     let mut f = std::fs::File::create(&tmp)?;
     f.write_all(bytes)?;
     f.sync_all()?;
@@ -311,8 +356,15 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// Is this the name `write_atomic` gives a temp file (`<name>.<pid>-<n>.tmp`)? One of this process's own is a
 /// write that may be under way, so it is not a leftover. A payload's temp files (`health.json.tmp`) have no pid.
 fn is_leftover_tmp(name: &str) -> bool {
-    let Some((_, tail)) = name.strip_suffix(".tmp").and_then(|stem| stem.rsplit_once('.')) else { return false };
-    let Some((pid, n)) = tail.split_once('-') else { return false };
+    let Some((_, tail)) = name
+        .strip_suffix(".tmp")
+        .and_then(|stem| stem.rsplit_once('.'))
+    else {
+        return false;
+    };
+    let Some((pid, n)) = tail.split_once('-') else {
+        return false;
+    };
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     digits(pid) && digits(n) && pid != std::process::id().to_string()
 }
@@ -320,9 +372,23 @@ fn is_leftover_tmp(name: &str) -> bool {
 /// A crash between the temp file and the rename of `write_atomic` leaves the temp file behind (in a hub's
 /// cache that is a whole release), and nothing else would ever remove it: the agent does, when it starts.
 fn sweep_tmp(root: &Path) {
-    for dir in ["", "work", "models", "desired", "reports", "params", "cache/releases", "cache/models"] {
-        let Ok(entries) = std::fs::read_dir(root.join(dir)) else { continue };
-        for e in entries.filter_map(|e| e.ok()).filter(|e| is_leftover_tmp(&e.file_name().to_string_lossy())) {
+    for dir in [
+        "",
+        "work",
+        "models",
+        "desired",
+        "reports",
+        "params",
+        "cache/releases",
+        "cache/models",
+    ] {
+        let Ok(entries) = std::fs::read_dir(root.join(dir)) else {
+            continue;
+        };
+        for e in entries
+            .filter_map(|e| e.ok())
+            .filter(|e| is_leftover_tmp(&e.file_name().to_string_lossy()))
+        {
             let _ = std::fs::remove_file(e.path());
         }
     }
@@ -351,7 +417,10 @@ fn pad_says(file: std::io::Result<String>) -> bool {
 /// `a b` or `x?y` is encoded, never read as part of the address.
 fn cache_url(base: &str, kind: &str, id: &str) -> Option<reqwest::Url> {
     let mut url = reqwest::Url::parse(base).ok()?;
-    url.path_segments_mut().ok()?.pop_if_empty().extend(["cache", kind, id]);
+    url.path_segments_mut()
+        .ok()?
+        .pop_if_empty()
+        .extend(["cache", kind, id]);
     Some(url)
 }
 
@@ -375,7 +444,11 @@ const PAYLOAD_PID: &str = "payload.pid.json";
 
 /// A process's start time as `ps` prints it (the same on macOS and Linux); None when it is gone.
 fn proc_started(pid: i32) -> Option<String> {
-    let o = std::process::Command::new("ps").args(["-o", "lstart=", "-p", &pid.to_string()]).stdin(Stdio::null()).output().ok()?;
+    let o = std::process::Command::new("ps")
+        .args(["-o", "lstart=", "-p", &pid.to_string()])
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
     let t = String::from_utf8_lossy(&o.stdout).trim().to_string();
     (o.status.success() && !t.is_empty()).then_some(t)
 }
@@ -395,7 +468,9 @@ fn signal_group(pgid: i32, sig: i32) -> bool {
 /// Is `rec` still the very process it was written for?
 fn is_same_process(rec: &PayloadPid) -> bool {
     // SAFETY: getpgid takes one integer and touches no memory; an unknown pid just returns -1, which never equals a recorded group.
-    rec.pid > 1 && unsafe { libc::getpgid(rec.pid) } == rec.pgid && proc_started(rec.pid).as_deref() == Some(rec.started.as_str())
+    rec.pid > 1
+        && unsafe { libc::getpgid(rec.pid) } == rec.pgid
+        && proc_started(rec.pid).as_deref() == Some(rec.started.as_str())
 }
 
 /// The last `n` lines of a tool's output, colour codes removed.
@@ -417,7 +492,11 @@ fn tail(bytes: &[u8], n: usize) -> String {
         }
         clean.push(c);
     }
-    let lines: Vec<&str> = clean.lines().map(str::trim_end).filter(|l| !l.trim().is_empty()).collect();
+    let lines: Vec<&str> = clean
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| !l.trim().is_empty())
+        .collect();
     lines[lines.len().saturating_sub(n)..].join("\n")
 }
 
@@ -438,7 +517,9 @@ impl App {
     fn history(&self, file: &str) -> anyhow::Result<Vec<String>> {
         let p = self.cfg.root.join(file);
         match std::fs::read_to_string(&p) {
-            Ok(t) => serde_json::from_str(&t).with_context(|| format!("{} is corrupt (it must be a JSON list of ids)", p.display())),
+            Ok(t) => serde_json::from_str(&t).with_context(|| {
+                format!("{} is corrupt (it must be a JSON list of ids)", p.display())
+            }),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
             Err(e) => Err(anyhow::anyhow!("cannot read {}: {e}", p.display())),
         }
@@ -447,22 +528,38 @@ impl App {
     /// `history.json` is wrong too: it would forget what it runs.
     fn histories(&self) -> Result<(Vec<String>, Vec<String>), String> {
         let rel = self.history("history.json").map_err(|e| format!("{e:#}"))?;
-        let mods = self.history("model-history.json").map_err(|e| format!("{e:#}"))?;
-        if self.cfg.kind == Kind::Drone && !self.cfg.root.join("history.json").exists() && !self.releases_on_disk().is_empty() {
+        let mods = self
+            .history("model-history.json")
+            .map_err(|e| format!("{e:#}"))?;
+        if self.cfg.kind == Kind::Drone
+            && !self.cfg.root.join("history.json").exists()
+            && !self.releases_on_disk().is_empty()
+        {
             return Err(format!("{} is missing although releases are on the disk: the device cannot tell which one is current", self.cfg.root.join("history.json").display()));
         }
         Ok((rel, mods))
     }
     /// 409 when the agent's state cannot be trusted: nothing is started, stopped or switched on it.
     fn guard(&self) -> Result<(Vec<String>, Vec<String>), Fail> {
-        self.histories().map_err(|e| fail(StatusCode::CONFLICT, format!("the agent's state is broken, refusing to change anything: {e}")))
+        self.histories().map_err(|e| {
+            fail(
+                StatusCode::CONFLICT,
+                format!("the agent's state is broken, refusing to change anything: {e}"),
+            )
+        })
     }
     fn save_history(&self, file: &str, h: &[String]) -> std::io::Result<()> {
         write_atomic(&self.cfg.root.join(file), rii_proto::to_json(h).as_bytes())
     }
     fn releases_on_disk(&self) -> Vec<String> {
         let mut v: Vec<String> = std::fs::read_dir(self.cfg.root.join("releases"))
-            .map(|d| d.filter_map(|e| e.ok()).filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| !n.ends_with(".part")).collect())
+            .map(|d| {
+                d.filter_map(|e| e.ok())
+                    .filter(|e| e.path().is_dir())
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .filter(|n| !n.ends_with(".part"))
+                    .collect()
+            })
             .unwrap_or_default();
         v.sort();
         v
@@ -472,7 +569,9 @@ impl App {
     /// down when it was taken. The id is only the first 16 characters of that hash, and it names the folder or the file: two
     /// different archives of one id must never be taken for each other.
     fn recorded_sha(&self, kind: &str, id: &str) -> Option<String> {
-        std::fs::read_to_string(self.cfg.root.join("trust").join(kind).join(id)).ok().map(|t| t.trim().to_string())
+        std::fs::read_to_string(self.cfg.root.join("trust").join(kind).join(id))
+            .ok()
+            .map(|t| t.trim().to_string())
     }
     fn record_sha(&self, kind: &str, id: &str, sha: &str) -> std::io::Result<()> {
         let dir = self.cfg.root.join("trust").join(kind);
@@ -526,34 +625,68 @@ impl App {
         }
         let count = |kind: &str| -> (usize, u64) {
             std::fs::read_dir(self.cache_dir(kind))
-                .map(|d| d.filter_map(|e| e.ok()).filter(|e| e.path().extension().is_none_or(|x| x != "tmp")).fold((0, 0), |(n, b), e| (n + 1, b + e.metadata().map(|m| m.len()).unwrap_or(0))))
+                .map(|d| {
+                    d.filter_map(|e| e.ok())
+                        .filter(|e| e.path().extension().is_none_or(|x| x != "tmp"))
+                        .fold((0, 0), |(n, b), e| {
+                            (n + 1, b + e.metadata().map(|m| m.len()).unwrap_or(0))
+                        })
+                })
                 .unwrap_or((0, 0))
         };
         let (r, rb) = count("releases");
         let (m, mb) = count("models");
-        Some(CacheInfo { releases: r, models: m, bytes: rb + mb })
+        Some(CacheInfo {
+            releases: r,
+            models: m,
+            bytes: rb + mb,
+        })
     }
 
     /// Fetches an artifact from the hubs, the home hub first. A hub that does not have it, cannot be
     /// reached, or sends bytes that do not hash to the id is skipped (and said so); the first good one wins.
-    async fn fetch(&self, kind: &str, id: &str, sha256: &str) -> Result<(Vec<u8>, FetchInfo), String> {
+    async fn fetch(
+        &self,
+        kind: &str,
+        id: &str,
+        sha256: &str,
+    ) -> Result<(Vec<u8>, FetchInfo), String> {
         let mut skipped: Vec<String> = Vec::new();
         for hub in &self.cfg.hubs {
             let t0 = Instant::now();
             let got = async {
-                let url = cache_url(&hub.url, kind, id).ok_or_else(|| format!("its address '{}' is not a URL", hub.url))?;
-                let r = self.http.get(url).timeout(Duration::from_secs(900)).send().await.map_err(|e| format!("not reachable ({e})"))?;
+                let url = cache_url(&hub.url, kind, id)
+                    .ok_or_else(|| format!("its address '{}' is not a URL", hub.url))?;
+                let r = self
+                    .http
+                    .get(url)
+                    .timeout(Duration::from_secs(900))
+                    .send()
+                    .await
+                    .map_err(|e| format!("not reachable ({e})"))?;
                 if !r.status().is_success() {
                     return Err(format!("answered {}", r.status()));
                 }
-                r.bytes().await.map_err(|e| format!("the download broke ({e})"))
+                r.bytes()
+                    .await
+                    .map_err(|e| format!("the download broke ({e})"))
             }
             .await;
             let why = match got {
                 Ok(b) if sha256_hex(&b) == sha256 => {
-                    let info = FetchInfo { artifact: id.into(), hub: hub.name.clone(), bytes: b.len() as u64, ms: t0.elapsed().as_millis() as u64, skipped: skipped.clone() };
+                    let info = FetchInfo {
+                        artifact: id.into(),
+                        hub: hub.name.clone(),
+                        bytes: b.len() as u64,
+                        ms: t0.elapsed().as_millis() as u64,
+                        skipped: skipped.clone(),
+                    };
                     self.fetch_said.locked().clear();
-                    self.say(format!("[agent] fetched {id} from {} ({} bytes, {} ms)", hub.name, info.bytes, info.ms)).await;
+                    self.say(format!(
+                        "[agent] fetched {id} from {} ({} bytes, {} ms)",
+                        hub.name, info.bytes, info.ms
+                    ))
+                    .await;
                     self.event(
                         "info",
                         "release.fetch",
@@ -562,7 +695,10 @@ impl App {
                     );
                     return Ok((b.to_vec(), info));
                 }
-                Ok(b) => format!("sent bytes that hash to {}, not {sha256}: REFUSED", sha256_hex(&b)),
+                Ok(b) => format!(
+                    "sent bytes that hash to {}, not {sha256}: REFUSED",
+                    sha256_hex(&b)
+                ),
                 Err(e) => e,
             };
             // The reconcile loop asks again every tick: each way of failing is said once until a fetch works.
@@ -574,22 +710,46 @@ impl App {
                 said.insert(format!("{kind}/{id}|{}|{why}", hub.name))
             };
             if new {
-                self.say(format!("[agent] {id}: {} did not serve it: {why}", hub.name)).await;
-                self.event("warn", "release.fetch_failed", format!("{id}: hub {} did not serve it: {why}", hub.name), serde_json::json!({"artifact": id, "kind": kind, "hub": hub.name, "why": why}));
+                self.say(format!(
+                    "[agent] {id}: {} did not serve it: {why}",
+                    hub.name
+                ))
+                .await;
+                self.event(
+                    "warn",
+                    "release.fetch_failed",
+                    format!("{id}: hub {} did not serve it: {why}", hub.name),
+                    serde_json::json!({"artifact": id, "kind": kind, "hub": hub.name, "why": why}),
+                );
             }
             skipped.push(format!("{}: {why}", hub.name));
         }
-        Err(format!("no hub could serve {id}: {}", if skipped.is_empty() { "no hub is configured".to_string() } else { skipped.join("; ") }))
+        Err(format!(
+            "no hub could serve {id}: {}",
+            if skipped.is_empty() {
+                "no hub is configured".to_string()
+            } else {
+                skipped.join("; ")
+            }
+        ))
     }
 
     async fn say(&self, line: impl Into<String>) {
         let line = line.into();
         let path = self.work().join("run.log");
         let _one = self.log_lock.lock().await;
-        if tokio::fs::metadata(&path).await.is_ok_and(|m| m.len() >= RUN_LOG_MAX) {
+        if tokio::fs::metadata(&path)
+            .await
+            .is_ok_and(|m| m.len() >= RUN_LOG_MAX)
+        {
             let _ = tokio::fs::rename(&path, self.work().join("run.log.1")).await;
         }
-        if let Ok(mut f) = tokio::fs::OpenOptions::new().create(true).append(true).open(&path).await {
+        if let Ok(mut f) = tokio::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .await
+        {
             let _ = f.write_all(format!("{line}\n").as_bytes()).await;
             // A tokio file hands its bytes to a helper thread: without this the line may still be on its
             // way when the file is dropped, and a reader (the log follower, a test) would not see it yet.
@@ -603,7 +763,9 @@ impl App {
     /// health.* rollback.*.
     fn event(&self, level: &str, kind: &str, text: impl Into<String>, data: serde_json::Value) {
         let e = FleetEvent::new(&self.cfg.name, now(), level, kind, text, data);
-        let Ok(json) = serde_json::to_string(&e) else { return };
+        let Ok(json) = serde_json::to_string(&e) else {
+            return;
+        };
         let mut ev = self.events.locked();
         if ev.0.len() >= EVENTS_KEPT {
             ev.0.pop_front();
@@ -628,7 +790,10 @@ impl App {
     /// The state, read while the caller holds `inner`, so that a check made right before a switch
     /// and the switch itself see the same payload.
     fn state_with(&self, inner: &Inner) -> DeviceState {
-        let running = inner.running.as_ref().is_some_and(|r| !r.done.load(Ordering::SeqCst));
+        let running = inner
+            .running
+            .as_ref()
+            .is_some_and(|r| !r.done.load(Ordering::SeqCst));
         let (rel, mods, error) = match self.histories() {
             Ok((r, m)) => (r, m, None),
             Err(e) => (vec![], vec![], Some(e)),
@@ -679,7 +844,10 @@ impl App {
     /// `pixi` with only the variables it needs (see [`PASS_TO_PIXI`]).
     fn pixi(&self) -> tokio::process::Command {
         let mut c = tokio::process::Command::new(&self.cfg.pixi);
-        c.env_clear().env("PATH", BASE_PATH).env("NO_COLOR", "1").stdin(Stdio::null());
+        c.env_clear()
+            .env("PATH", BASE_PATH)
+            .env("NO_COLOR", "1")
+            .stdin(Stdio::null());
         for k in PASS_TO_PIXI {
             if let Some(v) = std::env::var_os(k) {
                 c.env(k, v);
@@ -689,11 +857,20 @@ impl App {
     }
 
     /// Runs `pixi` to its end, or kills it at `deadline`.
-    async fn pixi_output(&self, mut c: tokio::process::Command, deadline: tokio::time::Instant, limit: u64) -> anyhow::Result<std::process::Output> {
+    async fn pixi_output(
+        &self,
+        mut c: tokio::process::Command,
+        deadline: tokio::time::Instant,
+        limit: u64,
+    ) -> anyhow::Result<std::process::Output> {
         c.kill_on_drop(true);
         tokio::time::timeout_at(deadline, c.output())
             .await
-            .map_err(|_| anyhow::anyhow!("pixi did not finish within install-timeout-seconds = {limit} and was stopped"))?
+            .map_err(|_| {
+                anyhow::anyhow!(
+                    "pixi did not finish within install-timeout-seconds = {limit} and was stopped"
+                )
+            })?
             .with_context(|| format!("cannot run pixi ({})", self.cfg.pixi.display()))
     }
 
@@ -702,11 +879,19 @@ impl App {
     fn recorded_env(&self, id: &str) -> Option<Env> {
         let dir = self.cfg.root.join("releases").join(id);
         let lock = std::fs::read(dir.join("pixi.lock")).ok()?;
-        let rec: EnvRecord = serde_json::from_str(&std::fs::read_to_string(dir.join(ENV_RECORD)).ok()?).ok()?;
+        let rec: EnvRecord =
+            serde_json::from_str(&std::fs::read_to_string(dir.join(ENV_RECORD)).ok()?).ok()?;
         if rec.lock_sha256 != sha256_hex(&lock) || !Path::new(&rec.prefix).is_dir() {
             return None;
         }
-        Some(Env { note: format!("locked: ready, installed {:.0} s ago (no pixi call)", now() - rec.at), prefix: Some(rec.prefix), vars: Some(rec.vars) })
+        Some(Env {
+            note: format!(
+                "locked: ready, installed {:.0} s ago (no pixi call)",
+                now() - rec.at
+            ),
+            prefix: Some(rec.prefix),
+            vars: Some(rec.vars),
+        })
     }
 
     /// Makes the release's environment ready to start in. A release with a pixi.lock gets its own
@@ -716,14 +901,34 @@ impl App {
     async fn prepare(&self, id: &str) -> anyhow::Result<Env> {
         let dir = self.cfg.root.join("releases").join(id);
         if !dir.join("pixi.lock").exists() {
-            self.say(format!("[agent] release {id}: no pixi.lock, the environment step is skipped")).await;
-            self.event("debug", "env.skipped", format!("release {id}: no pixi.lock, the environment step is skipped"), serde_json::json!({"release": id}));
-            return Ok(Env { note: "skipped: no pixi.lock".into(), ..Env::default() });
+            self.say(format!(
+                "[agent] release {id}: no pixi.lock, the environment step is skipped"
+            ))
+            .await;
+            self.event(
+                "debug",
+                "env.skipped",
+                format!("release {id}: no pixi.lock, the environment step is skipped"),
+                serde_json::json!({"release": id}),
+            );
+            return Ok(Env {
+                note: "skipped: no pixi.lock".into(),
+                ..Env::default()
+            });
         }
         let _one = self.prep.lock().await;
         if let Some(e) = self.recorded_env(id) {
-            self.say(format!("[agent] release {id}: environment ready from before ({})", e.prefix.as_deref().unwrap_or("?"))).await;
-            self.event("info", "env.ready", format!("release {id}: environment ready from before, no pixi call"), serde_json::json!({"release": id, "prefix": e.prefix}));
+            self.say(format!(
+                "[agent] release {id}: environment ready from before ({})",
+                e.prefix.as_deref().unwrap_or("?")
+            ))
+            .await;
+            self.event(
+                "info",
+                "env.ready",
+                format!("release {id}: environment ready from before, no pixi call"),
+                serde_json::json!({"release": id, "prefix": e.prefix}),
+            );
             return Ok(e);
         }
         let lock = std::fs::read(dir.join("pixi.lock"))?;
@@ -734,12 +939,20 @@ impl App {
         let limit = m.install_timeout_seconds.unwrap_or(INSTALL_TIMEOUT_SECONDS);
         let deadline = tokio::time::Instant::now() + Duration::from_secs(limit);
         let manifest = dir.join("pixi.toml");
-        let mut sel = vec!["--manifest-path".to_string(), manifest.display().to_string()];
+        let mut sel = vec![
+            "--manifest-path".to_string(),
+            manifest.display().to_string(),
+        ];
         if environment != "default" {
             sel.extend(["-e".to_string(), environment.clone()]);
         }
         self.say(format!("[agent] release {id}: pixi install --locked (environment '{environment}', into the release's own folder)")).await;
-        self.event("info", "env.install", format!("release {id}: pixi install --locked into the release's own folder"), serde_json::json!({"release": id, "environment": environment}));
+        self.event(
+            "info",
+            "env.install",
+            format!("release {id}: pixi install --locked into the release's own folder"),
+            serde_json::json!({"release": id, "environment": environment}),
+        );
         // The report says `installing` for as long as this takes, however it ends.
         let _installing = Flag::raise(&self.installing);
         let t0 = Instant::now();
@@ -747,7 +960,9 @@ impl App {
         // share the bytes of the packages they share (and `du` sees that). The price: a payload
         // that writes into its own environment would write into the cache.
         let mut install = self.pixi();
-        install.args(["install", "--locked", "--no-ref-links"]).args(&sel);
+        install
+            .args(["install", "--locked", "--no-ref-links"])
+            .args(&sel);
         let out = match self.pixi_output(install, deadline, limit).await {
             Ok(out) => out,
             Err(e) => {
@@ -773,13 +988,40 @@ impl App {
             struct Hook {
                 environment_variables: BTreeMap<String, String>,
             }
-            let vars = serde_json::from_slice::<Hook>(&hook.stdout).context("pixi shell-hook --json gave no environment_variables")?.environment_variables;
-            let prefix = vars.get("CONDA_PREFIX").cloned().context("the activation has no CONDA_PREFIX")?;
-            let rec = EnvRecord { lock_sha256: sha256_hex(&lock), environment, prefix: prefix.clone(), vars: vars.clone(), install_seconds: secs, at: now() };
-            write_atomic(&dir.join(ENV_RECORD), serde_json::to_string_pretty(&rec)?.as_bytes())?;
-            self.say(format!("[agent] release {id}: environment installed in {secs:.1} s → {prefix}")).await;
-            self.event("info", "env.installed", format!("release {id}: environment installed in {secs:.1} s"), serde_json::json!({"release": id, "prefix": prefix, "seconds": secs}));
-            Ok(Env { note: format!("locked: installed in {secs:.1} s"), prefix: Some(prefix), vars: Some(vars) })
+            let vars = serde_json::from_slice::<Hook>(&hook.stdout)
+                .context("pixi shell-hook --json gave no environment_variables")?
+                .environment_variables;
+            let prefix = vars
+                .get("CONDA_PREFIX")
+                .cloned()
+                .context("the activation has no CONDA_PREFIX")?;
+            let rec = EnvRecord {
+                lock_sha256: sha256_hex(&lock),
+                environment,
+                prefix: prefix.clone(),
+                vars: vars.clone(),
+                install_seconds: secs,
+                at: now(),
+            };
+            write_atomic(
+                &dir.join(ENV_RECORD),
+                serde_json::to_string_pretty(&rec)?.as_bytes(),
+            )?;
+            self.say(format!(
+                "[agent] release {id}: environment installed in {secs:.1} s → {prefix}"
+            ))
+            .await;
+            self.event(
+                "info",
+                "env.installed",
+                format!("release {id}: environment installed in {secs:.1} s"),
+                serde_json::json!({"release": id, "prefix": prefix, "seconds": secs}),
+            );
+            Ok(Env {
+                note: format!("locked: installed in {secs:.1} s"),
+                prefix: Some(prefix),
+                vars: Some(vars),
+            })
         }
         .await;
         if made.is_err() {
@@ -794,8 +1036,18 @@ impl App {
         if let Some(e) = self.recorded_env(id) {
             return Ok(e);
         }
-        if self.cfg.root.join("releases").join(id).join("pixi.lock").exists() {
-            self.say(format!("[agent] release {id}: no record of its environment, installing it again")).await;
+        if self
+            .cfg
+            .root
+            .join("releases")
+            .join(id)
+            .join("pixi.lock")
+            .exists()
+        {
+            self.say(format!(
+                "[agent] release {id}: no record of its environment, installing it again"
+            ))
+            .await;
         }
         self.prepare(id).await
     }
@@ -806,8 +1058,17 @@ impl App {
     /// a release that is not current any more is not started, and nothing is started over a payload that runs.
     async fn restart_if_still_current(&self, id: &str, env: &Env) -> anyhow::Result<()> {
         let mut inner = self.inner.lock().await;
-        let current = self.histories().map_err(|e| anyhow::anyhow!("{e}"))?.0.last().cloned();
-        let running = inner.running.as_ref().filter(|r| !r.done.load(Ordering::SeqCst)).map(|r| r.pid);
+        let current = self
+            .histories()
+            .map_err(|e| anyhow::anyhow!("{e}"))?
+            .0
+            .last()
+            .cloned();
+        let running = inner
+            .running
+            .as_ref()
+            .filter(|r| !r.done.load(Ordering::SeqCst))
+            .map(|r| r.pid);
         let why = match (&current, running) {
             (Some(c), _) if c != id => format!("release {c} is current now"),
             (None, _) => "no release is current now".to_string(),
@@ -815,27 +1076,44 @@ impl App {
             _ => return self.start(&mut inner, id, env).await,
         };
         self.say(format!("[agent] release {id} was current when the agent started, but {why}: it is not started again")).await;
-        self.event("info", "release.restart_skipped", format!("the restart of release {id} after a reboot was skipped: {why}"), serde_json::json!({"release": id, "current": current}));
+        self.event(
+            "info",
+            "release.restart_skipped",
+            format!("the restart of release {id} after a reboot was skipped: {why}"),
+            serde_json::json!({"release": id, "current": current}),
+        );
         Ok(())
     }
 
     /// SIGTERM to the payload's process group, SIGKILL after its stop timeout.
     async fn stop(&self, inner: &mut Inner) {
         inner.want_running = false;
-        let Some(r) = inner.running.take().filter(|r| !r.done.load(Ordering::SeqCst)) else {
+        let Some(r) = inner
+            .running
+            .take()
+            .filter(|r| !r.done.load(Ordering::SeqCst))
+        else {
             self.publish(inner);
             return;
         };
         // Until it has gone, the payload is still there for anyone who asks.
-        self.publish(&Inner { running: Some(r.clone()), ..inner.clone() });
-        self.say(format!("[agent] stopping the payload (SIGTERM, {} s to finish)", r.stop_timeout)).await;
+        self.publish(&Inner {
+            running: Some(r.clone()),
+            ..inner.clone()
+        });
+        self.say(format!(
+            "[agent] stopping the payload (SIGTERM, {} s to finish)",
+            r.stop_timeout
+        ))
+        .await;
         signal_group(r.pid, libc::SIGTERM);
         let until = Instant::now() + Duration::from_secs(r.stop_timeout);
         while Instant::now() < until && !r.done.load(Ordering::SeqCst) {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         if !r.done.load(Ordering::SeqCst) {
-            self.say("[agent] the payload ignored SIGTERM → SIGKILL").await;
+            self.say("[agent] the payload ignored SIGTERM → SIGKILL")
+                .await;
             signal_group(r.pid, libc::SIGKILL);
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
@@ -849,23 +1127,39 @@ impl App {
     /// would mean a payload whose output and exit nobody reads, so it is replaced instead.
     async fn reap_orphan(&self) {
         let path = self.cfg.root.join(PAYLOAD_PID);
-        let Ok(text) = std::fs::read_to_string(&path) else { return };
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return;
+        };
         let Ok(rec) = serde_json::from_str::<PayloadPid>(&text) else {
-            self.say(format!("[agent] {} is unreadable; ignoring it", path.display())).await;
+            self.say(format!(
+                "[agent] {} is unreadable; ignoring it",
+                path.display()
+            ))
+            .await;
             let _ = std::fs::remove_file(&path);
             return;
         };
         if is_same_process(&rec) {
             self.say(format!("[agent] found the payload of release {} (pid {}) left by an earlier agent; stopping it before starting a new one", rec.release, rec.pid)).await;
-            self.event("warn", "release.orphan", format!("an earlier agent left the payload of release {} running (pid {}); stopping it", rec.release, rec.pid), serde_json::json!({"release": rec.release, "pid": rec.pid}));
+            self.event(
+                "warn",
+                "release.orphan",
+                format!(
+                    "an earlier agent left the payload of release {} running (pid {}); stopping it",
+                    rec.release, rec.pid
+                ),
+                serde_json::json!({"release": rec.release, "pid": rec.pid}),
+            );
             signal_group(rec.pgid, libc::SIGTERM);
             // A pidfile of an older agent may hold a longer grace than this one allows.
-            let until = Instant::now() + Duration::from_secs(rec.stop_timeout.min(MAX_STOP_TIMEOUT));
+            let until =
+                Instant::now() + Duration::from_secs(rec.stop_timeout.min(MAX_STOP_TIMEOUT));
             while Instant::now() < until && is_same_process(&rec) {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
             if is_same_process(&rec) {
-                self.say("[agent] the orphan ignored SIGTERM → SIGKILL").await;
+                self.say("[agent] the orphan ignored SIGTERM → SIGKILL")
+                    .await;
                 signal_group(rec.pgid, libc::SIGKILL);
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
@@ -879,7 +1173,11 @@ impl App {
     /// would stop it through the pidfile and put itself in its place. (`inner` is held by the caller, so that
     /// "nothing runs" is still true when the payload starts.)
     async fn start(&self, inner: &mut Inner, id: &str, env: &Env) -> anyhow::Result<()> {
-        if let Some(r) = inner.running.as_ref().filter(|r| !r.done.load(Ordering::SeqCst)) {
+        if let Some(r) = inner
+            .running
+            .as_ref()
+            .filter(|r| !r.done.load(Ordering::SeqCst))
+        {
             anyhow::bail!("a payload is already running (pid {}); it must be stopped before release {id} is started", r.pid);
         }
         inner.want_running = true;
@@ -892,12 +1190,19 @@ impl App {
         let _ = std::fs::remove_file(self.work().join("health.json"));
         // The agent's own folder goes on PATH too: a payload with no environment may run a tool
         // that ships with the agent (brain-stub).
-        let here = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
+        let here = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .unwrap_or_default();
         let mut cmd;
         match &env.vars {
             Some(vars) => {
                 // Only the release's environment: its activation, a few facts about the device, RII_*.
-                let path = format!("{}:{}", vars.get("PATH").map(String::as_str).unwrap_or(BASE_PATH), here.display());
+                let path = format!(
+                    "{}:{}",
+                    vars.get("PATH").map(String::as_str).unwrap_or(BASE_PATH),
+                    here.display()
+                );
                 if let Some(exe) = which(&argv[0], &path) {
                     argv[0] = exe.display().to_string();
                 }
@@ -908,7 +1213,9 @@ impl App {
                         cmd.env(k, v);
                     }
                 }
-                for (k, v) in std::env::vars_os().filter(|(k, _)| k.to_string_lossy().starts_with("LC_")) {
+                for (k, v) in
+                    std::env::vars_os().filter(|(k, _)| k.to_string_lossy().starts_with("LC_"))
+                {
                     cmd.env(k, v);
                 }
                 cmd.env("PATH", path);
@@ -917,13 +1224,24 @@ impl App {
                 // No pixi.lock, no environment of its own: the payload runs in the AGENT's environment
                 // (what a lock-less payload sees is documented in docs/interfaces.md §4).
                 cmd = tokio::process::Command::new(&argv[0]);
-                cmd.env("PATH", format!("{}:{}", here.display(), std::env::var("PATH").unwrap_or_default()));
+                cmd.env(
+                    "PATH",
+                    format!(
+                        "{}:{}",
+                        here.display(),
+                        std::env::var("PATH").unwrap_or_default()
+                    ),
+                );
             }
         }
         inner.env_note = Some(env.note.clone());
         inner.env_prefix = env.prefix.clone();
         self.publish(inner);
-        let model = self.history("model-history.json")?.last().cloned().unwrap_or_default();
+        let model = self
+            .history("model-history.json")?
+            .last()
+            .cloned()
+            .unwrap_or_default();
         cmd.args(&argv[1..])
             .current_dir(&dir)
             .env("RII_NAME", &self.cfg.name)
@@ -933,7 +1251,13 @@ impl App {
             .env("RII_INDEX", self.cfg.index.to_string())
             .env("RII_RELEASE", id)
             .env("RII_MODEL", &model)
-            .env("RII_MODEL_DIR", self.cfg.root.join("models").join(format!("{model}{MODEL_DIR_SUFFIX}")))
+            .env(
+                "RII_MODEL_DIR",
+                self.cfg
+                    .root
+                    .join("models")
+                    .join(format!("{model}{MODEL_DIR_SUFFIX}")),
+            )
             .env("RII_ROOT", &self.cfg.root)
             .env("RII_WORK", self.work())
             .stdin(Stdio::null())
@@ -941,23 +1265,51 @@ impl App {
             .stderr(Stdio::piped())
             .process_group(0)
             .kill_on_drop(true);
-        let mut child = cmd.spawn().map_err(|e| anyhow::anyhow!("cannot start the entrypoint '{}': {e}", argv.join(" ")))?;
+        let mut child = cmd.spawn().map_err(|e| {
+            anyhow::anyhow!("cannot start the entrypoint '{}': {e}", argv.join(" "))
+        })?;
         // The child is its own process group leader (process_group(0)), so its pid is the group id.
         // A missing or tiny pid must never reach kill(-pid): 0 would signal the agent's own group.
         let pid = match child.id().map(|p| p as i32) {
             Some(p) if p > 1 => p,
             other => {
                 let _ = child.start_kill();
-                anyhow::bail!("the entrypoint '{}' started but has no usable pid ({other:?})", argv.join(" "));
+                anyhow::bail!(
+                    "the entrypoint '{}' started but has no usable pid ({other:?})",
+                    argv.join(" ")
+                );
             }
         };
         let stop_timeout = m.stop_timeout_seconds.unwrap_or(10).min(MAX_STOP_TIMEOUT);
-        let pidrec = PayloadPid { pid, pgid: pid, started: proc_started(pid).unwrap_or_default(), release: id.to_string(), stop_timeout };
-        if let Err(e) = write_atomic(&self.cfg.root.join(PAYLOAD_PID), serde_json::to_string(&pidrec)?.as_bytes()) {
+        let pidrec = PayloadPid {
+            pid,
+            pgid: pid,
+            started: proc_started(pid).unwrap_or_default(),
+            release: id.to_string(),
+            stop_timeout,
+        };
+        if let Err(e) = write_atomic(
+            &self.cfg.root.join(PAYLOAD_PID),
+            serde_json::to_string(&pidrec)?.as_bytes(),
+        ) {
             self.say(format!("[agent] cannot write {PAYLOAD_PID}: {e}; a restart of the agent could not find this payload")).await;
         }
-        self.say(format!("[agent] release {id}: started '{}' (pid {pid}; environment: {})", argv.join(" "), env.note)).await;
-        for (tag, pipe) in [("out", child.stdout.take().map(|p| Box::new(p) as Box<dyn tokio::io::AsyncRead + Unpin + Send>)), ("err", child.stderr.take().map(|p| Box::new(p) as _))] {
+        self.say(format!(
+            "[agent] release {id}: started '{}' (pid {pid}; environment: {})",
+            argv.join(" "),
+            env.note
+        ))
+        .await;
+        for (tag, pipe) in [
+            (
+                "out",
+                child
+                    .stdout
+                    .take()
+                    .map(|p| Box::new(p) as Box<dyn tokio::io::AsyncRead + Unpin + Send>),
+            ),
+            ("err", child.stderr.take().map(|p| Box::new(p) as _)),
+        ] {
             if let Some(p) = pipe {
                 tokio::spawn(self.clone().pump_output(tag, p));
             }
@@ -969,7 +1321,11 @@ impl App {
             d.store(true, Ordering::SeqCst);
             // The pidfile is this payload's: another one may have been written since.
             let pf = app.cfg.root.join(PAYLOAD_PID);
-            if std::fs::read_to_string(&pf).ok().and_then(|t| serde_json::from_str::<PayloadPid>(&t).ok()).is_some_and(|r| r.pid == pid) {
+            if std::fs::read_to_string(&pf)
+                .ok()
+                .and_then(|t| serde_json::from_str::<PayloadPid>(&t).ok())
+                .is_some_and(|r| r.pid == pid)
+            {
                 let _ = std::fs::remove_file(pf);
             }
             // A signal is the agent stopping it (an update, a rollback, a stop); a code of its own
@@ -979,13 +1335,26 @@ impl App {
                 Ok(s) if s.code().is_none() => "debug",
                 _ => "error",
             };
-            let said = status.map(|s| s.to_string()).unwrap_or_else(|e| e.to_string());
+            let said = status
+                .map(|s| s.to_string())
+                .unwrap_or_else(|e| e.to_string());
             app.starts.locked().last_exit = Some(said.clone());
-            app.event(level, "release.exited", format!("the payload exited: {said}"), serde_json::json!({"release": rid}));
+            app.event(
+                level,
+                "release.exited",
+                format!("the payload exited: {said}"),
+                serde_json::json!({"release": rid}),
+            );
             app.say(format!("[agent] the payload exited: {said}")).await;
         });
         self.starts.locked().count += 1;
-        inner.running = Some(Running { pid, stop_timeout, done, command: argv, started_at: now() });
+        inner.running = Some(Running {
+            pid,
+            stop_timeout,
+            done,
+            command: argv,
+            started_at: now(),
+        });
         self.publish(inner);
         Ok(())
     }
@@ -1009,8 +1378,16 @@ impl App {
         if dir.join(".pixi").exists() {
             let _ = std::fs::remove_dir_all(dir.join(".pixi"));
             let _ = std::fs::remove_file(dir.join(ENV_RECORD));
-            self.say(format!("[agent] the environment of {id} is removed (its files stay)")).await;
-            self.event("info", "env.removed", format!("the environment of {id} is removed (its files stay)"), serde_json::json!({"release": id}));
+            self.say(format!(
+                "[agent] the environment of {id} is removed (its files stay)"
+            ))
+            .await;
+            self.event(
+                "info",
+                "env.removed",
+                format!("the environment of {id} is removed (its files stay)"),
+                serde_json::json!({"release": id}),
+            );
         }
     }
 
@@ -1027,7 +1404,12 @@ impl App {
                 Ok(_) => {
                     let line = String::from_utf8_lossy(&buf);
                     let line = line.trim_end_matches(['\n', '\r']);
-                    self.say(if tag == "err" { format!("[stderr] {line}") } else { line.to_string() }).await;
+                    self.say(if tag == "err" {
+                        format!("[stderr] {line}")
+                    } else {
+                        line.to_string()
+                    })
+                    .await;
                 }
                 Err(e) => {
                     self.say(format!("[agent] reading the payload's output failed ({e}); the rest of it is dropped")).await;
@@ -1041,7 +1423,9 @@ impl App {
     /// A hub only stores releases, so they are in no history and [`App::prune`] never sees them: the
     /// unpacked folders are bounded like the cache, `keep * 2` newest, `just_stored` among them.
     fn prune_stored(&self, just_stored: &str) {
-        let Ok(history) = self.history("history.json") else { return };
+        let Ok(history) = self.history("history.json") else {
+            return;
+        };
         let dir = self.cfg.root.join("releases");
         let mut stored: Vec<(SystemTime, String)> = self
             .releases_on_disk()
@@ -1050,7 +1434,10 @@ impl App {
             .filter_map(|id| Some((std::fs::metadata(dir.join(&id)).ok()?.modified().ok()?, id)))
             .collect();
         stored.sort_by(|a, b| b.cmp(a));
-        for (_, id) in stored.into_iter().skip((self.cfg.keep * 2).saturating_sub(1)) {
+        for (_, id) in stored
+            .into_iter()
+            .skip((self.cfg.keep * 2).saturating_sub(1))
+        {
             let _ = std::fs::remove_dir_all(dir.join(id));
         }
     }
@@ -1058,7 +1445,9 @@ impl App {
     /// Drops the oldest releases beyond `keep`; never the current one or the one before it.
     fn prune(&self) {
         // A history that cannot be read must never make a release look unused: prune nothing.
-        let Ok(h) = self.history("history.json") else { return };
+        let Ok(h) = self.history("history.json") else {
+            return;
+        };
         let pinned: Vec<&String> = h.iter().rev().take(2).collect();
         let mut by_age: Vec<String> = Vec::new();
         for id in h.iter().rev() {
@@ -1086,11 +1475,21 @@ impl App {
     /// nothing), then the payload is stopped and `id` started. If it does not start, the old history
     /// is written back and the previous release is started again; the error says what became of the
     /// device, so that nobody has to guess whether it still flies.
-    async fn activate(&self, inner: &mut Inner, id: &str, env: &Env, old_h: &[String], new_h: &[String]) -> Result<(), String> {
-        self.save_history("history.json", new_h).map_err(|e| format!("cannot write history.json ({e}); nothing was stopped"))?;
+    async fn activate(
+        &self,
+        inner: &mut Inner,
+        id: &str,
+        env: &Env,
+        old_h: &[String],
+        new_h: &[String],
+    ) -> Result<(), String> {
+        self.save_history("history.json", new_h)
+            .map_err(|e| format!("cannot write history.json ({e}); nothing was stopped"))?;
         *self.activated_at.locked() = now();
         self.stop(inner).await;
-        let Err(e) = self.start(inner, id, env).await else { return Ok(()) };
+        let Err(e) = self.start(inner, id, env).await else {
+            return Ok(());
+        };
         let mut msg = format!("release {id} could not be started: {e:#}");
         let restore = self.save_history("history.json", old_h);
         match (old_h.last(), restore) {
@@ -1118,11 +1517,18 @@ impl App {
     }
 }
 
-async fn post_runs(State(app): State<App>, Query(q): Query<RunQ>, body: Bytes) -> Result<Json<DeviceState>, Fail> {
+async fn post_runs(
+    State(app): State<App>,
+    Query(q): Query<RunQ>,
+    body: Bytes,
+) -> Result<Json<DeviceState>, Fail> {
     app.guard()?;
     let id = hash_id(&body);
     if let Some(said) = q.hash.as_ref().filter(|h| **h != id) {
-        return Err(fail(StatusCode::BAD_REQUEST, format!("the archive hashes to {id}, the request says {said}")));
+        return Err(fail(
+            StatusCode::BAD_REQUEST,
+            format!("the archive hashes to {id}, the request says {said}"),
+        ));
     }
     *app.last_fetch.locked() = None;
     let sha = sha256_hex(&body);
@@ -1134,7 +1540,14 @@ async fn post_runs(State(app): State<App>, Query(q): Query<RunQ>, body: Bytes) -
 /// path (`/install`, the reconcile loop), which switches a drone only on the pad; the environment may
 /// take minutes to make ready, so this is checked once more right before the old payload is stopped.
 /// (`POST /runs` is the operator's own command and is not held to the pad.)
-async fn install_release(app: &App, bytes: &[u8], id: String, sha256: &str, start: bool, on_pad_only: bool) -> Result<Json<DeviceState>, Fail> {
+async fn install_release(
+    app: &App,
+    bytes: &[u8],
+    id: String,
+    sha256: &str,
+    start: bool,
+    on_pad_only: bool,
+) -> Result<Json<DeviceState>, Fail> {
     let dir = app.cfg.root.join("releases").join(&id);
     if dir.exists() {
         app.check_release_sha(&id, sha256)?;
@@ -1160,16 +1573,25 @@ async fn install_release(app: &App, bytes: &[u8], id: String, sha256: &str, star
         let env = match app.prepare(&id).await {
             Ok(e) => e,
             Err(e) => {
-                let running = app.history("history.json").ok().and_then(|h| h.last().cloned()).unwrap_or_else(|| "nothing".into());
+                let running = app
+                    .history("history.json")
+                    .ok()
+                    .and_then(|h| h.last().cloned())
+                    .unwrap_or_else(|| "nothing".into());
                 app.say(format!("[agent] release {id}: NOT started, its environment could not be prepared; {running} keeps running — {e:#}")).await;
-                let first = format!("{e:#}").lines().find(|l| !l.trim().is_empty()).unwrap_or("").to_string();
+                let first = format!("{e:#}")
+                    .lines()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or("")
+                    .to_string();
                 app.event("error", "env.refused", format!("release {id} NOT started: its environment could not be prepared ({first}); {running} keeps running"), serde_json::json!({"release": id, "keeps": running, "error": format!("{e:#}")}));
                 return Err(fail(StatusCode::UNPROCESSABLE_ENTITY, format!("release {id}: the environment could not be prepared, the device keeps {running}: {e:#}")));
             }
         };
         let mut inner = app.inner.lock().await;
         if on_pad_only {
-            app.refuse_if_airborne(&inner, &format!("release {id}")).await?;
+            app.refuse_if_airborne(&inner, &format!("release {id}"))
+                .await?;
         }
         let old = app.history("history.json").map_err(oops)?;
         let previous = old.last().cloned();
@@ -1181,7 +1603,13 @@ async fn install_release(app: &App, bytes: &[u8], id: String, sha256: &str, star
             // The release did not start: its packages would only sit on the disk (the files stay, as
             // after a rollback). Not when history.json still names it (the old one could not be
             // written back): it is what the device will try to start next.
-            if app.history("history.json").ok().and_then(|h| h.last().cloned()).as_deref() != Some(id.as_str()) {
+            if app
+                .history("history.json")
+                .ok()
+                .and_then(|h| h.last().cloned())
+                .as_deref()
+                != Some(id.as_str())
+            {
                 app.drop_env(&id).await;
             }
             return Err(oops(e));
@@ -1198,8 +1626,14 @@ async fn install_release(app: &App, bytes: &[u8], id: String, sha256: &str, star
         if app.cfg.kind == Kind::Hub {
             app.prune_stored(&id);
         }
-        app.say(format!("[agent] release {id}: stored, not started")).await;
-        app.event("info", "release.stored", format!("release {id} stored in the cache, not started"), serde_json::json!({"release": id}));
+        app.say(format!("[agent] release {id}: stored, not started"))
+            .await;
+        app.event(
+            "info",
+            "release.stored",
+            format!("release {id} stored in the cache, not started"),
+            serde_json::json!({"release": id}),
+        );
     }
     Ok(Json(app.state().await))
 }
@@ -1214,26 +1648,50 @@ struct InstallQ {
 
 /// `sha256` is the whole hash and `id` starts with its first 16 characters (a model's id is `<16 hex>-<name>`).
 fn check_sha_of_id(kind: &str, id: &str, sha: &str) -> Result<(), Fail> {
-    let short = if kind == "models" { id.split_once('-').map(|(h, _)| h).unwrap_or("") } else { id };
-    if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) || !sha.starts_with(short) || short.len() != 16 {
-        return Err(fail(StatusCode::BAD_REQUEST, format!("the SHA-256 '{sha}' is not the whole hash that {id} is the start of")));
+    let short = if kind == "models" {
+        id.split_once('-').map(|(h, _)| h).unwrap_or("")
+    } else {
+        id
+    };
+    if sha.len() != 64
+        || !sha.bytes().all(|b| b.is_ascii_hexdigit())
+        || !sha.starts_with(short)
+        || short.len() != 16
+    {
+        return Err(fail(
+            StatusCode::BAD_REQUEST,
+            format!("the SHA-256 '{sha}' is not the whole hash that {id} is the start of"),
+        ));
     }
     Ok(())
 }
 
 /// The small command: install this artifact, getting its bytes from the hubs. Only a drone that is on
 /// the pad does it: a drone in flight is not asked to download anything.
-async fn post_install(State(app): State<App>, Query(q): Query<InstallQ>) -> Result<Json<DeviceState>, Fail> {
+async fn post_install(
+    State(app): State<App>,
+    Query(q): Query<InstallQ>,
+) -> Result<Json<DeviceState>, Fail> {
     app.guard()?;
     let (kind, id) = match (&q.release, &q.model) {
         (Some(r), None) => ("releases", r.clone()),
         (None, Some(m)) => ("models", m.clone()),
-        _ => return Err(fail(StatusCode::BAD_REQUEST, "give exactly one of ?release=<id> and ?model=<id>")),
+        _ => {
+            return Err(fail(
+                StatusCode::BAD_REQUEST,
+                "give exactly one of ?release=<id> and ?model=<id>",
+            ))
+        }
     };
     if app.cfg.kind == Kind::Drone && !app.state().await.docked {
-        return Err(fail(StatusCode::CONFLICT, "not docked: a drone fetches and installs only on the pad"));
+        return Err(fail(
+            StatusCode::CONFLICT,
+            "not docked: a drone fetches and installs only on the pad",
+        ));
     }
-    let Some(sha) = q.sha256 else { return Err(fail(StatusCode::BAD_REQUEST, "give the artifact's whole SHA-256 as ?sha256=… (the id is only its first 16 characters)")) };
+    let Some(sha) = q.sha256 else {
+        return Err(fail(StatusCode::BAD_REQUEST, "give the artifact's whole SHA-256 as ?sha256=… (the id is only its first 16 characters)"));
+    };
     check_sha_of_id(kind, &id, &sha)?;
     do_install(&app, kind, id, &sha).await?;
     Ok(Json(app.state().await))
@@ -1250,16 +1708,37 @@ async fn do_install(app: &App, kind: &str, id: String, sha256: &str) -> Result<(
         return Err(fail(StatusCode::CONFLICT, "this agent has no hub to fetch from (start it with --hub name=url), send it the bytes directly instead"));
     }
     *app.last_fetch.locked() = None;
-    if kind == "releases" && app.cfg.root.join("releases").join(&id).join("pixi.toml").exists() {
-        app.say(format!("[agent] release {id} is already on the disk, nothing to fetch")).await;
-        return install_release(app, &[], id, sha256, true, true).await.map(|_| ());
+    if kind == "releases"
+        && app
+            .cfg
+            .root
+            .join("releases")
+            .join(&id)
+            .join("pixi.toml")
+            .exists()
+    {
+        app.say(format!(
+            "[agent] release {id} is already on the disk, nothing to fetch"
+        ))
+        .await;
+        return install_release(app, &[], id, sha256, true, true)
+            .await
+            .map(|_| ());
     }
-    let (bytes, info) = app.fetch(kind, &id, sha256).await.map_err(|e| fail(StatusCode::BAD_GATEWAY, e))?;
+    let (bytes, info) = app
+        .fetch(kind, &id, sha256)
+        .await
+        .map_err(|e| fail(StatusCode::BAD_GATEWAY, e))?;
     *app.last_fetch.locked() = Some(info);
     if kind == "releases" {
-        install_release(app, &bytes, id, sha256, true, true).await.map(|_| ())
+        install_release(app, &bytes, id, sha256, true, true)
+            .await
+            .map(|_| ())
     } else {
-        let name = id.split_once('-').map(|(_, n)| n.to_string()).unwrap_or_default();
+        let name = id
+            .split_once('-')
+            .map(|(_, n)| n.to_string())
+            .unwrap_or_default();
         install_model(app, &bytes, &name).await.map(|_| ())
     }
 }
@@ -1270,11 +1749,21 @@ fn plain_name(n: &str) -> bool {
 }
 
 /// A hub serves what it was given, byte for byte; the drone checks the hash.
-async fn get_cache(State(app): State<App>, axum::extract::Path((kind, id)): axum::extract::Path<(String, String)>) -> Result<Vec<u8>, Fail> {
+async fn get_cache(
+    State(app): State<App>,
+    axum::extract::Path((kind, id)): axum::extract::Path<(String, String)>,
+) -> Result<Vec<u8>, Fail> {
     if app.cfg.kind != Kind::Hub || !(kind == "releases" || kind == "models") || !plain_name(&id) {
         return Err(fail(StatusCode::NOT_FOUND, "no such artifact here"));
     }
-    tokio::fs::read(app.cache_dir(&kind).join(&id)).await.map_err(|_| fail(StatusCode::NOT_FOUND, format!("{id} is not in this hub's cache")))
+    tokio::fs::read(app.cache_dir(&kind).join(&id))
+        .await
+        .map_err(|_| {
+            fail(
+                StatusCode::NOT_FOUND,
+                format!("{id} is not in this hub's cache"),
+            )
+        })
 }
 
 async fn post_stop(State(app): State<App>) -> Json<DeviceState> {
@@ -1292,28 +1781,50 @@ struct RollbackQ {
     to: Option<String>,
 }
 
-async fn post_rollback(State(app): State<App>, Query(q): Query<RollbackQ>) -> Result<Json<DeviceState>, Fail> {
+async fn post_rollback(
+    State(app): State<App>,
+    Query(q): Query<RollbackQ>,
+) -> Result<Json<DeviceState>, Fail> {
     do_rollback(&app, q.to, false).await?;
     Ok(Json(app.state().await))
 }
 
 /// What a rollback does to the release history `h`: `(the release left, the release gone back to, the
 /// history afterwards)`; None when `to` is the current release already.
-fn rollback_plan(h: &[String], to: &Option<String>) -> Result<Option<(String, String, Vec<String>)>, Fail> {
+fn rollback_plan(
+    h: &[String],
+    to: &Option<String>,
+) -> Result<Option<(String, String, Vec<String>)>, Fail> {
     let mut new = h.to_vec();
-    let Some(bad) = h.last().cloned() else { return Err(fail(StatusCode::CONFLICT, "there is no release to roll back from")) };
+    let Some(bad) = h.last().cloned() else {
+        return Err(fail(
+            StatusCode::CONFLICT,
+            "there is no release to roll back from",
+        ));
+    };
     let prev = match to {
         Some(to) if *to == bad => return Ok(None),
         Some(to) => {
             let Some(pos) = h.iter().rposition(|x| x == to) else {
-                return Err(fail(StatusCode::CONFLICT, format!("release {to} was never current on this device (history: {})", h.join(", "))));
+                return Err(fail(
+                    StatusCode::CONFLICT,
+                    format!(
+                        "release {to} was never current on this device (history: {})",
+                        h.join(", ")
+                    ),
+                ));
             };
             new.truncate(pos + 1);
             to.clone()
         }
         None => {
             new.pop();
-            let Some(prev) = new.last() else { return Err(fail(StatusCode::CONFLICT, "there is no previous release to roll back to")) };
+            let Some(prev) = new.last() else {
+                return Err(fail(
+                    StatusCode::CONFLICT,
+                    "there is no previous release to roll back to",
+                ));
+            };
             prev.clone()
         }
     };
@@ -1325,44 +1836,76 @@ fn rollback_plan(h: &[String], to: &Option<String>) -> Result<Option<(String, St
 async fn do_rollback(app: &App, to: Option<String>, on_pad_only: bool) -> Result<(), Fail> {
     let (cur, _) = app.guard()?;
     let Some((_, prev, _)) = rollback_plan(&cur, &to)? else {
-        app.say(format!("[agent] rollback to {}: it is already current, nothing to do", to.as_deref().unwrap_or_default())).await;
+        app.say(format!(
+            "[agent] rollback to {}: it is already current, nothing to do",
+            to.as_deref().unwrap_or_default()
+        ))
+        .await;
         return Ok(());
     };
     if !app.cfg.root.join("releases").join(&prev).exists() {
-        return Err(fail(StatusCode::CONFLICT, format!("release {prev} is no longer on the disk")));
+        return Err(fail(
+            StatusCode::CONFLICT,
+            format!("release {prev} is no longer on the disk"),
+        ));
     }
     // The target's folder still holds its environment: switching back is a restart from the
     // record, with no pixi call and no network.
     let env = app.env_for_restart(&prev).await.map_err(oops)?;
     let mut inner = app.inner.lock().await;
     if on_pad_only {
-        app.refuse_if_airborne(&inner, &format!("release {prev}")).await?;
+        app.refuse_if_airborne(&inner, &format!("release {prev}"))
+            .await?;
     }
     // The history is read again under the lock: another change may have come in while the environment
     // was made ready, and the history that is written back must be the one this rollback is made from.
     let (old, _) = app.guard()?;
     let Some((bad, prev_now, new_h)) = rollback_plan(&old, &to)? else {
-        app.say(format!("[agent] rollback to {prev}: it is already current, nothing to do")).await;
+        app.say(format!(
+            "[agent] rollback to {prev}: it is already current, nothing to do"
+        ))
+        .await;
         return Ok(());
     };
     if prev_now != prev {
         return Err(fail(StatusCode::CONFLICT, format!("the release history changed while the rollback to {prev} was being prepared; ask again")));
     }
     app.say(format!("[agent] rollback: {bad} → {prev}")).await;
-    app.activate(&mut inner, &prev, &env, &old, &new_h).await.map_err(oops)?;
+    app.activate(&mut inner, &prev, &env, &old, &new_h)
+        .await
+        .map_err(oops)?;
     drop(inner);
-    app.event("warn", "rollback.release", format!("rolled back: release {bad} → {prev} (environment: {})", env.note), serde_json::json!({"from": bad, "to": prev, "env": env.note}));
+    app.event(
+        "warn",
+        "rollback.release",
+        format!(
+            "rolled back: release {bad} → {prev} (environment: {})",
+            env.note
+        ),
+        serde_json::json!({"from": bad, "to": prev, "env": env.note}),
+    );
     // The rolled-back release stays (files only, a few KB); its environment goes, so a bad update
     // does not keep its packages on the device. Sent again, it is installed again from the cache.
     let bad_env = app.cfg.root.join("releases").join(&bad).join(".pixi");
     if bad_env.exists() {
         let _ = std::fs::remove_dir_all(&bad_env);
         let _ = std::fs::remove_file(app.cfg.root.join("releases").join(&bad).join(ENV_RECORD));
-        app.say(format!("[agent] rollback: the environment of {bad} is removed")).await;
-        app.event("info", "rollback.env_removed", format!("the environment of {bad} is removed (its files stay)"), serde_json::json!({"release": bad}));
+        app.say(format!(
+            "[agent] rollback: the environment of {bad} is removed"
+        ))
+        .await;
+        app.event(
+            "info",
+            "rollback.env_removed",
+            format!("the environment of {bad} is removed (its files stay)"),
+            serde_json::json!({"release": bad}),
+        );
     }
     // So do the ones a `--to` skipped over: they left the history, nothing would ever prune them.
-    let skipped: Vec<&String> = old.iter().filter(|x| !new_h.contains(x) && **x != bad).collect();
+    let skipped: Vec<&String> = old
+        .iter()
+        .filter(|x| !new_h.contains(x) && **x != bad)
+        .collect();
     for id in skipped {
         app.drop_env(id).await;
     }
@@ -1376,17 +1919,30 @@ struct ModelQ {
     start: Option<bool>,
 }
 
-async fn post_models(State(app): State<App>, Query(q): Query<ModelQ>, body: Bytes) -> Result<Json<DeviceState>, Fail> {
+async fn post_models(
+    State(app): State<App>,
+    Query(q): Query<ModelQ>,
+    body: Bytes,
+) -> Result<Json<DeviceState>, Fail> {
     app.guard()?;
     *app.last_fetch.locked() = None;
     if !plain_name(&q.name) {
-        return Err(fail(StatusCode::BAD_REQUEST, "the model name must be a plain file name"));
+        return Err(fail(
+            StatusCode::BAD_REQUEST,
+            "the model name must be a plain file name",
+        ));
     }
     if q.start == Some(false) {
         let id = format!("{}-{}", hash_id(&body), q.name);
         app.cache_put("models", &id, &body).map_err(oops)?;
-        app.say(format!("[agent] model {id}: stored, not made current")).await;
-        app.event("info", "release.stored", format!("model {id} stored in the cache, not made current"), serde_json::json!({"model": id}));
+        app.say(format!("[agent] model {id}: stored, not made current"))
+            .await;
+        app.event(
+            "info",
+            "release.stored",
+            format!("model {id} stored in the cache, not made current"),
+            serde_json::json!({"model": id}),
+        );
         return Ok(Json(app.state().await));
     }
     install_model(&app, &body, &q.name).await
@@ -1395,7 +1951,12 @@ async fn post_models(State(app): State<App>, Query(q): Query<ModelQ>, body: Byte
 /// Refuses a model: says so in the log and the events and gives the 422 that the reconcile loop turns into the phase `refused`.
 async fn refuse_model(app: &App, id: &str, why: String) -> Fail {
     app.say(format!("[agent] model {id}: refused: {why}")).await;
-    app.event("error", "model.refused", format!("model {id}: refused: {why}"), serde_json::json!({"model": id, "why": why}));
+    app.event(
+        "error",
+        "model.refused",
+        format!("model {id}: refused: {why}"),
+        serde_json::json!({"model": id, "why": why}),
+    );
     fail(StatusCode::UNPROCESSABLE_ENTITY, why)
 }
 
@@ -1408,7 +1969,12 @@ fn note_model_fetch(app: &App, id: &str, info: FetchInfo) {
             f.ms += info.ms;
             f.skipped.extend(info.skipped);
         }
-        None => *g = Some(FetchInfo { artifact: id.to_string(), ..info }),
+        None => {
+            *g = Some(FetchInfo {
+                artifact: id.to_string(),
+                ..info
+            })
+        }
     }
 }
 
@@ -1430,14 +1996,24 @@ async fn install_model(app: &App, body: &[u8], name: &str) -> Result<Json<Device
     std::fs::create_dir_all(&dir).map_err(oops)?;
     let m = match ModelManifest::parse(body) {
         Ok(m) => m,
-        Err(e) => return Err(refuse_model(app, &id, format!("REFUSED: {id} is not a model manifest: {e:#}")).await),
+        Err(e) => {
+            return Err(refuse_model(
+                app,
+                &id,
+                format!("REFUSED: {id} is not a model manifest: {e:#}"),
+            )
+            .await)
+        }
     };
     if name != m.wire_name() {
         return Err(refuse_model(app, &id, format!("REFUSED: the id {id} names the model '{name}', but the manifest with that hash is the model '{}'", m.name)).await);
     }
     // The same id for another file (the id is 16 characters of the hash): what is in the folder is not written over.
     let out = dir.join(format!("{id}{MODEL_DIR_SUFFIX}"));
-    if let Some(h) = app.recorded_sha("models", &id).filter(|h| *h != sha && out.exists()) {
+    if let Some(h) = app
+        .recorded_sha("models", &id)
+        .filter(|h| *h != sha && out.exists())
+    {
         return Err(fail(StatusCode::UNPROCESSABLE_ENTITY, format!("REFUSED: model {id} on this device is another file (SHA-256 {h}) than this one (SHA-256 {sha}); they share the 16 characters of the id")));
     }
     // The ground check: what the drone's payload says it runs, against what the model needs. Before any file is fetched.
@@ -1454,7 +2030,8 @@ async fn install_model(app: &App, body: &[u8], name: &str) -> Result<Json<Device
         }
     }
     let _one = app.prep.lock().await;
-    let complete = out.join("model.toml").is_file() && app.recorded_sha("models", &id).as_deref() == Some(sha.as_str());
+    let complete = out.join("model.toml").is_file()
+        && app.recorded_sha("models", &id).as_deref() == Some(sha.as_str());
     let mut staged: Vec<String> = vec![id.clone()];
     if !complete {
         let mut files: Vec<(rii_proto::model::ModelFile, Vec<u8>)> = vec![];
@@ -1512,12 +2089,23 @@ async fn install_model(app: &App, body: &[u8], name: &str) -> Result<Json<Device
             let _ = std::fs::remove_file(app.cache_dir("models").join(s));
         }
     }
-    app.say(format!("[agent] model {id}: current (the code release is untouched)")).await;
-    app.event("info", "release.model", format!("model {id} is current (the code release is untouched)"), serde_json::json!({"model": id}));
+    app.say(format!(
+        "[agent] model {id}: current (the code release is untouched)"
+    ))
+    .await;
+    app.event(
+        "info",
+        "release.model",
+        format!("model {id} is current (the code release is untouched)"),
+        serde_json::json!({"model": id}),
+    );
     Ok(Json(app.state().await))
 }
 
-async fn post_models_rollback(State(app): State<App>, Query(q): Query<RollbackQ>) -> Result<Json<DeviceState>, Fail> {
+async fn post_models_rollback(
+    State(app): State<App>,
+    Query(q): Query<RollbackQ>,
+) -> Result<Json<DeviceState>, Fail> {
     do_models_rollback(&app, q.to).await?;
     Ok(Json(app.state().await))
 }
@@ -1528,14 +2116,21 @@ pub(crate) async fn do_models_clear(app: &App) -> Result<(), Fail> {
     let inner = app.inner.lock().await;
     let (_, h) = app.guard()?;
     let Some(bad) = h.last().cloned() else {
-        app.say("[agent] model rollback to none: there is no model, nothing to do".to_string()).await;
+        app.say("[agent] model rollback to none: there is no model, nothing to do".to_string())
+            .await;
         return Ok(());
     };
     app.save_history("model-history.json", &[]).map_err(oops)?;
     let _ = std::fs::remove_file(app.work().join("health.json"));
     drop(inner);
-    app.say(format!("[agent] model rollback: {bad} → no model")).await;
-    app.event("warn", "rollback.model", format!("rolled back: model {bad} → no model"), serde_json::json!({"from": bad, "to": rii_proto::NO_MODEL}));
+    app.say(format!("[agent] model rollback: {bad} → no model"))
+        .await;
+    app.event(
+        "warn",
+        "rollback.model",
+        format!("rolled back: model {bad} → no model"),
+        serde_json::json!({"from": bad, "to": rii_proto::NO_MODEL}),
+    );
     Ok(())
 }
 
@@ -1545,21 +2140,38 @@ async fn do_models_rollback(app: &App, to: Option<String>) -> Result<(), Fail> {
     }
     let inner = app.inner.lock().await;
     let (_, mut h) = app.guard()?;
-    let Some(bad) = h.last().cloned() else { return Err(fail(StatusCode::CONFLICT, "there is no model to roll back from")) };
+    let Some(bad) = h.last().cloned() else {
+        return Err(fail(
+            StatusCode::CONFLICT,
+            "there is no model to roll back from",
+        ));
+    };
     match &to {
         Some(to) if *to == bad => {
-            app.say(format!("[agent] model rollback to {to}: it is already current, nothing to do")).await;
+            app.say(format!(
+                "[agent] model rollback to {to}: it is already current, nothing to do"
+            ))
+            .await;
             return Ok(());
         }
         Some(to) => {
             let Some(pos) = h.iter().rposition(|x| x == to) else {
-                return Err(fail(StatusCode::CONFLICT, format!("model {to} was never current on this device (history: {})", h.join(", "))));
+                return Err(fail(
+                    StatusCode::CONFLICT,
+                    format!(
+                        "model {to} was never current on this device (history: {})",
+                        h.join(", ")
+                    ),
+                ));
             };
             h.truncate(pos + 1);
         }
         None => {
             if h.len() < 2 {
-                return Err(fail(StatusCode::CONFLICT, "there is no previous model to roll back to"));
+                return Err(fail(
+                    StatusCode::CONFLICT,
+                    "there is no previous model to roll back to",
+                ));
             }
             h.pop();
         }
@@ -1567,8 +2179,14 @@ async fn do_models_rollback(app: &App, to: Option<String>) -> Result<(), Fail> {
     app.save_history("model-history.json", &h).map_err(oops)?;
     drop(inner);
     let now_on = h.last().cloned().unwrap_or_default();
-    app.say(format!("[agent] model rollback: {bad} → {now_on}")).await;
-    app.event("warn", "rollback.model", format!("rolled back: model {bad} → {now_on}"), serde_json::json!({"from": bad, "to": now_on}));
+    app.say(format!("[agent] model rollback: {bad} → {now_on}"))
+        .await;
+    app.event(
+        "warn",
+        "rollback.model",
+        format!("rolled back: model {bad} → {now_on}"),
+        serde_json::json!({"from": bad, "to": now_on}),
+    );
     Ok(())
 }
 
@@ -1577,8 +2195,15 @@ async fn get_state(State(app): State<App>) -> Json<DeviceState> {
 }
 
 async fn get_health(State(app): State<App>) -> Result<Json<Health>, Fail> {
-    let text = std::fs::read_to_string(app.work().join("health.json")).map_err(|_| fail(StatusCode::NOT_FOUND, "the payload has not reported health yet"))?;
-    serde_json::from_str(&text).map(Json).map_err(|e| oops(format!("health.json is not a health report: {e}")))
+    let text = std::fs::read_to_string(app.work().join("health.json")).map_err(|_| {
+        fail(
+            StatusCode::NOT_FOUND,
+            "the payload has not reported health yet",
+        )
+    })?;
+    serde_json::from_str(&text)
+        .map(Json)
+        .map_err(|e| oops(format!("health.json is not a health report: {e}")))
 }
 
 #[derive(Deserialize)]
@@ -1586,13 +2211,24 @@ struct DockQ {
     docked: bool,
 }
 
-async fn post_dock(State(app): State<App>, Query(q): Query<DockQ>) -> Result<Json<DeviceState>, Fail> {
-    write_atomic(&app.work().join("docked"), if q.docked { b"1" } else { b"0" }).map_err(oops)?;
+async fn post_dock(
+    State(app): State<App>,
+    Query(q): Query<DockQ>,
+) -> Result<Json<DeviceState>, Fail> {
+    write_atomic(
+        &app.work().join("docked"),
+        if q.docked { b"1" } else { b"0" },
+    )
+    .map_err(oops)?;
     Ok(Json(app.state().await))
 }
 
 async fn put_scenario(State(app): State<App>, Json(s): Json<Scenario>) -> Result<StatusCode, Fail> {
-    write_atomic(&app.work().join("scenario.json"), rii_proto::to_json_pretty(&s).as_bytes()).map_err(oops)?;
+    write_atomic(
+        &app.work().join("scenario.json"),
+        rii_proto::to_json_pretty(&s).as_bytes(),
+    )
+    .map_err(oops)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1606,11 +2242,19 @@ async fn get_logs(State(app): State<App>, Query(q): Query<LogQ>) -> impl IntoRes
     let live = app.log.subscribe();
     let text = std::fs::read_to_string(app.work().join("run.log")).unwrap_or_default();
     let all: Vec<&str> = text.lines().collect();
-    let past: Vec<String> = all[all.len().saturating_sub(q.tail.unwrap_or(40))..].iter().map(|s| s.to_string()).collect();
-    let past = tokio_stream::iter(past).map(|l| Ok::<_, std::convert::Infallible>(Event::default().data(l)));
+    let past: Vec<String> = all[all.len().saturating_sub(q.tail.unwrap_or(40))..]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let past = tokio_stream::iter(past)
+        .map(|l| Ok::<_, std::convert::Infallible>(Event::default().data(l)));
     if q.follow.unwrap_or(true) {
-        let live = BroadcastStream::new(live).filter_map(|l| l.ok()).map(|l| Ok(Event::default().data(l)));
-        Sse::new(past.chain(live)).keep_alive(axum::response::sse::KeepAlive::default()).into_response()
+        let live = BroadcastStream::new(live)
+            .filter_map(|l| l.ok())
+            .map(|l| Ok(Event::default().data(l)));
+        Sse::new(past.chain(live))
+            .keep_alive(axum::response::sse::KeepAlive::default())
+            .into_response()
     } else {
         Sse::new(past).into_response()
     }
@@ -1622,12 +2266,23 @@ async fn get_events(State(app): State<App>, Query(q): Query<LogQ>) -> impl IntoR
     let (past, live) = {
         let ev = app.events.locked();
         let n = q.tail.unwrap_or(100);
-        (ev.0.iter().skip(ev.0.len().saturating_sub(n)).cloned().collect::<Vec<String>>(), ev.1.subscribe())
+        (
+            ev.0.iter()
+                .skip(ev.0.len().saturating_sub(n))
+                .cloned()
+                .collect::<Vec<String>>(),
+            ev.1.subscribe(),
+        )
     };
-    let past = tokio_stream::iter(past).map(|l| Ok::<_, std::convert::Infallible>(Event::default().data(l)));
+    let past = tokio_stream::iter(past)
+        .map(|l| Ok::<_, std::convert::Infallible>(Event::default().data(l)));
     if q.follow.unwrap_or(true) {
-        let live = BroadcastStream::new(live).filter_map(|l| l.ok()).map(|l| Ok(Event::default().data(l)));
-        Sse::new(past.chain(live)).keep_alive(axum::response::sse::KeepAlive::default()).into_response()
+        let live = BroadcastStream::new(live)
+            .filter_map(|l| l.ok())
+            .map(|l| Ok(Event::default().data(l)));
+        Sse::new(past.chain(live))
+            .keep_alive(axum::response::sse::KeepAlive::default())
+            .into_response()
     } else {
         Sse::new(past).into_response()
     }
@@ -1640,7 +2295,10 @@ struct SystemQ {
 
 /// What the device is and runs (rii_proto::system). `?packages=false` leaves the package lists out.
 /// The slow facts are cached (system.rs); the rest is read now, off the async threads.
-async fn get_system(State(app): State<App>, Query(q): Query<SystemQ>) -> Result<Json<rii_proto::system::SystemReport>, Fail> {
+async fn get_system(
+    State(app): State<App>,
+    Query(q): Query<SystemQ>,
+) -> Result<Json<rii_proto::system::SystemReport>, Fail> {
     let inputs = {
         // The copy, not the lock: a stop in progress must not hold up the report.
         let inner = app.view.locked().clone();
@@ -1672,15 +2330,38 @@ async fn get_system(State(app): State<App>, Query(q): Query<SystemQ>) -> Result<
         }
     };
     let sys = app.sys.clone();
-    tokio::task::spawn_blocking(move || system::report(&sys, inputs)).await.map(Json).map_err(oops)
+    tokio::task::spawn_blocking(move || system::report(&sys, inputs))
+        .await
+        .map(Json)
+        .map_err(oops)
 }
 
 /// One line of a health report for a person: its sortie and the numbers it carries.
 fn health_line(h: &Health) -> String {
-    let nums: Vec<String> = h.numbers.iter().filter_map(|(k, v)| v.map(|v| format!("{k} {v}"))).collect();
-    let on = h.release.as_deref().map(|r| format!(" under release {r}")).unwrap_or_default();
-    let model = h.model.as_deref().map(|m| format!(", model {m}")).unwrap_or_default();
-    let mut s = format!("sortie {}{on}{model}: {}", h.sortie, if nums.is_empty() { "no numbers".to_string() } else { nums.join(" · ") });
+    let nums: Vec<String> = h
+        .numbers
+        .iter()
+        .filter_map(|(k, v)| v.map(|v| format!("{k} {v}")))
+        .collect();
+    let on = h
+        .release
+        .as_deref()
+        .map(|r| format!(" under release {r}"))
+        .unwrap_or_default();
+    let model = h
+        .model
+        .as_deref()
+        .map(|m| format!(", model {m}"))
+        .unwrap_or_default();
+    let mut s = format!(
+        "sortie {}{on}{model}: {}",
+        h.sortie,
+        if nums.is_empty() {
+            "no numbers".to_string()
+        } else {
+            nums.join(" · ")
+        }
+    );
     if h.stub {
         s.push_str(" (numbers from the stub)");
     }
@@ -1697,15 +2378,24 @@ async fn watch_health(app: App) {
     let mut tick = tokio::time::interval(Duration::from_millis(500));
     loop {
         tick.tick().await;
-        let Ok(text) = tokio::fs::read_to_string(app.work().join("health.json")).await else { continue };
-        let Ok(h) = serde_json::from_str::<Health>(&text) else { continue };
+        let Ok(text) = tokio::fs::read_to_string(app.work().join("health.json")).await else {
+            continue;
+        };
+        let Ok(h) = serde_json::from_str::<Health>(&text) else {
+            continue;
+        };
         let key = (h.release.clone(), h.model.clone(), h.sortie, h.at.to_bits());
         if last.as_ref() == Some(&key) {
             continue;
         }
         last = Some(key);
         let level = if h.note.is_some() { "warn" } else { "debug" };
-        app.event(level, "health.report", health_line(&h), serde_json::to_value(&h).unwrap_or_default());
+        app.event(
+            level,
+            "health.report",
+            health_line(&h),
+            serde_json::to_value(&h).unwrap_or_default(),
+        );
     }
 }
 
@@ -1716,11 +2406,19 @@ fn is_command(method: &axum::http::Method, path: &str) -> bool {
     if method == axum::http::Method::GET || method == axum::http::Method::HEAD {
         return false;
     }
-    !(method == axum::http::Method::PUT && (path.starts_with("/desired/") || path.starts_with("/reports/") || path.starts_with("/params/")))
+    !(method == axum::http::Method::PUT
+        && (path.starts_with("/desired/")
+            || path.starts_with("/reports/")
+            || path.starts_with("/params/")))
 }
 
 fn refused(app: &App, why: &str, method: &str, path: &str) -> Response {
-    app.event("error", "command.refused", format!("{method} {path} refused: {why}"), serde_json::json!({"method": method, "path": path, "why": why}));
+    app.event(
+        "error",
+        "command.refused",
+        format!("{method} {path} refused: {why}"),
+        serde_json::json!({"method": method, "path": path, "why": why}),
+    );
     (StatusCode::FORBIDDEN, format!("refused: {why}")).into_response()
 }
 
@@ -1734,7 +2432,11 @@ fn may(peer: &str, method: &axum::http::Method, path: &str) -> Result<(), String
     }
     let read = method == Method::GET || method == Method::HEAD;
     if peer == rii_tls::UI {
-        return if read { Ok(()) } else { Err("the UI only reads".into()) };
+        return if read {
+            Ok(())
+        } else {
+            Err("the UI only reads".into())
+        };
     }
     let segs: Vec<&str> = path.trim_start_matches('/').split('/').collect();
     let ok = match (segs.as_slice(), read, method == Method::PUT) {
@@ -1748,13 +2450,23 @@ fn may(peer: &str, method: &axum::http::Method, path: &str) -> Result<(), String
     if ok {
         Ok(())
     } else {
-        Err(format!("the certificate of {peer} does not allow {method} {path}"))
+        Err(format!(
+            "the certificate of {peer} does not allow {method} {path}"
+        ))
     }
 }
 
 async fn auth(State(app): State<App>, req: Request, next: Next) -> Response {
-    let Some(peer) = req.extensions().get::<axum::extract::ConnectInfo<Peer>>().map(|c| c.0 .0.clone()) else {
-        return (StatusCode::UNAUTHORIZED, "a certificate of the fleet is required").into_response();
+    let Some(peer) = req
+        .extensions()
+        .get::<axum::extract::ConnectInfo<Peer>>()
+        .map(|c| c.0 .0.clone())
+    else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            "a certificate of the fleet is required",
+        )
+            .into_response();
     };
     if let Err(why) = may(&peer, req.method(), req.uri().path()) {
         return refused(&app, &why, req.method().as_str(), req.uri().path());
@@ -1765,16 +2477,50 @@ async fn auth(State(app): State<App>, req: Request, next: Next) -> Response {
     // A command: the certificate is not enough. It has to be signed by the operator, for this device, this request and this body.
     let (parts, body) = req.into_parts();
     let (method, path) = (parts.method.to_string(), parts.uri.path().to_string());
-    let Some(header) = parts.headers.get(rii_proto::trust::COMMAND_HEADER).and_then(|v| v.to_str().ok()).map(str::to_string) else {
-        return refused(&app, "the request is not signed by the operator (no x-rii-command header)", &method, &path);
+    let Some(header) = parts
+        .headers
+        .get(rii_proto::trust::COMMAND_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+    else {
+        return refused(
+            &app,
+            "the request is not signed by the operator (no x-rii-command header)",
+            &method,
+            &path,
+        );
     };
     let Ok(bytes) = axum::body::to_bytes(body, 512 * 1024 * 1024).await else {
         return (StatusCode::BAD_REQUEST, "the body could not be read").into_response();
     };
-    let query: Vec<(String, String)> = parts.uri.query().map(|q| reqwest::Url::parse(&format!("http://x/?{q}")).map(|u| u.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect()).unwrap_or_default()).unwrap_or_default();
-    let seen = rii_proto::trust::Seen { method: &method, path: &path, query, body: &bytes };
+    let query: Vec<(String, String)> = parts
+        .uri
+        .query()
+        .map(|q| {
+            reqwest::Url::parse(&format!("http://x/?{q}"))
+                .map(|u| {
+                    u.query_pairs()
+                        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+        .unwrap_or_default();
+    let seen = rii_proto::trust::Seen {
+        method: &method,
+        path: &path,
+        query,
+        body: &bytes,
+    };
     let t = now();
-    let c = match rii_proto::trust::open_command(&header, &app.cfg.operator_keys, &app.cfg.name, &app.cfg.fleet, &seen, t) {
+    let c = match rii_proto::trust::open_command(
+        &header,
+        &app.cfg.operator_keys,
+        &app.cfg.name,
+        &app.cfg.fleet,
+        &seen,
+        t,
+    ) {
         Ok(c) => c,
         Err(why) => return refused(&app, &why, &method, &path),
     };
@@ -1783,10 +2529,16 @@ async fn auth(State(app): State<App>, req: Request, next: Next) -> Response {
         seen.retain(|_, until| *until >= t);
         if seen.insert(c.nonce.clone(), c.expires_at).is_some() {
             drop(seen);
-            return refused(&app, "this command was used before (a command is good once)", &method, &path);
+            return refused(
+                &app,
+                "this command was used before (a command is good once)",
+                &method,
+                &path,
+            );
         }
     }
-    next.run(Request::from_parts(parts, axum::body::Body::from(bytes))).await
+    next.run(Request::from_parts(parts, axum::body::Body::from(bytes)))
+        .await
 }
 
 #[derive(Serialize)]
@@ -1803,7 +2555,13 @@ struct Identity {
 /// printed on its own console; the answer is no proof by itself (a man in the middle can make one).
 async fn get_identity(State(app): State<App>) -> Json<Identity> {
     let pubkey = app.identity.public_hex();
-    Json(Identity { name: app.cfg.name.clone(), kind: app.cfg.kind, fleet: app.cfg.fleet.clone(), fingerprint: rii_proto::trust::fingerprint(&pubkey), pubkey })
+    Json(Identity {
+        name: app.cfg.name.clone(),
+        kind: app.cfg.kind,
+        fleet: app.cfg.fleet.clone(),
+        fingerprint: rii_proto::trust::fingerprint(&pubkey),
+        pubkey,
+    })
 }
 
 pub fn router(cfg: AgentCfg) -> std::io::Result<Router> {
@@ -1814,8 +2572,14 @@ fn build(cfg: AgentCfg) -> std::io::Result<(Router, App)> {
     std::fs::create_dir_all(cfg.root.join("releases"))?;
     std::fs::create_dir_all(cfg.root.join("work"))?;
     sweep_tmp(&cfg.root);
-    let identity = Arc::new(rii_proto::trust::KeyPair::load_or_create(&cfg.root.join(DEVICE_KEY)).map_err(|e| std::io::Error::other(format!("{e:#}")))?);
-    let http = cfg.tls.http(Duration::from_secs(5)).map_err(|e| std::io::Error::other(format!("{e:#}")))?;
+    let identity = Arc::new(
+        rii_proto::trust::KeyPair::load_or_create(&cfg.root.join(DEVICE_KEY))
+            .map_err(|e| std::io::Error::other(format!("{e:#}")))?,
+    );
+    let http = cfg
+        .tls
+        .http(Duration::from_secs(5))
+        .map_err(|e| std::io::Error::other(format!("{e:#}")))?;
     let app = App {
         cfg: Arc::new(cfg),
         started: Instant::now(),
@@ -1824,7 +2588,10 @@ fn build(cfg: AgentCfg) -> std::io::Result<(Router, App)> {
         prep: Arc::new(Mutex::new(())),
         log: broadcast::channel(1024).0,
         log_lock: Arc::new(Mutex::new(())),
-        events: Arc::new(std::sync::Mutex::new((VecDeque::new(), broadcast::channel(1024).0))),
+        events: Arc::new(std::sync::Mutex::new((
+            VecDeque::new(),
+            broadcast::channel(1024).0,
+        ))),
         starts: Arc::new(std::sync::Mutex::new(Starts::default())),
         sys: Arc::new(system::Cache::default()),
         // A hub that swallows connection attempts must not hold a fetch for the OS timeout (minutes):
@@ -1854,8 +2621,14 @@ fn build(cfg: AgentCfg) -> std::io::Result<(Router, App)> {
             let current = match a.histories() {
                 Ok((rel, _)) => rel.last().cloned(),
                 Err(e) => {
-                    a.say(format!("[agent] STATE BROKEN, no payload started: {e}")).await;
-                    a.event("error", "state.corrupt", format!("the agent's state is broken, no payload started: {e}"), serde_json::json!({"error": e}));
+                    a.say(format!("[agent] STATE BROKEN, no payload started: {e}"))
+                        .await;
+                    a.event(
+                        "error",
+                        "state.corrupt",
+                        format!("the agent's state is broken, no payload started: {e}"),
+                        serde_json::json!({"error": e}),
+                    );
                     return;
                 }
             };
@@ -1874,8 +2647,16 @@ fn build(cfg: AgentCfg) -> std::io::Result<(Router, App)> {
                 Err(e) => Err(e),
             };
             if let Err(e) = r {
-                a.say(format!("[agent] could not bring release {id} back up: {e:#}")).await;
-                a.event("error", "release.restart_failed", format!("could not bring release {id} back up after a restart: {e:#}"), serde_json::json!({"release": id}));
+                a.say(format!(
+                    "[agent] could not bring release {id} back up: {e:#}"
+                ))
+                .await;
+                a.event(
+                    "error",
+                    "release.restart_failed",
+                    format!("could not bring release {id} back up after a restart: {e:#}"),
+                    serde_json::json!({"release": id}),
+                );
             }
         });
     }
@@ -1942,7 +2723,11 @@ mod tests {
         write_atomic(&p, b"[\"a\"]").unwrap();
         write_atomic(&p, b"[\"a\",\"b\"]").unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "[\"a\",\"b\"]");
-        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1, "only the file itself");
+        assert_eq!(
+            std::fs::read_dir(&d).unwrap().count(),
+            1,
+            "only the file itself"
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1962,12 +2747,42 @@ mod tests {
         assert!(may("d1", &M::PUT, "/reports/d1").is_ok());
         assert!(may("d1", &M::GET, "/params/d1").is_ok());
         assert!(may("ui", &M::GET, "/params").is_ok());
-        for (m, path) in [(M::GET, "/params/d2"), (M::GET, "/params"), (M::PUT, "/params/d1"), (M::POST, "/params"), (M::POST, "/cmd")] {
-            assert!(may("d1", &m, path).is_err(), "{m} {path} is not for a device");
-            assert!(m == M::GET && may("ui", &m, path).is_ok() || may("ui", &m, path).is_err(), "{m} {path}: the UI only reads");
+        for (m, path) in [
+            (M::GET, "/params/d2"),
+            (M::GET, "/params"),
+            (M::PUT, "/params/d1"),
+            (M::POST, "/params"),
+            (M::POST, "/cmd"),
+        ] {
+            assert!(
+                may("d1", &m, path).is_err(),
+                "{m} {path} is not for a device"
+            );
+            assert!(
+                m == M::GET && may("ui", &m, path).is_ok() || may("ui", &m, path).is_err(),
+                "{m} {path}: the UI only reads"
+            );
         }
-        for (m, path) in [(M::PUT, "/reports/d2"), (M::PUT, "/desired/d2"), (M::GET, "/desired/d2"), (M::POST, "/runs"), (M::POST, "/install"), (M::POST, "/stop"), (M::POST, "/rollback"), (M::PUT, "/scenario"), (M::GET, "/logs"), (M::GET, "/events"), (M::GET, "/state"), (M::GET, "/desired"), (M::GET, "/reports/d2"), (M::DELETE, "/desired/d1")] {
-            assert!(may("d1", &m, path).is_err(), "{m} {path} is not for a device");
+        for (m, path) in [
+            (M::PUT, "/reports/d2"),
+            (M::PUT, "/desired/d2"),
+            (M::GET, "/desired/d2"),
+            (M::POST, "/runs"),
+            (M::POST, "/install"),
+            (M::POST, "/stop"),
+            (M::POST, "/rollback"),
+            (M::PUT, "/scenario"),
+            (M::GET, "/logs"),
+            (M::GET, "/events"),
+            (M::GET, "/state"),
+            (M::GET, "/desired"),
+            (M::GET, "/reports/d2"),
+            (M::DELETE, "/desired/d1"),
+        ] {
+            assert!(
+                may("d1", &m, path).is_err(),
+                "{m} {path} is not for a device"
+            );
         }
     }
 
@@ -1989,20 +2804,41 @@ mod tests {
         poison(&app.starts);
         poison(&app.last_fetch);
         poison(&app.fetch_said);
-        assert!(app.events.lock().is_err() && app.view.lock().is_err(), "the mutexes are poisoned");
-        app.event("info", "release.test", "after the panic", serde_json::json!({}));
+        assert!(
+            app.events.lock().is_err() && app.view.lock().is_err(),
+            "the mutexes are poisoned"
+        );
+        app.event(
+            "info",
+            "release.test",
+            "after the panic",
+            serde_json::json!({}),
+        );
         assert_eq!(app.events.locked().0.len(), 1, "an event is still logged");
         let state = get_state(State(app.clone())).await;
         assert_eq!(state.0.name, "d", "the state is still served");
-        let report = get_system(State(app.clone()), Query(SystemQ { packages: Some(false) })).await.map_err(|e| e.1);
-        assert!(report.is_ok(), "the system report is still served: {report:?}");
+        let report = get_system(
+            State(app.clone()),
+            Query(SystemQ {
+                packages: Some(false),
+            }),
+        )
+        .await
+        .map_err(|e| e.1);
+        assert!(
+            report.is_ok(),
+            "the system report is still served: {report:?}"
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 
     /// The drone's payload says what it runs on: a current release and a health report of it that names `libs`.
     fn payload_reports(root: &Path, libs: &[(&str, &str)]) {
         std::fs::write(root.join("history.json"), "[\"rel1\"]").unwrap();
-        let versions: serde_json::Map<String, serde_json::Value> = libs.iter().map(|(k, v)| (k.to_string(), serde_json::Value::String(v.to_string()))).collect();
+        let versions: serde_json::Map<String, serde_json::Value> = libs
+            .iter()
+            .map(|(k, v)| (k.to_string(), serde_json::Value::String(v.to_string())))
+            .collect();
         std::fs::create_dir_all(root.join("work")).unwrap();
         std::fs::write(root.join("work/health.json"), serde_json::json!({"release": "rel1", "model": null, "sortie": 1, "at": 0, "numbers": {}, "versions": versions}).to_string()).unwrap();
     }
@@ -2015,23 +2851,41 @@ mod tests {
     }
 
     async fn install(app: &App, b: &rii_proto::model::Bundle) -> Result<(), Fail> {
-        install_model(app, &b.manifest_bytes, &b.manifest.wire_name()).await.map(|_| ())
+        install_model(app, &b.manifest_bytes, &b.manifest.wire_name())
+            .await
+            .map(|_| ())
     }
 
     #[test]
     fn a_rollback_names_the_release_before_or_says_there_is_none() {
         let h = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        let (bad, prev, new) = rollback_plan(&h(&["a", "b"]), &None).map_err(|e| e.1).unwrap().expect("a plan");
+        let (bad, prev, new) = rollback_plan(&h(&["a", "b"]), &None)
+            .map_err(|e| e.1)
+            .unwrap()
+            .expect("a plan");
         assert_eq!((bad.as_str(), prev.as_str(), new), ("b", "a", h(&["a"])));
         let e = rollback_plan(&h(&["a"]), &None).map(|_| ()).unwrap_err();
-        assert_eq!(e.0, StatusCode::CONFLICT, "one release has nothing before it: {}", e.1);
+        assert_eq!(
+            e.0,
+            StatusCode::CONFLICT,
+            "one release has nothing before it: {}",
+            e.1
+        );
         assert!(e.1.contains("no previous release"), "{}", e.1);
     }
 
     #[tokio::test]
     async fn an_archive_that_hashes_to_something_else_than_the_request_says_is_refused() {
         let (d, app) = test_app("hash-says", Kind::Drone, vec![]);
-        let r = post_runs(State(app), Query(RunQ { hash: Some("not-the-hash".into()), start: Some(false) }), Bytes::from_static(b"an archive")).await;
+        let r = post_runs(
+            State(app),
+            Query(RunQ {
+                hash: Some("not-the-hash".into()),
+                start: Some(false),
+            }),
+            Bytes::from_static(b"an archive"),
+        )
+        .await;
         let e = r.map(|_| ()).unwrap_err();
         assert_eq!(e.0, StatusCode::BAD_REQUEST);
         assert!(e.1.contains("the request says not-the-hash"), "{}", e.1);
@@ -2043,7 +2897,10 @@ mod tests {
         let mut v = vec![];
         for dir in ["models", "cache/models", "trust/models"] {
             if let Ok(rd) = std::fs::read_dir(root.join(dir)) {
-                v.extend(rd.flatten().map(|e| format!("{dir}/{}", e.file_name().to_string_lossy())));
+                v.extend(
+                    rd.flatten()
+                        .map(|e| format!("{dir}/{}", e.file_name().to_string_lossy())),
+                );
             }
         }
         v.sort();
@@ -2057,16 +2914,34 @@ mod tests {
         payload_reports(&d, &[("onnxruntime", "1.32.0"), ("python", "3.13.1")]);
         let b = bundle("boat-good", 1);
         stage_files(&app, &b);
-        install(&app, &b).await.map_err(|e| e.1).expect("a good model is installed");
+        install(&app, &b)
+            .await
+            .map_err(|e| e.1)
+            .expect("a good model is installed");
         let id = b.id();
         assert_eq!(app.history("model-history.json").unwrap(), vec![id.clone()]);
         let out = d.join("models").join(format!("{id}.d"));
-        assert_eq!(std::fs::read(out.join("boat-good.onnx")).unwrap(), b.files[0].1);
-        assert_eq!(std::fs::read(out.join("model.toml")).unwrap(), b.manifest_bytes);
-        assert_eq!(rii_proto::model_config_path(&d, &id), out.join("model.toml"));
-        assert_eq!(app.recorded_sha("models", &id).unwrap(), sha256_hex(&b.manifest_bytes));
+        assert_eq!(
+            std::fs::read(out.join("boat-good.onnx")).unwrap(),
+            b.files[0].1
+        );
+        assert_eq!(
+            std::fs::read(out.join("model.toml")).unwrap(),
+            b.manifest_bytes
+        );
+        assert_eq!(
+            rii_proto::model_config_path(&d, &id),
+            out.join("model.toml")
+        );
+        assert_eq!(
+            app.recorded_sha("models", &id).unwrap(),
+            sha256_hex(&b.manifest_bytes)
+        );
         assert_eq!(models_tree(&d), vec![format!("models/{id}.d"), format!("trust/models/{id}")], "the staged files are gone, nothing else is left: no package manager, no environment, no temporary folder");
-        assert_eq!(std::fs::read_to_string(d.join("model-history.json")).unwrap(), format!("[\"{id}\"]"));
+        assert_eq!(
+            std::fs::read_to_string(d.join("model-history.json")).unwrap(),
+            format!("[\"{id}\"]")
+        );
         stop_and_clean(&app, &d).await;
     }
 
@@ -2074,15 +2949,25 @@ mod tests {
     /// on the disk printed: `cargo test --release -p rii-agent a_real_model_installs -- --nocapture` (docs/detector.md).
     #[tokio::test]
     async fn a_real_model_installs_and_its_time_and_bytes_are_measured() {
-        let b = rii_proto::model::Bundle::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../payloads/models/boat-good.toml")).unwrap();
+        let b = rii_proto::model::Bundle::load(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../payloads/models/boat-good.toml"),
+        )
+        .unwrap();
         let (d, app) = test_app("model-real", Kind::Drone, vec![]);
         payload_reports(&d, &[("onnxruntime", "1.32.0")]);
         stage_files(&app, &b);
         let t = std::time::Instant::now();
-        install(&app, &b).await.map_err(|e| e.1).expect("the real model is installed");
+        install(&app, &b)
+            .await
+            .map_err(|e| e.1)
+            .expect("the real model is installed");
         let ms = t.elapsed().as_secs_f64() * 1000.0;
         let out = d.join("models").join(format!("{}.d", b.id()));
-        let on_disk: u64 = std::fs::read_dir(&out).unwrap().flatten().map(|e| e.metadata().unwrap().len()).sum();
+        let on_disk: u64 = std::fs::read_dir(&out)
+            .unwrap()
+            .flatten()
+            .map(|e| e.metadata().unwrap().len())
+            .sum();
         println!("INSTALL boat-good: {ms:.1} ms, {on_disk} bytes in {}, {} bytes sent (manifest {} + files {})", out.display(), b.manifest_bytes.len() + b.files.iter().map(|f| f.1.len()).sum::<usize>(), b.manifest_bytes.len(), b.files.iter().map(|f| f.1.len()).sum::<usize>());
         assert_eq!(app.history("model-history.json").unwrap(), vec![b.id()]);
         stop_and_clean(&app, &d).await;
@@ -2098,18 +2983,53 @@ mod tests {
         stage_files(&app, &old);
         install(&app, &old).await.map_err(|e| e.1).unwrap();
         let old_dir = d.join("models").join(format!("{}.d", old.id()));
-        let before = (std::fs::read(old_dir.join("boat-evening-blind.onnx")).unwrap(), std::fs::metadata(old_dir.join("boat-evening-blind.onnx")).unwrap().modified().unwrap());
+        let before = (
+            std::fs::read(old_dir.join("boat-evening-blind.onnx")).unwrap(),
+            std::fs::metadata(old_dir.join("boat-evening-blind.onnx"))
+                .unwrap()
+                .modified()
+                .unwrap(),
+        );
         stage_files(&app, &new);
         install(&app, &new).await.map_err(|e| e.1).unwrap();
-        assert_eq!(app.history("model-history.json").unwrap(), vec![old.id(), new.id()]);
-        assert!(d.join("models").join(format!("{}.d", new.id())).join("boat-good.onnx").is_file(), "the new model is a folder of its own");
-        let after = (std::fs::read(old_dir.join("boat-evening-blind.onnx")).unwrap(), std::fs::metadata(old_dir.join("boat-evening-blind.onnx")).unwrap().modified().unwrap());
-        assert_eq!(before, after, "installing the new model does not touch a byte of the old one");
+        assert_eq!(
+            app.history("model-history.json").unwrap(),
+            vec![old.id(), new.id()]
+        );
+        assert!(
+            d.join("models")
+                .join(format!("{}.d", new.id()))
+                .join("boat-good.onnx")
+                .is_file(),
+            "the new model is a folder of its own"
+        );
+        let after = (
+            std::fs::read(old_dir.join("boat-evening-blind.onnx")).unwrap(),
+            std::fs::metadata(old_dir.join("boat-evening-blind.onnx"))
+                .unwrap()
+                .modified()
+                .unwrap(),
+        );
+        assert_eq!(
+            before, after,
+            "installing the new model does not touch a byte of the old one"
+        );
         let listing = |d: &Path| -> Vec<String> { tree(d) };
         let files_before = listing(&d);
-        do_models_rollback(&app, None).await.map_err(|e| e.1).unwrap();
-        assert_eq!(app.history("model-history.json").unwrap(), vec![old.id()], "back to the old model");
-        assert_eq!(listing(&d), files_before, "the rollback is a switch of the history: no model file was written, moved or removed");
+        do_models_rollback(&app, None)
+            .await
+            .map_err(|e| e.1)
+            .unwrap();
+        assert_eq!(
+            app.history("model-history.json").unwrap(),
+            vec![old.id()],
+            "back to the old model"
+        );
+        assert_eq!(
+            listing(&d),
+            files_before,
+            "the rollback is a switch of the history: no model file was written, moved or removed"
+        );
         stop_and_clean(&app, &d).await;
     }
 
@@ -2124,13 +3044,29 @@ mod tests {
         stage_files(&app, &old);
         install(&app, &old).await.map_err(|e| e.1).unwrap();
         // the second file is the one that fails: the golden frames are named in the manifest and were never sent
-        let text = String::from_utf8(new.manifest_bytes.clone()).unwrap().replace("threshold = 0.5\n", &format!("threshold = 0.5\ngolden = \"g.npz\"\ngolden_sha256 = \"{}\"\n", sha256_hex(b"frames")));
+        let text = String::from_utf8(new.manifest_bytes.clone())
+            .unwrap()
+            .replace(
+                "threshold = 0.5\n",
+                &format!(
+                    "threshold = 0.5\ngolden = \"g.npz\"\ngolden_sha256 = \"{}\"\n",
+                    sha256_hex(b"frames")
+                ),
+            );
         stage_files(&app, &new);
-        let err = install_model(&app, text.as_bytes(), "boat-good.toml").await.map(|_| ()).expect_err("a file that is not there");
+        let err = install_model(&app, text.as_bytes(), "boat-good.toml")
+            .await
+            .map(|_| ())
+            .expect_err("a file that is not there");
         assert_eq!(err.0, StatusCode::CONFLICT, "{}", err.1);
         assert_eq!(app.history("model-history.json").unwrap(), vec![old.id()]);
         let left = models_tree(&d);
-        assert!(!left.iter().any(|p| p.ends_with(".tmp") || p.contains(&sha256_hex(text.as_bytes())[..16])), "nothing of the new model is in the live path: {left:?}");
+        assert!(
+            !left
+                .iter()
+                .any(|p| p.ends_with(".tmp") || p.contains(&sha256_hex(text.as_bytes())[..16])),
+            "nothing of the new model is in the live path: {left:?}"
+        );
         stop_and_clean(&app, &d).await;
     }
 
@@ -2144,30 +3080,73 @@ mod tests {
         let nothing = models_tree(&d);
         let (f, _) = good.files[0].clone();
         // 1. a swapped network file under a good manifest: the stash holds other bytes under the id the manifest names
-        app.cache_put("models", &f.id(), &tiny_onnx(17, 99)).unwrap();
+        app.cache_put("models", &f.id(), &tiny_onnx(17, 99))
+            .unwrap();
         let e = install(&app, &good).await.expect_err("a swapped network");
-        assert!(e.1.contains("REFUSED") && e.1.contains("the manifest names"), "{}", e.1);
+        assert!(
+            e.1.contains("REFUSED") && e.1.contains("the manifest names"),
+            "{}",
+            e.1
+        );
         assert_eq!(e.0, StatusCode::UNPROCESSABLE_ENTITY);
         let _ = std::fs::remove_file(app.cache_dir("models").join(f.id()));
-        assert_eq!(models_tree(&d), nothing, "a swapped network leaves nothing behind");
+        assert_eq!(
+            models_tree(&d),
+            nothing,
+            "a swapped network leaves nothing behind"
+        );
         // 2. a hash that is right but belongs to another model: the id says boat-evil, the manifest is boat-good's
         stage_files(&app, &good);
-        let e = install_model(&app, &good.manifest_bytes, "boat-evil.toml").await.map(|_| ()).expect_err("an id of another model");
-        assert!(e.1.contains("names the model 'boat-evil.toml'") && e.1.contains("'boat-good'"), "{}", e.1);
+        let e = install_model(&app, &good.manifest_bytes, "boat-evil.toml")
+            .await
+            .map(|_| ())
+            .expect_err("an id of another model");
+        assert!(
+            e.1.contains("names the model 'boat-evil.toml'") && e.1.contains("'boat-good'"),
+            "{}",
+            e.1
+        );
         assert_eq!(e.0, StatusCode::UNPROCESSABLE_ENTITY);
         // 3. a manifest that is not one, and one of another schema
-        for (what, bytes) in [("not a manifest", b"stub-model false_alarms=0".to_vec()), ("another schema", String::from_utf8(good.manifest_bytes.clone()).unwrap().replace("detector.v2", "detector.v1").into_bytes())] {
-            let e = install_model(&app, &bytes, "boat-good.toml").await.map(|_| ()).expect_err(what);
+        for (what, bytes) in [
+            ("not a manifest", b"stub-model false_alarms=0".to_vec()),
+            (
+                "another schema",
+                String::from_utf8(good.manifest_bytes.clone())
+                    .unwrap()
+                    .replace("detector.v2", "detector.v1")
+                    .into_bytes(),
+            ),
+        ] {
+            let e = install_model(&app, &bytes, "boat-good.toml")
+                .await
+                .map(|_| ())
+                .expect_err(what);
             assert!(e.1.contains("not a model manifest"), "{what}: {}", e.1);
         }
         // 4. a manifest that says opset 16 about a file that is opset 17
         let lie = manifest_text("boat-lie", &good.files[0].1, 16, "1.13", "").into_bytes();
         let lie_file = rii_proto::model::Manifest::parse(&lie).unwrap().files()[0].clone();
-        app.cache_put("models", &lie_file.id(), &good.files[0].1).unwrap();
-        let e = install_model(&app, &lie, "boat-lie.toml").await.map(|_| ()).expect_err("an opset the file does not have");
-        assert!(e.1.contains("opset 16") && e.1.contains("opset 17"), "{}", e.1);
-        assert!(app.history("model-history.json").unwrap().is_empty(), "no refused model became current");
-        assert!(!models_tree(&d).iter().any(|p| p.starts_with("models/")), "no refused model has a folder: {:?}", models_tree(&d));
+        app.cache_put("models", &lie_file.id(), &good.files[0].1)
+            .unwrap();
+        let e = install_model(&app, &lie, "boat-lie.toml")
+            .await
+            .map(|_| ())
+            .expect_err("an opset the file does not have");
+        assert!(
+            e.1.contains("opset 16") && e.1.contains("opset 17"),
+            "{}",
+            e.1
+        );
+        assert!(
+            app.history("model-history.json").unwrap().is_empty(),
+            "no refused model became current"
+        );
+        assert!(
+            !models_tree(&d).iter().any(|p| p.starts_with("models/")),
+            "no refused model has a folder: {:?}",
+            models_tree(&d)
+        );
         stop_and_clean(&app, &d).await;
     }
 
@@ -2179,7 +3158,14 @@ mod tests {
         let b = bundle("boat-good", 1);
         // what perception-ort111 reports in its health.json (versions of infer.py: python, numpy, onnxruntime)
         let refused: [(&str, &[(&str, &str)]); 3] = [
-            ("ort111", &[("python", "3.10.14"), ("numpy", "1.26.4"), ("onnxruntime", "1.11.1")]),
+            (
+                "ort111",
+                &[
+                    ("python", "3.10.14"),
+                    ("numpy", "1.26.4"),
+                    ("onnxruntime", "1.11.1"),
+                ],
+            ),
             ("nolibs", &[]),
             ("noort", &[("python", "3.13.1"), ("numpy", "2.1.0")]),
         ];
@@ -2189,22 +3175,43 @@ mod tests {
             // no file is staged: a refusal on compatibility comes before any file is looked for (a missing file would be a 409)
             let e = install(&app, &b).await.expect_err(tag);
             assert_eq!(e.0, StatusCode::UNPROCESSABLE_ENTITY, "{tag}: {}", e.1);
-            assert!(e.1.starts_with("REFUSED (compatibility): model boat-good"), "{tag}: {}", e.1);
+            assert!(
+                e.1.starts_with("REFUSED (compatibility): model boat-good"),
+                "{tag}: {}",
+                e.1
+            );
             if tag == "ort111" {
                 for part in ["onnxruntime >= 1.13", "opset 17", "onnxruntime 1.11.1"] {
                     assert!(e.1.contains(part), "{part}: {}", e.1);
                 }
             }
-            assert!(app.history("model-history.json").unwrap().is_empty(), "{tag}");
-            assert!(!models_tree(&d).iter().any(|p| p.starts_with("models/")), "{tag}");
+            assert!(
+                app.history("model-history.json").unwrap().is_empty(),
+                "{tag}"
+            );
+            assert!(
+                !models_tree(&d).iter().any(|p| p.starts_with("models/")),
+                "{tag}"
+            );
             stop_and_clean(&app, &d).await;
         }
-        for (tag, libs) in [("ort131", &[("onnxruntime", "1.31.1")][..]), ("ort132", &[("onnxruntime", "1.32.0")]), ("brain", &[("brain", "0.1.0"), ("backend", "kinematic")])] {
+        for (tag, libs) in [
+            ("ort131", &[("onnxruntime", "1.31.1")][..]),
+            ("ort132", &[("onnxruntime", "1.32.0")]),
+            ("brain", &[("brain", "0.1.0"), ("backend", "kinematic")]),
+        ] {
             let (d, app) = test_app(&format!("model-fit-{tag}"), Kind::Drone, vec![]);
             payload_reports(&d, libs);
             stage_files(&app, &b);
-            install(&app, &b).await.map_err(|e| e.1).unwrap_or_else(|e| panic!("{tag} installs: {e}"));
-            assert_eq!(app.history("model-history.json").unwrap(), vec![b.id()], "{tag}");
+            install(&app, &b)
+                .await
+                .map_err(|e| e.1)
+                .unwrap_or_else(|e| panic!("{tag} installs: {e}"));
+            assert_eq!(
+                app.history("model-history.json").unwrap(),
+                vec![b.id()],
+                "{tag}"
+            );
             stop_and_clean(&app, &d).await;
         }
     }
@@ -2214,14 +3221,22 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let (d, app) = test_app("hangpixi", Kind::Drone, vec![]);
         std::fs::write(d.join("fake-pixi"), "#!/bin/sh\nexec sleep 60\n").unwrap();
-        std::fs::set_permissions(d.join("fake-pixi"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(d.join("fake-pixi"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
         let rel = d.join("releases/r");
         std::fs::create_dir_all(&rel).unwrap();
-        std::fs::write(rel.join("pixi.toml"), "[tool.rii]\nentrypoint = [\"true\"]\ninstall-timeout-seconds = 1\n").unwrap();
+        std::fs::write(
+            rel.join("pixi.toml"),
+            "[tool.rii]\nentrypoint = [\"true\"]\ninstall-timeout-seconds = 1\n",
+        )
+        .unwrap();
         std::fs::write(rel.join("pixi.lock"), "").unwrap();
         let t0 = Instant::now();
         let err = app.prepare("r").await.expect_err("the install never ends");
-        assert!(format!("{err:#}").contains("install-timeout-seconds = 1"), "{err:#}");
+        assert!(
+            format!("{err:#}").contains("install-timeout-seconds = 1"),
+            "{err:#}"
+        );
         assert!(t0.elapsed() < Duration::from_secs(20), "{:?}", t0.elapsed());
         stop_and_clean(&app, &d).await;
     }
@@ -2235,7 +3250,10 @@ mod tests {
         app.prune_stored("r0");
         let left = app.releases_on_disk();
         assert_eq!(left.len(), app.cfg.keep * 2, "{left:?}");
-        assert!(left.contains(&"r0".to_string()), "the release just stored stays: {left:?}");
+        assert!(
+            left.contains(&"r0".to_string()),
+            "the release just stored stays: {left:?}"
+        );
         stop_and_clean(&app, &d).await;
     }
 
@@ -2243,13 +3261,30 @@ mod tests {
     async fn run_log_is_rotated_instead_of_growing_forever() {
         let d = std::env::temp_dir().join(format!("rii-agent-log-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
-        let cfg = AgentCfg { name: "d".into(), kind: Kind::Drone, root: d.clone(), tls: rii_tls::testing::tls("d"), index: 1, keep: 3, hubs: vec![], pixi: "pixi".into(), reconcile_ms: 0, operator_keys: vec![], fleet: "fleet".into(), enrolled: Default::default() };
+        let cfg = AgentCfg {
+            name: "d".into(),
+            kind: Kind::Drone,
+            root: d.clone(),
+            tls: rii_tls::testing::tls("d"),
+            index: 1,
+            keep: 3,
+            hubs: vec![],
+            pixi: "pixi".into(),
+            reconcile_ms: 0,
+            operator_keys: vec![],
+            fleet: "fleet".into(),
+            enrolled: Default::default(),
+        };
         let (_, app) = build(cfg).unwrap();
         let line = "x".repeat(1023);
         for _ in 0..(RUN_LOG_MAX / 1024 + 10) {
             app.say(line.clone()).await;
         }
-        let size = |f: &str| std::fs::metadata(d.join("work").join(f)).map(|m| m.len()).unwrap_or(0);
+        let size = |f: &str| {
+            std::fs::metadata(d.join("work").join(f))
+                .map(|m| m.len())
+                .unwrap_or(0)
+        };
         assert!(size("run.log.1") >= RUN_LOG_MAX, "the full log moved aside");
         assert!(size("run.log") < RUN_LOG_MAX / 2, "and a fresh one started");
         let _ = std::fs::remove_dir_all(&d);
@@ -2261,10 +3296,25 @@ mod tests {
         let started = proc_started(me).expect("ps knows this process");
         // SAFETY: getpgid takes one integer and touches no memory.
         let pgid = unsafe { libc::getpgid(me) };
-        let real = PayloadPid { pid: me, pgid, started: started.clone(), release: "r".into(), stop_timeout: 1 };
+        let real = PayloadPid {
+            pid: me,
+            pgid,
+            started: started.clone(),
+            release: "r".into(),
+            stop_timeout: 1,
+        };
         assert!(is_same_process(&real));
-        assert!(!is_same_process(&PayloadPid { started: "Thu Jan  1 00:00:00 1970".into(), ..real.clone() }), "same pid, other start time");
-        assert!(!is_same_process(&PayloadPid { pid: 0, ..real }), "pid 0 is never a payload");
+        assert!(
+            !is_same_process(&PayloadPid {
+                started: "Thu Jan  1 00:00:00 1970".into(),
+                ..real.clone()
+            }),
+            "same pid, other start time"
+        );
+        assert!(
+            !is_same_process(&PayloadPid { pid: 0, ..real }),
+            "pid 0 is never a payload"
+        );
     }
 
     #[test]
@@ -2272,18 +3322,40 @@ mod tests {
         let ok = |s: &str| pad_says(Ok(s.to_string()));
         assert!(ok("1") && ok("1\n"), "the payload says it is docked");
         assert!(!ok("0") && !ok("0\n"), "the payload says it flies");
-        assert!(!ok(""), "an empty file (a write that was cut) is unknown, and unknown is not landed");
-        assert!(!ok("garbage") && !ok("10") && !ok("01"), "so is anything else");
-        assert!(pad_says(Err(std::io::ErrorKind::NotFound.into())), "no file: a payload with no pad counts as docked");
-        assert!(!pad_says(Err(std::io::ErrorKind::PermissionDenied.into())), "a file that cannot be read is unknown too");
+        assert!(
+            !ok(""),
+            "an empty file (a write that was cut) is unknown, and unknown is not landed"
+        );
+        assert!(
+            !ok("garbage") && !ok("10") && !ok("01"),
+            "so is anything else"
+        );
+        assert!(
+            pad_says(Err(std::io::ErrorKind::NotFound.into())),
+            "no file: a payload with no pad counts as docked"
+        );
+        assert!(
+            !pad_says(Err(std::io::ErrorKind::PermissionDenied.into())),
+            "a file that cannot be read is unknown too"
+        );
     }
 
     #[test]
     fn a_hub_address_takes_the_name_as_one_path_segment() {
         let u = |base: &str, id: &str| cache_url(base, "models", id).map(|u| u.to_string());
-        assert_eq!(u("http://h:1", "ab-yolo+v2.onnx").as_deref(), Some("http://h:1/cache/models/ab-yolo+v2.onnx"));
-        assert_eq!(u("http://h:1/", "a b?x#y%z").as_deref(), Some("http://h:1/cache/models/a%20b%3Fx%23y%25z"), "what is not a name is encoded, never read as address");
-        assert_eq!(u("http://h:1/base", "a/b").as_deref(), Some("http://h:1/base/cache/models/a%2Fb"));
+        assert_eq!(
+            u("http://h:1", "ab-yolo+v2.onnx").as_deref(),
+            Some("http://h:1/cache/models/ab-yolo+v2.onnx")
+        );
+        assert_eq!(
+            u("http://h:1/", "a b?x#y%z").as_deref(),
+            Some("http://h:1/cache/models/a%20b%3Fx%23y%25z"),
+            "what is not a name is encoded, never read as address"
+        );
+        assert_eq!(
+            u("http://h:1/base", "a/b").as_deref(),
+            Some("http://h:1/base/cache/models/a%2Fb")
+        );
         assert_eq!(u("not a url", "a"), None);
     }
 
@@ -2296,7 +3368,12 @@ mod tests {
 
     /// A record that a drone of fleet `fleet` accepts as its own and still counts as alive.
     fn live() -> Desired {
-        Desired { fleet: "fleet".into(), set_at: now(), expires_at: now() + 3600.0, ..Default::default() }
+        Desired {
+            fleet: "fleet".into(),
+            set_at: now(),
+            expires_at: now() + 3600.0,
+            ..Default::default()
+        }
     }
 
     /// What the operator would have signed, as a hub stores it.
@@ -2308,7 +3385,20 @@ mod tests {
         let d = std::env::temp_dir().join(format!("rii-agent-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let cfg = AgentCfg { name: "d".into(), kind, root: d.clone(), tls: rii_tls::testing::tls("d"), index: 1, keep: 3, hubs, pixi: d.join("fake-pixi"), reconcile_ms: 0, operator_keys: vec![test_operator().public_hex()], fleet: "fleet".into(), enrolled: Default::default() };
+        let cfg = AgentCfg {
+            name: "d".into(),
+            kind,
+            root: d.clone(),
+            tls: rii_tls::testing::tls("d"),
+            index: 1,
+            keep: 3,
+            hubs,
+            pixi: d.join("fake-pixi"),
+            reconcile_ms: 0,
+            operator_keys: vec![test_operator().public_hex()],
+            fleet: "fleet".into(),
+            enrolled: Default::default(),
+        };
         let (_, app) = build(cfg).unwrap();
         (d, app)
     }
@@ -2356,9 +3446,14 @@ esac
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         let root = path.parent().unwrap();
-        let log = std::fs::read_to_string(root.join("work/run.log")).or_else(|_| std::fs::read_to_string(root.join("run.log"))).unwrap_or_default();
+        let log = std::fs::read_to_string(root.join("work/run.log"))
+            .or_else(|_| std::fs::read_to_string(root.join("run.log")))
+            .unwrap_or_default();
         let rs = std::fs::read_to_string(root.join("reconcile.json")).unwrap_or_default();
-        panic!("{} never appeared; log: {log}; reconcile: {rs}", path.display());
+        panic!(
+            "{} never appeared; log: {log}; reconcile: {rs}",
+            path.display()
+        );
     }
 
     #[tokio::test]
@@ -2367,36 +3462,89 @@ esac
         fake_pixi(&d);
         let (a_bytes, a) = sleeper(&d, "a", false);
         let (b_bytes, b) = sleeper(&d, "b", true);
-        let _ = install_release(&app, &a_bytes, a.clone(), &rii_proto::sha256_hex(&a_bytes), true, false).await.map_err(|e| e.1).unwrap();
+        let _ = install_release(
+            &app,
+            &a_bytes,
+            a.clone(),
+            &rii_proto::sha256_hex(&a_bytes),
+            true,
+            false,
+        )
+        .await
+        .map_err(|e| e.1)
+        .unwrap();
         std::fs::write(app.work().join("docked"), "1").unwrap();
         let st = app.state().await;
-        assert!(st.running && st.docked, "release a runs, and sits on the pad");
+        assert!(
+            st.running && st.docked,
+            "release a runs, and sits on the pad"
+        );
         // The new release's environment takes its time; meanwhile the drone takes off.
         let job = tokio::spawn({
             let (app, bytes, id) = (app.clone(), b_bytes.clone(), b.clone());
-            async move { install_release(&app, &bytes, id, &rii_proto::sha256_hex(&bytes), true, true).await.map(|_| ()) }
+            async move {
+                install_release(&app, &bytes, id, &rii_proto::sha256_hex(&bytes), true, true)
+                    .await
+                    .map(|_| ())
+            }
         });
         wait_for(&d.join("install-started")).await;
         std::fs::write(app.work().join("docked"), "0").unwrap();
         std::fs::write(d.join("go"), "").unwrap();
-        let err = job.await.unwrap().expect_err("the switch is refused: it is flying");
-        assert_eq!(err.0, StatusCode::CONFLICT, "a 409 is what the reconcile loop retries");
+        let err = job
+            .await
+            .unwrap()
+            .expect_err("the switch is refused: it is flying");
+        assert_eq!(
+            err.0,
+            StatusCode::CONFLICT,
+            "a 409 is what the reconcile loop retries"
+        );
         assert!(err.1.starts_with(AIRBORNE), "{}", err.1);
         let st = app.state().await;
-        assert_eq!(st.release.as_deref(), Some(a.as_str()), "the flying payload was not touched");
+        assert_eq!(
+            st.release.as_deref(),
+            Some(a.as_str()),
+            "the flying payload was not touched"
+        );
         assert!(st.running);
-        assert!(d.join("releases").join(&b).join(ENV_RECORD).exists(), "its environment stays recorded: the retry costs no pixi call");
+        assert!(
+            d.join("releases").join(&b).join(ENV_RECORD).exists(),
+            "its environment stays recorded: the retry costs no pixi call"
+        );
         // Back on the pad: the same call goes through, from the record.
         std::fs::write(app.work().join("docked"), "1").unwrap();
-        let _ = install_release(&app, &b_bytes, b.clone(), &rii_proto::sha256_hex(&b_bytes), true, true).await.map_err(|e| e.1).unwrap();
+        let _ = install_release(
+            &app,
+            &b_bytes,
+            b.clone(),
+            &rii_proto::sha256_hex(&b_bytes),
+            true,
+            true,
+        )
+        .await
+        .map_err(|e| e.1)
+        .unwrap();
         assert_eq!(app.state().await.release.as_deref(), Some(b.as_str()));
         // The way back is held to the pad in the same way, unless the operator asks for it himself.
         std::fs::write(app.work().join("docked"), "0").unwrap();
-        let err = do_rollback(&app, Some(a.clone()), true).await.expect_err("airborne");
-        assert!(err.0 == StatusCode::CONFLICT && err.1.starts_with(AIRBORNE), "{err:?}");
+        let err = do_rollback(&app, Some(a.clone()), true)
+            .await
+            .expect_err("airborne");
+        assert!(
+            err.0 == StatusCode::CONFLICT && err.1.starts_with(AIRBORNE),
+            "{err:?}"
+        );
         assert_eq!(app.state().await.release.as_deref(), Some(b.as_str()));
-        do_rollback(&app, Some(a.clone()), false).await.map_err(|e| e.1).unwrap();
-        assert_eq!(app.state().await.release.as_deref(), Some(a.as_str()), "the operator's own rollback is not held to the pad");
+        do_rollback(&app, Some(a.clone()), false)
+            .await
+            .map_err(|e| e.1)
+            .unwrap();
+        assert_eq!(
+            app.state().await.release.as_deref(),
+            Some(a.as_str()),
+            "the operator's own rollback is not held to the pad"
+        );
         let mut inner = app.inner.lock().await;
         app.stop(&mut inner).await;
         drop(inner);
@@ -2414,7 +3562,10 @@ esac
         unpack(&bytes, &dir).unwrap();
         let err = app.prepare(&id).await.expect_err("shell-hook fails");
         assert!(err.to_string().contains("shell-hook failed"), "{err}");
-        assert!(!dir.join(".pixi").exists(), "the installed environment is not left behind");
+        assert!(
+            !dir.join(".pixi").exists(),
+            "the installed environment is not left behind"
+        );
         assert!(!dir.join(ENV_RECORD).exists());
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -2423,13 +3574,37 @@ esac
     async fn a_hub_caches_a_release_again_when_it_is_given_one_it_has_already_unpacked() {
         let (d, app) = test_app("hubcache", Kind::Hub, vec![]);
         let (bytes, id) = sleeper(&d, "h", false);
-        let _ = install_release(&app, &bytes, id.clone(), &rii_proto::sha256_hex(&bytes), false, false).await.map_err(|e| e.1).unwrap();
+        let _ = install_release(
+            &app,
+            &bytes,
+            id.clone(),
+            &rii_proto::sha256_hex(&bytes),
+            false,
+            false,
+        )
+        .await
+        .map_err(|e| e.1)
+        .unwrap();
         let cached = app.cache_dir("releases").join(&id);
         assert_eq!(std::fs::read(&cached).unwrap(), bytes);
         // The cache evicted it while the unpacked folder stayed (or a crash came between the two).
         std::fs::remove_file(&cached).unwrap();
-        let _ = install_release(&app, &bytes, id.clone(), &rii_proto::sha256_hex(&bytes), false, false).await.map_err(|e| e.1).unwrap();
-        assert_eq!(std::fs::read(&cached).unwrap(), bytes, "what a hub says it holds is what a drone can fetch");
+        let _ = install_release(
+            &app,
+            &bytes,
+            id.clone(),
+            &rii_proto::sha256_hex(&bytes),
+            false,
+            false,
+        )
+        .await
+        .map_err(|e| e.1)
+        .unwrap();
+        assert_eq!(
+            std::fs::read(&cached).unwrap(),
+            bytes,
+            "what a hub says it holds is what a drone can fetch"
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -2473,18 +3648,52 @@ esac
     }
 
     #[tokio::test]
-    async fn a_release_archive_that_leaves_its_folder_is_refused_with_400_and_leaves_nothing_on_the_device() {
+    async fn a_release_archive_that_leaves_its_folder_is_refused_with_400_and_leaves_nothing_on_the_device(
+    ) {
         let (d, app) = test_app("hostilerel", Kind::Drone, vec![]);
         let before = tree(&d);
         // The name goes one folder up; the name is an absolute path; a symlink points out of the folder.
-        for (what, bytes) in [("a name with ..", tar_of_one("../x", b'0', "", b"x")), ("an absolute name", tar_of_one("/rii-hostile/x", b'0', "", b"x")), ("a symlink to outside", tar_of_one("link", b'2', "../../elsewhere", b""))] {
+        for (what, bytes) in [
+            ("a name with ..", tar_of_one("../x", b'0', "", b"x")),
+            (
+                "an absolute name",
+                tar_of_one("/rii-hostile/x", b'0', "", b"x"),
+            ),
+            (
+                "a symlink to outside",
+                tar_of_one("link", b'2', "../../elsewhere", b""),
+            ),
+        ] {
             let id = hash_id(&bytes);
-            let err = install_release(&app, &bytes, id.clone(), &rii_proto::sha256_hex(&bytes), false, false).await.map(|_| ()).expect_err(what);
+            let err = install_release(
+                &app,
+                &bytes,
+                id.clone(),
+                &rii_proto::sha256_hex(&bytes),
+                false,
+                false,
+            )
+            .await
+            .map(|_| ())
+            .expect_err(what);
             assert_eq!(err.0, StatusCode::BAD_REQUEST, "{what}: {}", err.1);
             assert!(err.1.contains("refused"), "{what}: {}", err.1);
-            assert!(!d.join("releases").join(&id).exists(), "{what}: no release folder");
-            assert_eq!(tree(&d).into_iter().filter(|p| !before.contains(p) && p != "releases").collect::<Vec<_>>(), Vec::<String>::new(), "{what}: nothing else was written, in or next to the releases folder");
-            assert!(!app.cache_dir("releases").join(&id).exists(), "{what}: not kept in the cache either");
+            assert!(
+                !d.join("releases").join(&id).exists(),
+                "{what}: no release folder"
+            );
+            assert_eq!(
+                tree(&d)
+                    .into_iter()
+                    .filter(|p| !before.contains(p) && p != "releases")
+                    .collect::<Vec<_>>(),
+                Vec::<String>::new(),
+                "{what}: nothing else was written, in or next to the releases folder"
+            );
+            assert!(
+                !app.cache_dir("releases").join(&id).exists(),
+                "{what}: not kept in the cache either"
+            );
         }
         stop_and_clean(&app, &d).await;
     }
@@ -2512,27 +3721,60 @@ esac
     #[tokio::test]
     async fn a_line_that_is_not_utf8_does_not_stop_the_reading_of_the_payloads_output() {
         let (d, app) = test_app("pump", Kind::Drone, vec![]);
-        app.clone().pump_output("out", &b"a\xffb\nnext\r\nlast without a newline"[..]).await;
+        app.clone()
+            .pump_output("out", &b"a\xffb\nnext\r\nlast without a newline"[..])
+            .await;
         app.clone().pump_output("err", &b"oops\xc3\n"[..]).await;
         let log = std::fs::read_to_string(app.work().join("run.log")).unwrap();
         let lines: Vec<&str> = log.lines().collect();
-        assert_eq!(lines, vec!["a\u{fffd}b", "next", "last without a newline", "[stderr] oops\u{fffd}"], "{log:?}");
+        assert_eq!(
+            lines,
+            vec![
+                "a\u{fffd}b",
+                "next",
+                "last without a newline",
+                "[stderr] oops\u{fffd}"
+            ],
+            "{log:?}"
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 
     #[tokio::test]
     async fn a_hub_that_stays_down_is_said_once_not_on_every_tick() {
-        let dead = HubRef { name: "home".into(), url: "http://127.0.0.1:1".into() };
+        let dead = HubRef {
+            name: "home".into(),
+            url: "http://127.0.0.1:1".into(),
+        };
         let (d, app) = test_app("down", Kind::Drone, vec![dead]);
         for _ in 0..4 {
-            assert!(app.fetch("releases", "0123456789abcdef", &"0".repeat(64)).await.is_err());
+            assert!(app
+                .fetch("releases", "0123456789abcdef", &"0".repeat(64))
+                .await
+                .is_err());
         }
         let log = std::fs::read_to_string(app.work().join("run.log")).unwrap();
         assert_eq!(log.matches("did not serve it").count(), 1, "{log}");
-        assert_eq!(app.events.locked().0.iter().filter(|e| e.contains("release.fetch_failed")).count(), 1);
+        assert_eq!(
+            app.events
+                .locked()
+                .0
+                .iter()
+                .filter(|e| e.contains("release.fetch_failed"))
+                .count(),
+            1
+        );
         // Another reason is news again.
-        app.fetch("releases", "fedcba9876543210", &"0".repeat(64)).await.unwrap_err();
-        assert_eq!(std::fs::read_to_string(app.work().join("run.log")).unwrap().matches("did not serve it").count(), 2);
+        app.fetch("releases", "fedcba9876543210", &"0".repeat(64))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            std::fs::read_to_string(app.work().join("run.log"))
+                .unwrap()
+                .matches("did not serve it")
+                .count(),
+            2
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -2544,13 +3786,32 @@ esac
         let p = d.join("history.json");
         let pr = &p;
         std::thread::scope(|s| {
-            let hs: Vec<_> = (0..8).map(|i| s.spawn(move || (0..50).try_for_each(|_| write_atomic(pr, format!("[\"writer {i}\"]").as_bytes())))).collect();
+            let hs: Vec<_> = (0..8)
+                .map(|i| {
+                    s.spawn(move || {
+                        (0..50).try_for_each(|_| {
+                            write_atomic(pr, format!("[\"writer {i}\"]").as_bytes())
+                        })
+                    })
+                })
+                .collect();
             for h in hs {
-                h.join().unwrap().expect("no writer fails because another one took its temp file");
+                h.join()
+                    .unwrap()
+                    .expect("no writer fails because another one took its temp file");
             }
         });
-        assert!(std::fs::read_to_string(&p).unwrap().starts_with("[\"writer "), "one whole version");
-        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1, "no temp file is left");
+        assert!(
+            std::fs::read_to_string(&p)
+                .unwrap()
+                .starts_with("[\"writer "),
+            "one whole version"
+        );
+        assert_eq!(
+            std::fs::read_dir(&d).unwrap().count(),
+            1,
+            "no temp file is left"
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -2562,11 +3823,31 @@ esac
         std::fs::create_dir_all(&p).unwrap();
         std::fs::write(p.join("pixi.toml"), "[tool.rii]\nentrypoint = [\"sh\", \"-c\", \"sleep 60 # huge\"]\nstop-timeout-seconds = 9223372036854775807\n").unwrap();
         let (bytes, id) = rii_proto::pack(&p).unwrap();
-        let _ = install_release(&app, &bytes, id, &rii_proto::sha256_hex(&bytes), true, false).await.map_err(|e| e.1).unwrap();
-        let waited = app.inner.lock().await.running.as_ref().map(|r| r.stop_timeout);
+        let _ = install_release(
+            &app,
+            &bytes,
+            id,
+            &rii_proto::sha256_hex(&bytes),
+            true,
+            false,
+        )
+        .await
+        .map_err(|e| e.1)
+        .unwrap();
+        let waited = app
+            .inner
+            .lock()
+            .await
+            .running
+            .as_ref()
+            .map(|r| r.stop_timeout);
         assert_eq!(waited, Some(60), "the grace is capped (docs/interfaces.md)");
-        let pidrec: PayloadPid = serde_json::from_str(&std::fs::read_to_string(d.join(PAYLOAD_PID)).unwrap()).unwrap();
-        assert_eq!(pidrec.stop_timeout, 60, "an agent that finds the payload after a restart reads the capped value");
+        let pidrec: PayloadPid =
+            serde_json::from_str(&std::fs::read_to_string(d.join(PAYLOAD_PID)).unwrap()).unwrap();
+        assert_eq!(
+            pidrec.stop_timeout, 60,
+            "an agent that finds the payload after a restart reads the capped value"
+        );
         let mut inner = app.inner.lock().await;
         app.stop(&mut inner).await;
         drop(inner);
@@ -2583,7 +3864,17 @@ esac
         // A payload that ignores SIGTERM: only SIGKILL after the grace ends it.
         std::fs::write(p.join("pixi.toml"), "[tool.rii]\nentrypoint = [\"sh\", \"-c\", \"trap '' TERM; while true; do sleep 1; done\"]\nstop-timeout-seconds = 3\n").unwrap();
         let (bytes, id) = rii_proto::pack(&p).unwrap();
-        let _ = install_release(&app, &bytes, id, &rii_proto::sha256_hex(&bytes), true, false).await.map_err(|e| e.1).unwrap();
+        let _ = install_release(
+            &app,
+            &bytes,
+            id,
+            &rii_proto::sha256_hex(&bytes),
+            true,
+            false,
+        )
+        .await
+        .map_err(|e| e.1)
+        .unwrap();
         assert!(app.state().await.running);
 
         let stopper = tokio::spawn({
@@ -2595,21 +3886,44 @@ esac
         });
         // Let the stop take the lock and send SIGTERM; the payload ignores it for the next 3 s.
         tokio::time::sleep(Duration::from_millis(400)).await;
-        assert!(!stopper.is_finished(), "the stop is still waiting for the payload");
+        assert!(
+            !stopper.is_finished(),
+            "the stop is still waiting for the payload"
+        );
         let began = Instant::now();
-        let st = tokio::time::timeout(Duration::from_secs(1), app.state()).await.expect("GET /state waited for the stop to end");
-        assert!(st.running, "the payload that has not left yet is still shown as running");
-        let report = tokio::time::timeout(Duration::from_secs(1), get_system(State(app.clone()), Query(SystemQ { packages: Some(false) })))
+        let st = tokio::time::timeout(Duration::from_secs(1), app.state())
             .await
-            .expect("GET /system waited for the stop to end")
-            .map_err(|e| e.1)
-            .unwrap();
+            .expect("GET /state waited for the stop to end");
+        assert!(
+            st.running,
+            "the payload that has not left yet is still shown as running"
+        );
+        let report = tokio::time::timeout(
+            Duration::from_secs(1),
+            get_system(
+                State(app.clone()),
+                Query(SystemQ {
+                    packages: Some(false),
+                }),
+            ),
+        )
+        .await
+        .expect("GET /system waited for the stop to end")
+        .map_err(|e| e.1)
+        .unwrap();
         assert!(report.0.process.running, "and so does the system report");
-        assert!(began.elapsed() < Duration::from_secs(2), "both answered in {:?}", began.elapsed());
+        assert!(
+            began.elapsed() < Duration::from_secs(2),
+            "both answered in {:?}",
+            began.elapsed()
+        );
 
         stopper.await.unwrap();
         let st = app.state().await;
-        assert!(!st.running && st.docked, "once the payload is gone the state says so: {st:?}");
+        assert!(
+            !st.running && st.docked,
+            "once the payload is gone the state says so: {st:?}"
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -2621,19 +3935,49 @@ esac
             std::fs::create_dir_all(d.join(sub)).unwrap();
         }
         // What write_atomic leaves when the agent dies between the temp file and the rename ...
-        let left = ["history.json.4242-0.tmp", "work/scenario.json.4242-7.tmp", "cache/releases/0123456789abcdef.31-2.tmp", "desired/d1.json.4242-1.tmp"];
+        let left = [
+            "history.json.4242-0.tmp",
+            "work/scenario.json.4242-7.tmp",
+            "cache/releases/0123456789abcdef.31-2.tmp",
+            "desired/d1.json.4242-1.tmp",
+        ];
         // ... and what is not its: the payload's own temp file, other names that end in .tmp, a real file.
-        let keep = ["work/health.json.tmp", "work/docked.tmp", "notes.tmp", "history.json", "x.1-2.json"];
+        let keep = [
+            "work/health.json.tmp",
+            "work/docked.tmp",
+            "notes.tmp",
+            "history.json",
+            "x.1-2.json",
+        ];
         for f in left.iter().chain(&keep) {
             std::fs::write(d.join(f), "x").unwrap();
         }
-        let cfg = AgentCfg { name: "d".into(), kind: Kind::Drone, root: d.clone(), tls: rii_tls::testing::tls("d"), index: 1, keep: 3, hubs: vec![], pixi: "pixi".into(), reconcile_ms: 0, operator_keys: vec![], fleet: "fleet".into(), enrolled: Default::default() };
+        let cfg = AgentCfg {
+            name: "d".into(),
+            kind: Kind::Drone,
+            root: d.clone(),
+            tls: rii_tls::testing::tls("d"),
+            index: 1,
+            keep: 3,
+            hubs: vec![],
+            pixi: "pixi".into(),
+            reconcile_ms: 0,
+            operator_keys: vec![],
+            fleet: "fleet".into(),
+            enrolled: Default::default(),
+        };
         let (_, _app) = build(cfg).unwrap();
         for f in left {
-            assert!(!d.join(f).exists(), "{f} is a leftover of a crash and is removed");
+            assert!(
+                !d.join(f).exists(),
+                "{f} is a leftover of a crash and is removed"
+            );
         }
         for f in keep {
-            assert!(d.join(f).exists(), "{f} is not the agent's temp file and stays");
+            assert!(
+                d.join(f).exists(),
+                "{f} is not the agent's temp file and stays"
+            );
         }
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -2650,30 +3994,78 @@ esac
 
     /// The gate of a record: the landing charge must be at least 0.18.
     fn charge_gate() -> rii_proto::Gate {
-        rii_proto::Gate { bounds: [("min_landing_charge".to_string(), rii_proto::Bound { min: Some(0.18), max: None })].into(), require: vec!["min_landing_charge".into()], ..Default::default() }
+        rii_proto::Gate {
+            bounds: [(
+                "min_landing_charge".to_string(),
+                rii_proto::Bound {
+                    min: Some(0.18),
+                    max: None,
+                },
+            )]
+            .into(),
+            require: vec!["min_landing_charge".into()],
+            ..Default::default()
+        }
     }
 
     #[tokio::test]
     async fn the_way_back_is_written_down_before_the_switch_not_after_it() {
         // A real hub holds the new release and the record; the drone's reconcile step is run by hand.
-        let hub_root = std::env::temp_dir().join(format!("rii-agent-wayback-hub-{}", std::process::id()));
+        let hub_root =
+            std::env::temp_dir().join(format!("rii-agent-wayback-hub-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&hub_root);
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("https://{}", l.local_addr().unwrap());
-        let hub_cfg = AgentCfg { name: "hub".into(), kind: Kind::Hub, root: hub_root.clone(), tls: rii_tls::testing::tls("hub"), index: 0, keep: 3, hubs: vec![], pixi: "pixi".into(), reconcile_ms: 0, operator_keys: vec![], fleet: "fleet".into(), enrolled: Default::default() };
+        let hub_cfg = AgentCfg {
+            name: "hub".into(),
+            kind: Kind::Hub,
+            root: hub_root.clone(),
+            tls: rii_tls::testing::tls("hub"),
+            index: 0,
+            keep: 3,
+            hubs: vec![],
+            pixi: "pixi".into(),
+            reconcile_ms: 0,
+            operator_keys: vec![],
+            fleet: "fleet".into(),
+            enrolled: Default::default(),
+        };
         tokio::spawn(async move { serve(l, hub_cfg).await.unwrap() });
-        let (d, app) = test_app("wayback", Kind::Drone, vec![HubRef { name: "hub".into(), url }]);
+        let (d, app) = test_app(
+            "wayback",
+            Kind::Drone,
+            vec![HubRef {
+                name: "hub".into(),
+                url,
+            }],
+        );
         // The agent's start-up task looks at the disk when it first gets to run: let it, before releases are put there.
         tokio::task::yield_now().await;
         fake_pixi(&d);
         let (a_bytes, a) = sleeper(&d, "a", false);
         let (b_bytes, b) = sleeper(&d, "b", true); // a lock: its environment is made by `fake-pixi install`, which waits for <root>/go
-        let _ = install_release(&app, &a_bytes, a.clone(), &rii_proto::sha256_hex(&a_bytes), true, false).await.map_err(|e| e.1).unwrap();
+        let _ = install_release(
+            &app,
+            &a_bytes,
+            a.clone(),
+            &rii_proto::sha256_hex(&a_bytes),
+            true,
+            false,
+        )
+        .await
+        .map_err(|e| e.1)
+        .unwrap();
         std::fs::write(app.work().join("docked"), "1").unwrap();
         std::fs::create_dir_all(hub_root.join("cache/releases")).unwrap();
         std::fs::create_dir_all(hub_root.join("desired")).unwrap();
         std::fs::write(hub_root.join("cache/releases").join(&b), &b_bytes).unwrap();
-        let want = Desired { device: "d".into(), generation: 2, release: Some(b.clone()), release_sha256: Some(rii_proto::sha256_hex(&b_bytes)), ..live() };
+        let want = Desired {
+            device: "d".into(),
+            generation: 2,
+            release: Some(b.clone()),
+            release_sha256: Some(rii_proto::sha256_hex(&b_bytes)),
+            ..live()
+        };
         std::fs::write(hub_root.join("desired/d.json"), signed_text(&want)).unwrap();
 
         let tick = tokio::spawn({
@@ -2682,14 +4074,29 @@ esac
         });
         // The environment of the new release is being made: nothing is switched yet, and the way back is on the disk already.
         wait_for(&d.join("install-started")).await;
-        let on_disk: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(d.join("reconcile.json")).unwrap()).unwrap();
+        let on_disk: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(d.join("reconcile.json")).unwrap())
+                .unwrap();
         assert_eq!(on_disk["attempt"], 2, "{on_disk}");
         assert_eq!(on_disk["prev_release"], a.as_str(), "{on_disk}");
-        assert_eq!(on_disk["switching"], true, "a restart can tell that this switch was under way: {on_disk}");
+        assert_eq!(
+            on_disk["switching"], true,
+            "a restart can tell that this switch was under way: {on_disk}"
+        );
         std::fs::write(d.join("go"), "").unwrap();
         tick.await.unwrap();
-        let on_disk: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(d.join("reconcile.json")).unwrap()).unwrap();
-        assert_eq!((on_disk["phase"].as_str(), on_disk["handled"].as_u64(), on_disk["switching"].as_bool()), (Some("settling"), Some(2), Some(false)), "{on_disk}");
+        let on_disk: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(d.join("reconcile.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            (
+                on_disk["phase"].as_str(),
+                on_disk["handled"].as_u64(),
+                on_disk["switching"].as_bool()
+            ),
+            (Some("settling"), Some(2), Some(false)),
+            "{on_disk}"
+        );
         assert_eq!(app.state().await.release.as_deref(), Some(b.as_str()));
         let mut inner = app.inner.lock().await;
         app.stop(&mut inner).await;
@@ -2704,13 +4111,39 @@ esac
         fake_pixi(&d);
         let (a_bytes, a) = sleeper(&d, "a", false);
         let (b_bytes, b) = reporter(&d, "b", "0.05"); // lands with too little charge
-        let _ = install_release(&app, &a_bytes, a.clone(), &rii_proto::sha256_hex(&a_bytes), true, false).await.map_err(|e| e.1).unwrap();
-        let _ = install_release(&app, &b_bytes, b.clone(), &rii_proto::sha256_hex(&b_bytes), true, false).await.map_err(|e| e.1).unwrap();
+        let _ = install_release(
+            &app,
+            &a_bytes,
+            a.clone(),
+            &rii_proto::sha256_hex(&a_bytes),
+            true,
+            false,
+        )
+        .await
+        .map_err(|e| e.1)
+        .unwrap();
+        let _ = install_release(
+            &app,
+            &b_bytes,
+            b.clone(),
+            &rii_proto::sha256_hex(&b_bytes),
+            true,
+            false,
+        )
+        .await
+        .map_err(|e| e.1)
+        .unwrap();
         std::fs::write(app.work().join("docked"), "1").unwrap();
         wait_for(&app.work().join("health.json")).await;
         // What the agent left on the disk when it died right after it wrote history.json (b is current, a is the way back)
         // and before it could write down that the switch was done.
-        let want = Desired { device: "d".into(), generation: 2, release: Some(b.clone()), gate: Some(charge_gate()), ..live() };
+        let want = Desired {
+            device: "d".into(),
+            generation: 2,
+            release: Some(b.clone()),
+            gate: Some(charge_gate()),
+            ..live()
+        };
         let left = serde_json::json!({"seen": want, "handled": 1, "phase": "converged", "attempt": 2, "prev_release": a, "switching": true});
         std::fs::write(d.join("reconcile.json"), left.to_string()).unwrap();
         for _ in 0..40 {
@@ -2720,10 +4153,22 @@ esac
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        assert_eq!(app.state().await.release.as_deref(), Some(a.as_str()), "the release nobody judged was judged, found red, and left");
-        let rs: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(d.join("reconcile.json")).unwrap()).unwrap();
+        assert_eq!(
+            app.state().await.release.as_deref(),
+            Some(a.as_str()),
+            "the release nobody judged was judged, found red, and left"
+        );
+        let rs: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(d.join("reconcile.json")).unwrap())
+                .unwrap();
         assert_eq!(rs["phase"], "self-rollback", "{rs}");
-        assert!(rs["reason"].as_str().unwrap().contains("min_landing_charge"), "{rs}");
+        assert!(
+            rs["reason"]
+                .as_str()
+                .unwrap()
+                .contains("min_landing_charge"),
+            "{rs}"
+        );
         let mut inner = app.inner.lock().await;
         app.stop(&mut inner).await;
         drop(inner);
@@ -2732,16 +4177,47 @@ esac
 
     /// A drone on release `b` (a `reporter` of `charge`) with the way back `a`, and the progress file of an agent
     /// that switched to `b` for generation 2 and is settling it. `gate` is the record's gate as JSON.
-    async fn settling_on_b(tag: &str, charge: &str, gate: serde_json::Value, switched_ago: f64) -> (PathBuf, App, String, String) {
+    async fn settling_on_b(
+        tag: &str,
+        charge: &str,
+        gate: serde_json::Value,
+        switched_ago: f64,
+    ) -> (PathBuf, App, String, String) {
         let (d, app) = test_app(tag, Kind::Drone, vec![]);
         fake_pixi(&d);
         let (a_bytes, a) = sleeper(&d, "a", false);
         let (b_bytes, b) = reporter(&d, "b", charge);
-        let _ = install_release(&app, &a_bytes, a.clone(), &rii_proto::sha256_hex(&a_bytes), true, false).await.map_err(|e| e.1).unwrap();
-        let _ = install_release(&app, &b_bytes, b.clone(), &rii_proto::sha256_hex(&b_bytes), true, false).await.map_err(|e| e.1).unwrap();
+        let _ = install_release(
+            &app,
+            &a_bytes,
+            a.clone(),
+            &rii_proto::sha256_hex(&a_bytes),
+            true,
+            false,
+        )
+        .await
+        .map_err(|e| e.1)
+        .unwrap();
+        let _ = install_release(
+            &app,
+            &b_bytes,
+            b.clone(),
+            &rii_proto::sha256_hex(&b_bytes),
+            true,
+            false,
+        )
+        .await
+        .map_err(|e| e.1)
+        .unwrap();
         std::fs::write(app.work().join("docked"), "1").unwrap();
         wait_for(&app.work().join("health.json")).await;
-        let mut want = serde_json::to_value(Desired { device: "d".into(), generation: 2, release: Some(b.clone()), ..live() }).unwrap();
+        let mut want = serde_json::to_value(Desired {
+            device: "d".into(),
+            generation: 2,
+            release: Some(b.clone()),
+            ..live()
+        })
+        .unwrap();
         want["gate"] = gate;
         let left = serde_json::json!({"seen": want, "handled": 2, "phase": "settling", "attempt": 2, "prev_release": a, "switched_at": now() - switched_ago});
         std::fs::write(d.join("reconcile.json"), left.to_string()).unwrap();
@@ -2767,10 +4243,17 @@ esac
         std::fs::remove_file(app.work().join("health.json")).unwrap(); // it never wrote one
         assert_eq!(app.state().await.release.as_deref(), Some(b.as_str()));
         reconcile::reconcile_tick(&app).await;
-        assert_eq!(app.state().await.release.as_deref(), Some(a.as_str()), "the device went back by itself: nobody has to be watching");
+        assert_eq!(
+            app.state().await.release.as_deref(),
+            Some(a.as_str()),
+            "the device went back by itself: nobody has to be watching"
+        );
         let rs = rstate_of(&d);
         assert_eq!(rs["phase"], "self-rollback", "{rs}");
-        assert!(rs["reason"].as_str().unwrap().contains("no health report"), "{rs}");
+        assert!(
+            rs["reason"].as_str().unwrap().contains("no health report"),
+            "{rs}"
+        );
         stop_and_clean(&app, &d).await;
     }
 
@@ -2780,7 +4263,11 @@ esac
         let (d, app, _a, b) = settling_on_b("patient", "0.30", gate, 5.0).await;
         std::fs::remove_file(app.work().join("health.json")).unwrap();
         reconcile::reconcile_tick(&app).await;
-        assert_eq!(app.state().await.release.as_deref(), Some(b.as_str()), "still inside its time");
+        assert_eq!(
+            app.state().await.release.as_deref(),
+            Some(b.as_str()),
+            "still inside its time"
+        );
         assert_eq!(rstate_of(&d)["phase"], "settling");
         stop_and_clean(&app, &d).await;
     }
@@ -2793,10 +4280,15 @@ esac
         let (d, app, _a, b) = settling_on_b("stale", "0.30", gate, 0.0).await;
         let health = app.work().join("health.json");
         let old = std::fs::File::options().write(true).open(&health).unwrap();
-        old.set_modified(SystemTime::now() - Duration::from_secs(30)).unwrap();
+        old.set_modified(SystemTime::now() - Duration::from_secs(30))
+            .unwrap();
         drop(old);
         reconcile::reconcile_tick(&app).await;
-        assert_eq!(rstate_of(&d)["phase"], "settling", "an old report is not the new state's");
+        assert_eq!(
+            rstate_of(&d)["phase"],
+            "settling",
+            "an old report is not the new state's"
+        );
         // The payload reports again (a fresh file): now it is settled.
         let text = std::fs::read_to_string(&health).unwrap();
         write_atomic(&health, text.as_bytes()).unwrap();
@@ -2813,8 +4305,15 @@ esac
         reconcile::reconcile_tick(&app).await;
         let rs = rstate_of(&d);
         assert_eq!(rs["phase"], "converged", "{rs}");
-        assert!(rs["reason"].as_str().unwrap_or("").contains("no gate"), "a converged state that was not judged does not look like a green one: {rs}");
-        assert_eq!(app.state().await.release.as_deref(), Some(b.as_str()), "and nothing is rolled back for lack of a gate");
+        assert!(
+            rs["reason"].as_str().unwrap_or("").contains("no gate"),
+            "a converged state that was not judged does not look like a green one: {rs}"
+        );
+        assert_eq!(
+            app.state().await.release.as_deref(),
+            Some(b.as_str()),
+            "and nothing is rolled back for lack of a gate"
+        );
         stop_and_clean(&app, &d).await;
     }
 
@@ -2823,28 +4322,59 @@ esac
         let (d, app) = test_app("noscenario", Kind::Drone, vec![]);
         // A directory where the file goes: the write fails the way a full or read-only disk does.
         std::fs::create_dir_all(app.work().join("scenario.json")).unwrap();
-        let sc = rii_proto::Scenario { wind: [3.0, 0.0], gust: 1.0, seed: 7, minutes: 5.0, peers: String::new(), light: "day".into() };
-        let want = serde_json::to_value(Desired { device: "d".into(), generation: 2, scenario: Some(sc.clone()), ..live() }).unwrap();
-        std::fs::write(d.join("reconcile.json"), serde_json::json!({"seen": want, "handled": 1, "phase": "converged", "attempt": 1}).to_string()).unwrap();
+        let sc = rii_proto::Scenario {
+            wind: [3.0, 0.0],
+            gust: 1.0,
+            seed: 7,
+            minutes: 5.0,
+            peers: String::new(),
+            light: "day".into(),
+        };
+        let want = serde_json::to_value(Desired {
+            device: "d".into(),
+            generation: 2,
+            scenario: Some(sc.clone()),
+            ..live()
+        })
+        .unwrap();
+        std::fs::write(
+            d.join("reconcile.json"),
+            serde_json::json!({"seen": want, "handled": 1, "phase": "converged", "attempt": 1})
+                .to_string(),
+        )
+        .unwrap();
         reconcile::reconcile_tick(&app).await;
         let rs = rstate_of(&d);
-        assert_eq!(rs["handled"], 1, "a record whose scenario is not on the disk is not done: {rs}");
+        assert_eq!(
+            rs["handled"], 1,
+            "a record whose scenario is not on the disk is not done: {rs}"
+        );
         assert_eq!(rs["phase"], "fetch-failed", "{rs}");
-        assert!(rs["reason"].as_str().unwrap_or("").contains("scenario.json"), "the reason says what failed: {rs}");
+        assert!(
+            rs["reason"]
+                .as_str()
+                .unwrap_or("")
+                .contains("scenario.json"),
+            "the reason says what failed: {rs}"
+        );
         // The disk is fine again: the next tick writes it and the record is done.
         std::fs::remove_dir_all(app.work().join("scenario.json")).unwrap();
         reconcile::reconcile_tick(&app).await;
         let rs = rstate_of(&d);
         assert_eq!(rs["handled"], 2, "{rs}");
         assert_eq!(rs["phase"], "converged", "{rs}");
-        let written: rii_proto::Scenario = serde_json::from_str(&std::fs::read_to_string(app.work().join("scenario.json")).unwrap()).unwrap();
+        let written: rii_proto::Scenario = serde_json::from_str(
+            &std::fs::read_to_string(app.work().join("scenario.json")).unwrap(),
+        )
+        .unwrap();
         assert_eq!(written, sc);
         stop_and_clean(&app, &d).await;
     }
 
     /// The payload the pidfile names, if that process is still the one it was written for.
     fn pidfile_payload(d: &Path) -> Option<PayloadPid> {
-        let rec: PayloadPid = serde_json::from_str(&std::fs::read_to_string(d.join(PAYLOAD_PID)).ok()?).ok()?;
+        let rec: PayloadPid =
+            serde_json::from_str(&std::fs::read_to_string(d.join(PAYLOAD_PID)).ok()?).ok()?;
         is_same_process(&rec).then_some(rec)
     }
 
@@ -2854,23 +4384,46 @@ esac
         fake_pixi(&d);
         let (a_bytes, a) = sleeper(&d, "a", false);
         let (b_bytes, b) = sleeper(&d, "b", false);
-        let _ = install_release(&app, &a_bytes, a.clone(), &rii_proto::sha256_hex(&a_bytes), true, false).await.map_err(|e| e.1).unwrap();
+        let _ = install_release(
+            &app,
+            &a_bytes,
+            a.clone(),
+            &rii_proto::sha256_hex(&a_bytes),
+            true,
+            false,
+        )
+        .await
+        .map_err(|e| e.1)
+        .unwrap();
         unpack(&b_bytes, &d.join("releases").join(&b)).unwrap();
         let pid_a = pidfile_payload(&d).expect("a runs").pid;
         // Whoever calls start without stopping first (the callers all stop first: this is the one that forgot).
         let mut inner = app.inner.lock().await;
-        let err = app.start(&mut inner, &b, &Env::default()).await.expect_err("a payload runs: nothing is started over it");
-        assert!(err.to_string().contains("already running") && err.to_string().contains(&pid_a.to_string()), "{err:#}");
-        assert_eq!(inner.running.as_ref().map(|r| r.pid), Some(pid_a), "the record of the running payload is not replaced");
+        let err = app
+            .start(&mut inner, &b, &Env::default())
+            .await
+            .expect_err("a payload runs: nothing is started over it");
+        assert!(
+            err.to_string().contains("already running")
+                && err.to_string().contains(&pid_a.to_string()),
+            "{err:#}"
+        );
+        assert_eq!(
+            inner.running.as_ref().map(|r| r.pid),
+            Some(pid_a),
+            "the record of the running payload is not replaced"
+        );
         drop(inner);
-        let still = pidfile_payload(&d).expect("the payload of a still runs, and its pidfile is its own");
+        let still =
+            pidfile_payload(&d).expect("the payload of a still runs, and its pidfile is its own");
         assert_eq!((still.pid, still.release.as_str()), (pid_a, a.as_str()));
         assert_eq!(app.state().await.release.as_deref(), Some(a.as_str()));
         stop_and_clean(&app, &d).await;
     }
 
     #[tokio::test]
-    async fn a_restart_after_a_reboot_that_waited_for_its_environment_does_not_start_what_is_no_longer_current() {
+    async fn a_restart_after_a_reboot_that_waited_for_its_environment_does_not_start_what_is_no_longer_current(
+    ) {
         // What the disk of a rebooted device holds: `a` is current, its folder is unpacked, and nothing records its
         // environment, so the agent installs it again (pixi, which the fake holds until `go`).
         let d = std::env::temp_dir().join(format!("rii-agent-bootrace-{}", std::process::id()));
@@ -2880,31 +4433,80 @@ esac
         let (a_bytes, a) = sleeper(&d, "a", true);
         let (b_bytes, b) = sleeper(&d, "b", false);
         unpack(&a_bytes, &d.join("releases").join(&a)).unwrap();
-        std::fs::write(d.join("history.json"), serde_json::to_string(&[&a]).unwrap()).unwrap();
-        let cfg = AgentCfg { name: "d".into(), kind: Kind::Drone, root: d.clone(), tls: rii_tls::testing::tls("d"), index: 1, keep: 3, hubs: vec![], pixi: d.join("fake-pixi"), reconcile_ms: 0, operator_keys: vec![], fleet: "fleet".into(), enrolled: Default::default() };
+        std::fs::write(
+            d.join("history.json"),
+            serde_json::to_string(&[&a]).unwrap(),
+        )
+        .unwrap();
+        let cfg = AgentCfg {
+            name: "d".into(),
+            kind: Kind::Drone,
+            root: d.clone(),
+            tls: rii_tls::testing::tls("d"),
+            index: 1,
+            keep: 3,
+            hubs: vec![],
+            pixi: d.join("fake-pixi"),
+            reconcile_ms: 0,
+            operator_keys: vec![],
+            fleet: "fleet".into(),
+            enrolled: Default::default(),
+        };
         let (_, app) = build(cfg).unwrap();
         wait_for(&d.join("install-started")).await;
         // Meanwhile the update comes in: `b` (no lock, no environment to wait for) is made current and started.
-        let _ = install_release(&app, &b_bytes, b.clone(), &rii_proto::sha256_hex(&b_bytes), true, false).await.map_err(|e| e.1).unwrap();
-        assert_eq!(pidfile_payload(&d).map(|r| r.release), Some(b.clone()), "b runs");
+        let _ = install_release(
+            &app,
+            &b_bytes,
+            b.clone(),
+            &rii_proto::sha256_hex(&b_bytes),
+            true,
+            false,
+        )
+        .await
+        .map_err(|e| e.1)
+        .unwrap();
+        assert_eq!(
+            pidfile_payload(&d).map(|r| r.release),
+            Some(b.clone()),
+            "b runs"
+        );
         // `a`'s environment is ready now, and the restart decides.
         std::fs::write(d.join("go"), "").unwrap();
         let log = app.work().join("run.log");
-        let said = |needle: String| std::fs::read_to_string(&log).unwrap_or_default().contains(&needle);
+        let said = |needle: String| {
+            std::fs::read_to_string(&log)
+                .unwrap_or_default()
+                .contains(&needle)
+        };
         for _ in 0..100 {
-            if said(format!("release {a} was current when the agent started")) || said(format!("release {a}: started")) {
+            if said(format!("release {a} was current when the agent started"))
+                || said(format!("release {a}: started"))
+            {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        assert!(!said(format!("release {a}: started")), "the stale restart started a:\n{}", std::fs::read_to_string(&log).unwrap_or_default());
-        assert!(said(format!("release {a} was current when the agent started, but release {b} is current now")));
+        assert!(
+            !said(format!("release {a}: started")),
+            "the stale restart started a:\n{}",
+            std::fs::read_to_string(&log).unwrap_or_default()
+        );
+        assert!(said(format!(
+            "release {a} was current when the agent started, but release {b} is current now"
+        )));
         assert_eq!(app.histories().unwrap().0, vec![a.clone(), b.clone()]);
         let st = app.state().await;
-        assert_eq!((st.release.as_deref(), st.running), (Some(b.as_str()), true));
+        assert_eq!(
+            (st.release.as_deref(), st.running),
+            (Some(b.as_str()), true)
+        );
         let live = pidfile_payload(&d).expect("a payload runs");
         assert_eq!(live.release, b, "and it is b's, with b's pidfile");
-        assert_eq!(app.inner.lock().await.running.as_ref().map(|r| r.pid), Some(live.pid));
+        assert_eq!(
+            app.inner.lock().await.running.as_ref().map(|r| r.pid),
+            Some(live.pid)
+        );
         stop_and_clean(&app, &d).await;
     }
 }

@@ -233,7 +233,10 @@ fn round4(v: f64) -> f64 {
 
 /// N, NE, … for a multiple of 45°, NNE, … for 22.5°, else the degrees.
 pub fn compass(deg: f64) -> String {
-    const P: [&str; 16] = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"];
+    const P: [&str; 16] = [
+        "N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW",
+        "NW", "NNW",
+    ];
     let d = deg.rem_euclid(360.0);
     let k = d / 22.5;
     if (k - k.round()).abs() < 1e-9 {
@@ -255,12 +258,18 @@ struct Tool {
 /// Reads `[tool.rii]` from `<dir>/pixi.toml`.
 pub fn read_manifest(dir: &Path) -> Result<Manifest> {
     let path = dir.join("pixi.toml");
-    let text = std::fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
+    let text = std::fs::read_to_string(&path)
+        .with_context(|| format!("cannot read {}", path.display()))?;
     let doc: PixiToml = toml::from_str(&text).with_context(|| format!("{} cannot be read as a deployment manifest (TOML syntax, or a [tool.rii] field of the wrong type)", path.display()))?;
     let tool = doc.tool.unwrap_or_default();
-    let m = tool.rii.with_context(|| format!("{} has no [tool.rii] table", path.display()))?;
+    let m = tool
+        .rii
+        .with_context(|| format!("{} has no [tool.rii] table", path.display()))?;
     if m.entrypoint.is_empty() {
-        bail!("{}: [tool.rii] entrypoint is missing or empty", path.display());
+        bail!(
+            "{}: [tool.rii] entrypoint is missing or empty",
+            path.display()
+        );
     }
     Ok(m)
 }
@@ -281,24 +290,47 @@ struct PolicyFile {
 /// is an error, so every bound and every pre-flight setting has exactly one home.
 pub fn read_project(dir: &Path) -> Result<Manifest> {
     let mut m = read_manifest(dir)?;
-    let Some(rel) = m.policy.clone() else { return validate_required(m, dir) };
+    let Some(rel) = m.policy.clone() else {
+        return validate_required(m, dir);
+    };
     let path = dir.join(&rel);
-    let text = std::fs::read_to_string(&path).with_context(|| format!("{}: [tool.rii] policy = '{rel}', but {} cannot be read", dir.join("pixi.toml").display(), path.display()))?;
-    let p: PolicyFile = toml::from_str(&text).with_context(|| format!("{} is not a valid policy file", path.display()))?;
+    let text = std::fs::read_to_string(&path).with_context(|| {
+        format!(
+            "{}: [tool.rii] policy = '{rel}', but {} cannot be read",
+            dir.join("pixi.toml").display(),
+            path.display()
+        )
+    })?;
+    let p: PolicyFile = toml::from_str(&text)
+        .with_context(|| format!("{} is not a valid policy file", path.display()))?;
     if !p.health.is_empty() {
         if !m.health.is_empty() {
-            bail!("health bounds are set both in {} [tool.rii.health] and in {}: keep one", dir.join("pixi.toml").display(), path.display());
+            bail!(
+                "health bounds are set both in {} [tool.rii.health] and in {}: keep one",
+                dir.join("pixi.toml").display(),
+                path.display()
+            );
         }
         m.health = p.health;
     }
     if !p.relative.is_empty() {
         if !m.relative.is_empty() {
-            bail!("relative bounds are set both in {} [tool.rii.relative] and in {}: keep one", dir.join("pixi.toml").display(), path.display());
+            bail!(
+                "relative bounds are set both in {} [tool.rii.relative] and in {}: keep one",
+                dir.join("pixi.toml").display(),
+                path.display()
+            );
         }
         m.relative = p.relative;
     }
     m.preflight = match (m.preflight.take(), p.preflight) {
-        (Some(a), Some(b)) => Some(merge_preflight(a, b).map_err(|keys| anyhow::anyhow!("[preflight] {keys} set both in {} and in {}: keep one", dir.join("pixi.toml").display(), path.display()))?),
+        (Some(a), Some(b)) => Some(merge_preflight(a, b).map_err(|keys| {
+            anyhow::anyhow!(
+                "[preflight] {keys} set both in {} and in {}: keep one",
+                dir.join("pixi.toml").display(),
+                path.display()
+            )
+        })?),
         (a, b) => a.or(b),
     };
     validate_required(m, dir)
@@ -306,14 +338,23 @@ pub fn read_project(dir: &Path) -> Result<Manifest> {
 
 /// Every required number has a bound: a requirement nothing can hold a number against is a typo.
 fn validate_required(m: Manifest, dir: &Path) -> Result<Manifest> {
-    if let Some((n, r)) = m.relative.iter().find(|(_, r)| !(r.max_ratio.is_finite() && r.max_ratio > 0.0)) {
-        bail!("{}: relative bound '{n}' has max_ratio {}, which must be a number above 0", dir.join("pixi.toml").display(), r.max_ratio);
+    if let Some((n, r)) = m
+        .relative
+        .iter()
+        .find(|(_, r)| !(r.max_ratio.is_finite() && r.max_ratio > 0.0))
+    {
+        bail!(
+            "{}: relative bound '{n}' has max_ratio {}, which must be a number above 0",
+            dir.join("pixi.toml").display(),
+            r.max_ratio
+        );
     }
     if let Some(n) = m.require.iter().find(|n| !m.health.contains_key(*n)) {
         bail!("{}: [tool.rii] require names '{n}', which has no bound in [health] (policy or project)", dir.join("pixi.toml").display());
     }
     if let Some(r) = &m.requires {
-        r.validate().with_context(|| dir.join("pixi.toml").display().to_string())?;
+        r.validate()
+            .with_context(|| dir.join("pixi.toml").display().to_string())?;
     }
     Ok(m)
 }
@@ -356,17 +397,25 @@ fn merge_preflight(a: Preflight, b: Preflight) -> std::result::Result<Preflight,
 /// The folders a release's files may really live in: the project itself and its declared `shared`
 /// folders (each inside the project's parent, so a manifest cannot reach `/etc` or `~/.ssh`).
 fn allowed_roots(dir: &Path, shared: &[String]) -> Result<Vec<PathBuf>> {
-    let project = std::fs::canonicalize(dir).with_context(|| format!("cannot resolve {}", dir.display()))?;
+    let project =
+        std::fs::canonicalize(dir).with_context(|| format!("cannot resolve {}", dir.display()))?;
     let mut roots = vec![project.clone()];
-    let parent = project.parent().map(Path::to_path_buf).unwrap_or_else(|| project.clone());
+    let parent = project
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| project.clone());
     for s in shared {
         let p = Path::new(s);
         if p.is_absolute() {
             bail!("[tool.rii.files] shared must be relative: '{s}'");
         }
-        let real = std::fs::canonicalize(dir.join(p)).with_context(|| format!("[tool.rii.files] shared '{s}' does not exist"))?;
+        let real = std::fs::canonicalize(dir.join(p))
+            .with_context(|| format!("[tool.rii.files] shared '{s}' does not exist"))?;
         if !real.starts_with(&parent) || real == parent {
-            bail!("[tool.rii.files] shared '{s}' must be a folder inside {} (the project's parent)", parent.display());
+            bail!(
+                "[tool.rii.files] shared '{s}' must be a folder inside {} (the project's parent)",
+                parent.display()
+            );
         }
         roots.push(real);
     }
@@ -375,9 +424,13 @@ fn allowed_roots(dir: &Path, shared: &[String]) -> Result<Vec<PathBuf>> {
 
 fn walk(root: &Path, rel: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     let abs = root.join(rel);
-    let meta = std::fs::metadata(&abs).with_context(|| format!("listed in files.include but missing: {}", rel.display()))?;
+    let meta = std::fs::metadata(&abs)
+        .with_context(|| format!("listed in files.include but missing: {}", rel.display()))?;
     if meta.is_dir() {
-        let mut names: Vec<_> = std::fs::read_dir(&abs)?.filter_map(|e| e.ok()).map(|e| e.file_name()).collect();
+        let mut names: Vec<_> = std::fs::read_dir(&abs)?
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name())
+            .collect();
         names.sort();
         for n in names {
             walk(root, &rel.join(n), out)?;
@@ -392,7 +445,10 @@ fn walk(root: &Path, rel: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
 /// `[tool.rii.files] include`. Returns the bytes and the release id (hash of the content).
 pub fn pack(dir: &Path) -> Result<(Vec<u8>, String)> {
     let m = read_manifest(dir)?;
-    let roots = allowed_roots(dir, m.files.as_ref().map(|f| f.shared.as_slice()).unwrap_or(&[]))?;
+    let roots = allowed_roots(
+        dir,
+        m.files.as_ref().map(|f| f.shared.as_slice()).unwrap_or(&[]),
+    )?;
     let mut files = vec![PathBuf::from("pixi.toml")];
     if dir.join("pixi.lock").exists() {
         files.push(PathBuf::from("pixi.lock"));
@@ -409,7 +465,8 @@ pub fn pack(dir: &Path) -> Result<(Vec<u8>, String)> {
     // A symlink must not carry a file in from somewhere the project did not name: the real path of
     // every file has to be inside the project or inside a declared `shared` folder.
     for rel in &files {
-        let real = std::fs::canonicalize(dir.join(rel)).with_context(|| format!("cannot resolve {}", rel.display()))?;
+        let real = std::fs::canonicalize(dir.join(rel))
+            .with_context(|| format!("cannot resolve {}", rel.display()))?;
         if !roots.iter().any(|r| real.starts_with(r)) {
             bail!("{} resolves to {}, outside the project; a symlink may only point into a folder declared in [tool.rii.files] shared", rel.display(), real.display());
         }
@@ -435,7 +492,9 @@ pub fn pack(dir: &Path) -> Result<(Vec<u8>, String)> {
 #[cfg(unix)]
 fn is_executable(p: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(p).map(|m| m.permissions().mode() & 0o111 != 0).unwrap_or(false)
+    std::fs::metadata(p)
+        .map(|m| m.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
 }
 #[cfg(not(unix))]
 fn is_executable(_: &Path) -> bool {
@@ -470,7 +529,10 @@ pub fn to_json_pretty<T: serde::Serialize + ?Sized>(value: &T) -> String {
 
 /// The whole SHA-256 of the bytes, in hex.
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// Unpacks a release archive into `dest`. The work is done in a folder of its own (`<dest>.<pid>-<n>.part`)
@@ -478,18 +540,30 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 /// files: the one that is second finds `dest` there and is done too.
 pub fn unpack(bytes: &[u8], dest: &Path) -> Result<()> {
     static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let name = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = dest
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     // A crash can leave a work folder behind; one that has not been touched for an hour is nobody's.
     if let Some(dir) = dest.parent() {
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let n = e.file_name().to_string_lossy().into_owned();
-            let stale = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > std::time::Duration::from_secs(3600));
+            let stale = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age > std::time::Duration::from_secs(3600));
             if n.ends_with(".part") && stale {
                 let _ = std::fs::remove_dir_all(e.path());
             }
         }
     }
-    let tmp = dest.with_file_name(format!("{name}.{}-{}.part", std::process::id(), SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let tmp = dest.with_file_name(format!(
+        "{name}.{}-{}.part",
+        std::process::id(),
+        SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp)?;
     if let Err(e) = unpack_checked(bytes, &tmp) {
@@ -514,7 +588,10 @@ fn unpack_checked(bytes: &[u8], into: &Path) -> Result<()> {
     let into = into.canonicalize().unwrap_or_else(|_| into.to_path_buf());
     let mut archive = tar::Archive::new(bytes);
     let mut folders = Vec::new();
-    for entry in archive.entries().context("the release archive is not a readable tar")? {
+    for entry in archive
+        .entries()
+        .context("the release archive is not a readable tar")?
+    {
         let mut entry = entry.context("the release archive is not a readable tar")?;
         check_entry(&mut entry)?;
         if entry.header().entry_type() == tar::EntryType::Directory {
@@ -531,8 +608,13 @@ fn unpack_checked(bytes: &[u8], into: &Path) -> Result<()> {
 }
 
 fn place<R: std::io::Read>(entry: &mut tar::Entry<'_, R>, into: &Path) -> Result<()> {
-    let name = entry.path().map(|p| p.display().to_string()).unwrap_or_default();
-    let written = entry.unpack_in(into).with_context(|| format!("the release archive is not a readable tar (entry '{name}')"))?;
+    let name = entry
+        .path()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    let written = entry
+        .unpack_in(into)
+        .with_context(|| format!("the release archive is not a readable tar (entry '{name}')"))?;
     if !written {
         bail!("the release archive is refused: the entry '{name}' could not be placed inside the release's folder");
     }
@@ -544,9 +626,17 @@ fn place<R: std::io::Read>(entry: &mut tar::Entry<'_, R>, into: &Path) -> Result
 /// would let the next entry, or the payload, reach a file the release does not own, and a chain of links that
 /// each look harmless cannot be judged one at a time.
 fn check_entry<R: std::io::Read>(entry: &mut tar::Entry<'_, R>) -> Result<()> {
-    let path = entry.path().context("the release archive is not a readable tar (a name that cannot be read)")?.into_owned();
+    let path = entry
+        .path()
+        .context("the release archive is not a readable tar (a name that cannot be read)")?
+        .into_owned();
     let name = path.display().to_string();
-    if path.components().any(|c| !matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir)) {
+    if path.components().any(|c| {
+        !matches!(
+            c,
+            std::path::Component::Normal(_) | std::path::Component::CurDir
+        )
+    }) {
         bail!("the release archive is refused: the entry '{name}' is not a path inside the release's own folder (no '..', no absolute path)");
     }
     match entry.header().entry_type() {
@@ -681,12 +771,21 @@ impl Health {
     /// The payload's note for one line of a report: a long one keeps its head and its tail (where
     /// a library's error usually says what it wants). health.json keeps every word.
     pub fn note_brief(&self) -> Option<String> {
-        let n = self.note.as_deref()?.split_whitespace().collect::<Vec<_>>().join(" ");
+        let n = self
+            .note
+            .as_deref()?
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
         let c: Vec<char> = n.chars().collect();
         if c.len() <= 260 {
             return Some(n);
         }
-        Some(format!("{} … {}", c[..70].iter().collect::<String>().trim_end(), c[c.len() - 170..].iter().collect::<String>().trim_start()))
+        Some(format!(
+            "{} … {}",
+            c[..70].iter().collect::<String>().trim_end(),
+            c[c.len() - 170..].iter().collect::<String>().trim_start()
+        ))
     }
 
     /// "onnxruntime 1.32.0 · numpy 2.5.5 · python 3.13.18", or None when it reports no versions.
@@ -695,7 +794,10 @@ impl Health {
             return None;
         }
         // The libraries first, the interpreter last.
-        let mut v: Vec<(&String, &String)> = libs.iter().filter(|(k, _)| k.as_str() != "python").collect();
+        let mut v: Vec<(&String, &String)> = libs
+            .iter()
+            .filter(|(k, _)| k.as_str() != "python")
+            .collect();
         v.sort_by_key(|(k, _)| std::cmp::Reverse(k.as_str() == "onnxruntime"));
         let mut parts: Vec<String> = v.iter().map(|(k, x)| format!("{k} {x}")).collect();
         if let Some(p) = libs.get("python") {
@@ -715,7 +817,9 @@ pub use model::MODEL_DIR_SUFFIX;
 /// agent keeps its state in `root`: the `model.toml` that the agent has published, with the model's files, as `models/<id>.d/`.
 /// Whoever reads a model's rates (the brain's detector) asks here, so the layout is known in one place.
 pub fn model_config_path(root: &Path, id: &str) -> PathBuf {
-    root.join("models").join(format!("{id}{MODEL_DIR_SUFFIX}")).join("model.toml")
+    root.join("models")
+        .join(format!("{id}{MODEL_DIR_SUFFIX}"))
+        .join("model.toml")
 }
 
 /// The numbers the twin gives a brain (a real brain reports the same names from its own sortie). A perception payload reports its own:
@@ -773,12 +877,27 @@ impl Check {
 
     /// One sentence for a report: the check, its number, its bound.
     pub fn short(&self) -> String {
-        format!("{} = {}, {}{}", self.name, self.value.map(|v| v.to_string()).unwrap_or_else(|| "no number".into()), self.must(), if self.required && self.value.is_none() { " (required, not reported)" } else { "" })
+        format!(
+            "{} = {}, {}{}",
+            self.name,
+            self.value
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "no number".into()),
+            self.must(),
+            if self.required && self.value.is_none() {
+                " (required, not reported)"
+            } else {
+                ""
+            }
+        )
     }
 
     pub fn line(&self) -> String {
         let bound = self.must();
-        let v = self.value.map(|v| format!("{v}")).unwrap_or_else(|| "no number".into());
+        let v = self
+            .value
+            .map(|v| format!("{v}"))
+            .unwrap_or_else(|| "no number".into());
         let mark = match self.verdict {
             Verdict::Green => "green  ",
             Verdict::Red => "RED    ",
@@ -789,12 +908,19 @@ impl Check {
 }
 
 /// Holds every number of the report against its bound. A number that is absent is `Skipped`.
-pub fn check_health(numbers: &BTreeMap<String, Option<f64>>, bounds: &BTreeMap<String, Bound>) -> Vec<Check> {
+pub fn check_health(
+    numbers: &BTreeMap<String, Option<f64>>,
+    bounds: &BTreeMap<String, Bound>,
+) -> Vec<Check> {
     check_required(numbers, bounds, &[])
 }
 
 /// Like [`check_health`], but a number named in `required` that is absent is `Red`.
-pub fn check_required(numbers: &BTreeMap<String, Option<f64>>, bounds: &BTreeMap<String, Bound>, required: &[String]) -> Vec<Check> {
+pub fn check_required(
+    numbers: &BTreeMap<String, Option<f64>>,
+    bounds: &BTreeMap<String, Bound>,
+    required: &[String],
+) -> Vec<Check> {
     bounds
         .iter()
         .map(|(name, b)| {
@@ -803,10 +929,19 @@ pub fn check_required(numbers: &BTreeMap<String, Option<f64>>, bounds: &BTreeMap
             let verdict = match value {
                 None if req => Verdict::Red,
                 None => Verdict::Skipped,
-                Some(v) if b.min.is_some_and(|m| v < m) || b.max.is_some_and(|m| v > m) => Verdict::Red,
+                Some(v) if b.min.is_some_and(|m| v < m) || b.max.is_some_and(|m| v > m) => {
+                    Verdict::Red
+                }
                 Some(_) => Verdict::Green,
             };
-            Check { name: name.clone(), value, min: b.min, max: b.max, verdict, required: req }
+            Check {
+                name: name.clone(),
+                value,
+                min: b.min,
+                max: b.max,
+                verdict,
+                required: req,
+            }
         })
         .collect()
 }
@@ -820,19 +955,33 @@ pub struct Evaluation {
 /// The verdict on a report. Red when a number is out of its bound, when a required number is
 /// missing, and when the report carries no number at all (the payload's measuring run most likely
 /// crashed; "nothing reported" is never "nothing wrong").
-pub fn evaluate(numbers: &BTreeMap<String, Option<f64>>, bounds: &BTreeMap<String, Bound>, required: &[String]) -> Evaluation {
+pub fn evaluate(
+    numbers: &BTreeMap<String, Option<f64>>,
+    bounds: &BTreeMap<String, Bound>,
+    required: &[String],
+) -> Evaluation {
     let checks = check_required(numbers, bounds, required);
     let mut reasons: Vec<String> = vec![];
     if numbers.values().all(|v| v.is_none()) {
-        reasons.push("the report carries no numbers at all (the payload's measuring run probably failed)".into());
+        reasons.push(
+            "the report carries no numbers at all (the payload's measuring run probably failed)"
+                .into(),
+        );
     }
     reasons.extend(reds(&checks));
-    Evaluation { checks, red: (!reasons.is_empty()).then(|| reasons.join("; ")) }
+    Evaluation {
+        checks,
+        red: (!reasons.is_empty()).then(|| reasons.join("; ")),
+    }
 }
 
 /// Every red check in one line ("a = 1, must be ≤ 0; b = …"), or None when nothing is red.
 pub fn reds(checks: &[Check]) -> Option<String> {
-    let r: Vec<String> = checks.iter().filter(|c| c.verdict == Verdict::Red).map(|c| c.short()).collect();
+    let r: Vec<String> = checks
+        .iter()
+        .filter(|c| c.verdict == Verdict::Red)
+        .map(|c| c.short())
+        .collect();
     (!r.is_empty()).then(|| r.join("; "))
 }
 
@@ -846,15 +995,41 @@ pub const FLEET_WIDE: [&str; 3] = ["sector_age_p95", "airborne_min", "auction_co
 /// drone makes no landing, so `min_landing_charge` alone does not see it), else 0.
 /// `model_latency_ms` stays empty: the twin cannot time a model.
 pub fn twin_numbers(summary: &serde_json::Value, drone: usize) -> BTreeMap<String, Option<f64>> {
-    let mut n: BTreeMap<String, Option<f64>> = HEALTH_NUMBERS.iter().map(|k| (k.to_string(), None)).collect();
+    let mut n: BTreeMap<String, Option<f64>> = HEALTH_NUMBERS
+        .iter()
+        .map(|k| (k.to_string(), None))
+        .collect();
     let d = &summary["drones"][drone.saturating_sub(1)];
-    n.insert("min_landing_charge".into(), d["min_landing_battery"].as_f64());
-    n.insert("return_cost_error".into(), d["return_cost_error"]["max"].as_f64());
-    n.insert("false_alarms".into(), d["detector"]["false_alarms_per_sortie"].as_f64());
-    n.insert("sector_age_p95".into(), summary["freshness_after_warmup"]["worst_sector_p95_age_s"].as_f64());
-    n.insert("airborne_min".into(), summary["min_airborne_after_first_minute"].as_f64());
-    n.insert("auction_conflicts".into(), summary["sector_double_owner_s"].as_f64());
-    n.insert("empty_battery_landings".into(), d["empty_battery"].as_bool().map(|b| if b { 1.0 } else { 0.0 }));
+    n.insert(
+        "min_landing_charge".into(),
+        d["min_landing_battery"].as_f64(),
+    );
+    n.insert(
+        "return_cost_error".into(),
+        d["return_cost_error"]["max"].as_f64(),
+    );
+    n.insert(
+        "false_alarms".into(),
+        d["detector"]["false_alarms_per_sortie"].as_f64(),
+    );
+    n.insert(
+        "sector_age_p95".into(),
+        summary["freshness_after_warmup"]["worst_sector_p95_age_s"].as_f64(),
+    );
+    n.insert(
+        "airborne_min".into(),
+        summary["min_airborne_after_first_minute"].as_f64(),
+    );
+    n.insert(
+        "auction_conflicts".into(),
+        summary["sector_double_owner_s"].as_f64(),
+    );
+    n.insert(
+        "empty_battery_landings".into(),
+        d["empty_battery"]
+            .as_bool()
+            .map(|b| if b { 1.0 } else { 0.0 }),
+    );
     n
 }
 
@@ -886,9 +1061,24 @@ fn empty_object() -> serde_json::Value {
 }
 
 impl FleetEvent {
-    pub fn new(device: &str, t: f64, level: &str, kind: &str, text: impl Into<String>, data: serde_json::Value) -> FleetEvent {
+    pub fn new(
+        device: &str,
+        t: f64,
+        level: &str,
+        kind: &str,
+        text: impl Into<String>,
+        data: serde_json::Value,
+    ) -> FleetEvent {
         let data = if data.is_null() { empty_object() } else { data };
-        FleetEvent { proto: CONTRACT_PROTO, device: device.into(), t, level: level.into(), kind: kind.into(), text: text.into(), data }
+        FleetEvent {
+            proto: CONTRACT_PROTO,
+            device: device.into(),
+            t,
+            level: level.into(),
+            kind: kind.into(),
+            text: text.into(),
+            data,
+        }
     }
 }
 
@@ -966,7 +1156,11 @@ impl Desired {
         check_record_proto("desired record", self.proto.into())
     }
     fn order_key(&self) -> (u64, u64, String) {
-        (self.generation, (self.set_at * 1000.0) as u64, serde_json::to_string(self).unwrap_or_default())
+        (
+            self.generation,
+            (self.set_at * 1000.0) as u64,
+            serde_json::to_string(self).unwrap_or_default(),
+        )
     }
     /// A total order: of two copies of a device's record the winner is the same everywhere.
     pub fn wins_over(&self, other: &Desired) -> bool {
@@ -974,20 +1168,32 @@ impl Desired {
     }
     /// The winner of a set of copies.
     pub fn newest(copies: impl IntoIterator<Item = Desired>) -> Option<Desired> {
-        copies.into_iter().reduce(|a, b| if b.wins_over(&a) { b } else { a })
+        copies
+            .into_iter()
+            .reduce(|a, b| if b.wins_over(&a) { b } else { a })
     }
     /// Whether `back`, an answer of a hub, is THIS record (the same device, generation and write time) in another
     /// shape, and the fields in which it differs. A hub or an agent of an older build reads a record into the
     /// fields it knows and writes those: what a newer rii added is gone when the record comes back. `None`: it is
     /// another record (a newer generation, another writer), or the same one.
     pub fn came_back_changed(&self, back: &Desired) -> Option<Vec<String>> {
-        if self.device != back.device || self.generation != back.generation || self.set_at != back.set_at {
+        if self.device != back.device
+            || self.generation != back.generation
+            || self.set_at != back.set_at
+        {
             return None;
         }
-        let (a, b) = (serde_json::to_value(self).ok()?, serde_json::to_value(back).ok()?);
+        let (a, b) = (
+            serde_json::to_value(self).ok()?,
+            serde_json::to_value(back).ok()?,
+        );
         let (a, b) = (a.as_object()?, b.as_object()?);
         let names: std::collections::BTreeSet<&String> = a.keys().chain(b.keys()).collect();
-        let changed: Vec<String> = names.into_iter().filter(|k| a.get(*k) != b.get(*k)).cloned().collect();
+        let changed: Vec<String> = names
+            .into_iter()
+            .filter(|k| a.get(*k) != b.get(*k))
+            .cloned()
+            .collect();
         (!changed.is_empty()).then_some(changed)
     }
 }
@@ -1081,23 +1287,64 @@ mod tests {
     fn to_json_writes_what_serde_json_writes() {
         let v = serde_json::json!({"a": [1, 2], "b": "x"});
         assert_eq!(to_json(&v), serde_json::to_string(&v).unwrap());
-        assert_eq!(to_json_pretty(&v), serde_json::to_string_pretty(&v).unwrap());
+        assert_eq!(
+            to_json_pretty(&v),
+            serde_json::to_string_pretty(&v).unwrap()
+        );
         assert_eq!(to_json(&["r1"]), "[\"r1\"]");
     }
 
     #[test]
     fn a_record_that_comes_back_in_another_shape_is_told_from_one_somebody_else_wrote() {
-        let written = Desired { proto: 1, device: "d1".into(), release: Some("r1".into()), generation: 4, set_at: 10.5, requires: Some(Requires { platform: vec!["linux-64".into()], ..Default::default() }), note: "n".into(), ..Default::default() };
+        let written = Desired {
+            proto: 1,
+            device: "d1".into(),
+            release: Some("r1".into()),
+            generation: 4,
+            set_at: 10.5,
+            requires: Some(Requires {
+                platform: vec!["linux-64".into()],
+                ..Default::default()
+            }),
+            note: "n".into(),
+            ..Default::default()
+        };
         // The same record without the field a hub of an older build does not know.
-        let stripped = Desired { requires: None, ..written.clone() };
-        assert_eq!(written.came_back_changed(&stripped), Some(vec!["requires".to_string()]));
+        let stripped = Desired {
+            requires: None,
+            ..written.clone()
+        };
+        assert_eq!(
+            written.came_back_changed(&stripped),
+            Some(vec!["requires".to_string()])
+        );
         // Without the protocol number as well (a hub from before the field).
-        let older = Desired { proto: 0, requires: None, ..written.clone() };
-        assert_eq!(written.came_back_changed(&older), Some(vec!["proto".to_string(), "requires".to_string()]));
+        let older = Desired {
+            proto: 0,
+            requires: None,
+            ..written.clone()
+        };
+        assert_eq!(
+            written.came_back_changed(&older),
+            Some(vec!["proto".to_string(), "requires".to_string()])
+        );
         // The same record is not a changed one, and neither is a record of another generation or write time.
         assert_eq!(written.came_back_changed(&written.clone()), None);
-        assert_eq!(written.came_back_changed(&Desired { generation: 5, ..written.clone() }), None);
-        assert_eq!(written.came_back_changed(&Desired { set_at: 11.0, release: Some("r2".into()), ..written.clone() }), None);
+        assert_eq!(
+            written.came_back_changed(&Desired {
+                generation: 5,
+                ..written.clone()
+            }),
+            None
+        );
+        assert_eq!(
+            written.came_back_changed(&Desired {
+                set_at: 11.0,
+                release: Some("r2".into()),
+                ..written.clone()
+            }),
+            None
+        );
     }
 
     #[test]
@@ -1107,43 +1354,122 @@ mod tests {
         n.insert("airborne_min".to_string(), Some(2.0));
         n.insert("return_cost_error".to_string(), None);
         let mut b = BTreeMap::new();
-        b.insert("min_landing_charge".to_string(), Bound { min: Some(0.18), max: None });
-        b.insert("airborne_min".to_string(), Bound { min: Some(2.0), max: None });
-        b.insert("return_cost_error".to_string(), Bound { min: None, max: Some(0.1) });
+        b.insert(
+            "min_landing_charge".to_string(),
+            Bound {
+                min: Some(0.18),
+                max: None,
+            },
+        );
+        b.insert(
+            "airborne_min".to_string(),
+            Bound {
+                min: Some(2.0),
+                max: None,
+            },
+        );
+        b.insert(
+            "return_cost_error".to_string(),
+            Bound {
+                min: None,
+                max: Some(0.1),
+            },
+        );
         n.insert("auction_conflicts".to_string(), Some(3.0));
-        b.insert("auction_conflicts".to_string(), Bound { min: None, max: Some(0.0) });
+        b.insert(
+            "auction_conflicts".to_string(),
+            Bound {
+                min: None,
+                max: Some(0.0),
+            },
+        );
         let c = check_health(&n, &b);
         let why = reds(&c).unwrap();
-        assert!(why.contains("min_landing_charge = 0.17") && why.contains("auction_conflicts = 3") && why.contains("; "), "every red check is named: {why}");
+        assert!(
+            why.contains("min_landing_charge = 0.17")
+                && why.contains("auction_conflicts = 3")
+                && why.contains("; "),
+            "every red check is named: {why}"
+        );
         assert_eq!(reds(&c[..0]), None);
-        assert_eq!(c.iter().find(|c| c.name == "airborne_min").unwrap().verdict, Verdict::Green);
-        assert_eq!(c.iter().find(|c| c.name == "return_cost_error").unwrap().verdict, Verdict::Skipped);
+        assert_eq!(
+            c.iter().find(|c| c.name == "airborne_min").unwrap().verdict,
+            Verdict::Green
+        );
+        assert_eq!(
+            c.iter()
+                .find(|c| c.name == "return_cost_error")
+                .unwrap()
+                .verdict,
+            Verdict::Skipped
+        );
     }
 
     #[test]
     fn an_empty_report_and_a_missing_required_number_are_red() {
-        let b: BTreeMap<String, Bound> = [("a".to_string(), Bound { min: Some(1.0), max: None }), ("b".to_string(), Bound { min: None, max: Some(2.0) })].into();
+        let b: BTreeMap<String, Bound> = [
+            (
+                "a".to_string(),
+                Bound {
+                    min: Some(1.0),
+                    max: None,
+                },
+            ),
+            (
+                "b".to_string(),
+                Bound {
+                    min: None,
+                    max: Some(2.0),
+                },
+            ),
+        ]
+        .into();
         let req = vec!["a".to_string()];
         // Nothing reported at all: red, with the reason said, whatever is required.
-        let none: BTreeMap<String, Option<f64>> = [("a".to_string(), None), ("b".to_string(), None)].into();
+        let none: BTreeMap<String, Option<f64>> =
+            [("a".to_string(), None), ("b".to_string(), None)].into();
         let e = evaluate(&none, &b, &[]);
-        assert!(e.red.as_deref().unwrap().contains("no numbers at all"), "{:?}", e.red);
-        assert!(evaluate(&BTreeMap::new(), &b, &[]).red.is_some(), "an empty map is the same");
+        assert!(
+            e.red.as_deref().unwrap().contains("no numbers at all"),
+            "{:?}",
+            e.red
+        );
+        assert!(
+            evaluate(&BTreeMap::new(), &b, &[]).red.is_some(),
+            "an empty map is the same"
+        );
         // A required number missing is red; an optional one missing is skipped.
-        let partial: BTreeMap<String, Option<f64>> = [("a".to_string(), None), ("b".to_string(), Some(1.0))].into();
+        let partial: BTreeMap<String, Option<f64>> =
+            [("a".to_string(), None), ("b".to_string(), Some(1.0))].into();
         let e = evaluate(&partial, &b, &req);
-        assert!(e.red.as_deref().unwrap().contains("a = no number") && e.red.as_deref().unwrap().contains("required"), "{:?}", e.red);
-        assert!(evaluate(&partial, &b, &[]).red.is_none(), "not required: skipped");
-        assert_eq!(evaluate(&partial, &b, &[]).checks[0].verdict, Verdict::Skipped);
+        assert!(
+            e.red.as_deref().unwrap().contains("a = no number")
+                && e.red.as_deref().unwrap().contains("required"),
+            "{:?}",
+            e.red
+        );
+        assert!(
+            evaluate(&partial, &b, &[]).red.is_none(),
+            "not required: skipped"
+        );
+        assert_eq!(
+            evaluate(&partial, &b, &[]).checks[0].verdict,
+            Verdict::Skipped
+        );
         // A complete, in-bounds report is green.
-        let ok: BTreeMap<String, Option<f64>> = [("a".to_string(), Some(1.5)), ("b".to_string(), Some(1.0))].into();
+        let ok: BTreeMap<String, Option<f64>> =
+            [("a".to_string(), Some(1.5)), ("b".to_string(), Some(1.0))].into();
         assert!(evaluate(&ok, &b, &req).red.is_none());
     }
 
     #[test]
     fn a_required_number_needs_a_bound() {
         let d = tmp("require");
-        std::fs::write(d.join("proj/pixi.toml"), "[tool.rii]\nentrypoint = [\"x\"]\nrequire = [\"nope\"]\n").unwrap();
+        std::fs::write(
+            d.join("proj/pixi.toml"),
+            "[tool.rii]\nentrypoint = [\"x\"]\nrequire = [\"nope\"]\n",
+        )
+        .unwrap();
         let e = read_project(&d.join("proj")).err().unwrap().to_string();
         assert!(e.contains("nope") && e.contains("no bound"), "{e}");
         let _ = std::fs::remove_dir_all(&d);
@@ -1163,12 +1489,19 @@ mod tests {
         });
         let d2 = twin_numbers(&s, 2);
         assert_eq!(d2["min_landing_charge"], Some(0.17));
-        assert_eq!(d2["return_cost_error"], Some(0.032), "the worst return of the sortie is held against the bound");
+        assert_eq!(
+            d2["return_cost_error"],
+            Some(0.032),
+            "the worst return of the sortie is held against the bound"
+        );
         assert_eq!(d2["false_alarms"], Some(3.5));
         assert_eq!(d2["sector_age_p95"], Some(900.0));
         assert_eq!(d2["model_latency_ms"], None, "nothing reports it");
         let d1 = twin_numbers(&s, 1);
-        assert_eq!(d1["false_alarms"], None, "no detector flew: skipped, not zero");
+        assert_eq!(
+            d1["false_alarms"], None,
+            "no detector flew: skipped, not zero"
+        );
         assert_eq!(d1["return_cost_error"], Some(0.004));
     }
 
@@ -1183,16 +1516,41 @@ mod tests {
             ],
             "empty_battery_landings": 1
         });
-        let bounds: BTreeMap<String, Bound> = [("min_landing_charge".to_string(), Bound { min: Some(0.18), max: None }), ("empty_battery_landings".to_string(), Bound { min: None, max: Some(0.0) })].into();
+        let bounds: BTreeMap<String, Bound> = [
+            (
+                "min_landing_charge".to_string(),
+                Bound {
+                    min: Some(0.18),
+                    max: None,
+                },
+            ),
+            (
+                "empty_battery_landings".to_string(),
+                Bound {
+                    min: None,
+                    max: Some(0.0),
+                },
+            ),
+        ]
+        .into();
         let require = vec!["empty_battery_landings".to_string()];
         let ok = twin_numbers(&s, 1);
         assert_eq!(ok["empty_battery_landings"], Some(0.0));
         assert!(reds(&check_required(&ok, &bounds, &require)).is_none());
         let lost = twin_numbers(&s, 2);
-        assert_eq!(lost["empty_battery_landings"], Some(1.0), "the number is the drone's own");
-        let why = reds(&check_required(&lost, &bounds, &require)).expect("a drone that ran out of battery is not green");
+        assert_eq!(
+            lost["empty_battery_landings"],
+            Some(1.0),
+            "the number is the drone's own"
+        );
+        let why = reds(&check_required(&lost, &bounds, &require))
+            .expect("a drone that ran out of battery is not green");
         assert!(why.contains("empty_battery_landings"), "{why}");
-        assert_eq!(lost["min_landing_charge"], Some(0.31), "and its landings alone would have passed");
+        assert_eq!(
+            lost["min_landing_charge"],
+            Some(0.31),
+            "and its landings alone would have passed"
+        );
         assert!(HEALTH_NUMBERS.contains(&"empty_battery_landings"));
     }
 
@@ -1210,20 +1568,40 @@ mod tests {
         let d = tmp("policy");
         std::fs::write(d.join("policy.toml"), POLICY).unwrap();
         let head = "[tool.rii]\nentrypoint = [\"x\"]\npolicy = \"../policy.toml\"\n";
-        std::fs::write(d.join("proj/pixi.toml"), format!("{head}[tool.rii.preflight]\ncandidate = \"v3\"\nbaseline = \"v2\"\n")).unwrap();
+        std::fs::write(
+            d.join("proj/pixi.toml"),
+            format!("{head}[tool.rii.preflight]\ncandidate = \"v3\"\nbaseline = \"v2\"\n"),
+        )
+        .unwrap();
         let m = read_project(&d.join("proj")).unwrap();
         assert_eq!(m.health["min_landing_charge"].min, Some(0.18));
         let pf = m.preflight.unwrap();
-        assert_eq!((pf.candidate.as_deref(), pf.baseline.as_deref(), pf.seeds, pf.wind), (Some("v3"), Some("v2"), Some(3), Some([-4.0, -3.0])));
+        assert_eq!(
+            (
+                pf.candidate.as_deref(),
+                pf.baseline.as_deref(),
+                pf.seeds,
+                pf.wind
+            ),
+            (Some("v3"), Some("v2"), Some(3), Some([-4.0, -3.0]))
+        );
         assert_eq!(pf.stress.unwrap().winds().len(), 8);
         // The device's view does not touch the policy file at all.
         assert!(read_manifest(&d.join("proj")).unwrap().health.is_empty());
 
         // A bound in both places is refused, and so is a pre-flight key in both places.
-        std::fs::write(d.join("proj/pixi.toml"), format!("{head}[tool.rii.health]\nfalse_alarms = {{ max = 2 }}\n")).unwrap();
+        std::fs::write(
+            d.join("proj/pixi.toml"),
+            format!("{head}[tool.rii.health]\nfalse_alarms = {{ max = 2 }}\n"),
+        )
+        .unwrap();
         let e = read_project(&d.join("proj")).err().unwrap().to_string();
         assert!(e.contains("both") && e.contains("keep one"), "{e}");
-        std::fs::write(d.join("proj/pixi.toml"), format!("{head}[tool.rii.preflight]\ncandidate = \"v3\"\nseeds = 5\n")).unwrap();
+        std::fs::write(
+            d.join("proj/pixi.toml"),
+            format!("{head}[tool.rii.preflight]\ncandidate = \"v3\"\nseeds = 5\n"),
+        )
+        .unwrap();
         let e = read_project(&d.join("proj")).err().unwrap().to_string();
         assert!(e.contains("seeds") && e.contains("keep one"), "{e}");
         // A missing policy file is an error, not an empty policy.
@@ -1236,24 +1614,44 @@ mod tests {
     #[test]
     fn a_missing_table_and_an_empty_entrypoint_are_errors() {
         let d = tmp("retired");
-        std::fs::write(d.join("proj/pixi.toml"), "[tool.other]\nentrypoint = [\"x\"]\n").unwrap();
+        std::fs::write(
+            d.join("proj/pixi.toml"),
+            "[tool.other]\nentrypoint = [\"x\"]\n",
+        )
+        .unwrap();
         let e = read_manifest(&d.join("proj")).err().unwrap().to_string();
         assert!(e.contains("no [tool.rii] table"), "{e}");
         std::fs::write(d.join("proj/pixi.toml"), "[tool.rii]\nwaves = [1]\n").unwrap();
-        assert!(read_manifest(&d.join("proj")).unwrap_err().to_string().contains("entrypoint"));
+        assert!(read_manifest(&d.join("proj"))
+            .unwrap_err()
+            .to_string()
+            .contains("entrypoint"));
         // A typo in a key is an error, not a silently ignored setting.
-        std::fs::write(d.join("proj/pixi.toml"), "[tool.rii]\nentrypoint = [\"x\"]\nwavez = [1]\n").unwrap();
+        std::fs::write(
+            d.join("proj/pixi.toml"),
+            "[tool.rii]\nentrypoint = [\"x\"]\nwavez = [1]\n",
+        )
+        .unwrap();
         assert!(read_manifest(&d.join("proj")).is_err());
         let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
     fn the_stress_winds_go_round_the_compass() {
-        let w = Stress { speed: Some(5.0), headings: Some(8), gust: None }.winds();
+        let w = Stress {
+            speed: Some(5.0),
+            headings: Some(8),
+            gust: None,
+        }
+        .winds();
         let labels: Vec<&str> = w.iter().map(|(l, _)| l.as_str()).collect();
         assert_eq!(labels[0], "from N 5 m/s");
         assert_eq!(labels[7], "from NW 5 m/s");
-        assert_eq!(w[0].1, [0.0, -5.0], "a wind from the north moves the air south");
+        assert_eq!(
+            w[0].1,
+            [0.0, -5.0],
+            "a wind from the north moves the air south"
+        );
         // From NW: the air moves to the south-east, the way home from both hubs' farthest sector.
         assert!(w[7].1[0] > 3.5 && w[7].1[1] < -3.5, "{:?}", w[7].1);
         for (_, v) in &w {
@@ -1265,16 +1663,29 @@ mod tests {
 
     #[test]
     fn an_event_has_the_shape_of_the_contract() {
-        let e = FleetEvent::new("d1", 1763590003.0, "info", "release.started", "release abc started", serde_json::Value::Null);
+        let e = FleetEvent::new(
+            "d1",
+            1763590003.0,
+            "info",
+            "release.started",
+            "release abc started",
+            serde_json::Value::Null,
+        );
         let v = serde_json::to_value(&e).unwrap();
         for k in ["proto", "device", "t", "level", "kind", "text", "data"] {
             assert!(v.get(k).is_some(), "missing {k}: {v}");
         }
         assert_eq!(v["proto"], 1);
-        assert!(v["data"].is_object(), "no data is an empty object, as in docs/telemetry.md");
+        assert!(
+            v["data"].is_object(),
+            "no data is an empty object, as in docs/telemetry.md"
+        );
         // Unknown fields are ignored and a missing data is an empty object.
         let back: FleetEvent = serde_json::from_str(r#"{"proto":1,"device":"d2","t":1.0,"level":"warn","kind":"auction.won","text":"won sector 2","extra":3}"#).unwrap();
-        assert_eq!((back.kind.as_str(), back.data.is_object()), ("auction.won", true));
+        assert_eq!(
+            (back.kind.as_str(), back.data.is_object()),
+            ("auction.won", true)
+        );
     }
 
     #[test]
@@ -1284,42 +1695,75 @@ mod tests {
         l.insert("python".to_string(), "3.13.18".to_string());
         l.insert("numpy".to_string(), "2.5.5".to_string());
         l.insert("onnxruntime".to_string(), "1.32.0".to_string());
-        assert_eq!(Health::libs_line(&l).unwrap(), "onnxruntime 1.32.0 · numpy 2.5.5 · python 3.13.18");
+        assert_eq!(
+            Health::libs_line(&l).unwrap(),
+            "onnxruntime 1.32.0 · numpy 2.5.5 · python 3.13.18"
+        );
     }
 
     #[test]
     fn a_symlink_may_not_carry_a_file_out_of_the_project() {
         let d = std::env::temp_dir().join(format!("rii-proto-links-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
-        let (proj, shared, secret) = (d.join("payloads/proj"), d.join("payloads/shared"), d.join("secret"));
+        let (proj, shared, secret) = (
+            d.join("payloads/proj"),
+            d.join("payloads/shared"),
+            d.join("secret"),
+        );
         for p in [&proj, &shared, &secret] {
             std::fs::create_dir_all(p).unwrap();
         }
         std::fs::write(shared.join("lib.py"), "ok\n").unwrap();
         std::fs::write(secret.join("key"), "s3cret\n").unwrap();
-        let toml = |inc: &str, extra: &str| format!("[tool.rii]\nentrypoint = [\"x\"]\n[tool.rii.files]\ninclude = [\"{inc}\"]\n{extra}");
+        let toml = |inc: &str, extra: &str| {
+            format!("[tool.rii]\nentrypoint = [\"x\"]\n[tool.rii.files]\ninclude = [\"{inc}\"]\n{extra}")
+        };
         // 1. A file symlink and a folder symlink out of the project: refused.
         std::os::unix::fs::symlink(secret.join("key"), proj.join("key")).unwrap();
         std::fs::write(proj.join("pixi.toml"), toml("key", "")).unwrap();
-        assert!(pack(&proj).unwrap_err().to_string().contains("outside the project"));
+        assert!(pack(&proj)
+            .unwrap_err()
+            .to_string()
+            .contains("outside the project"));
         std::fs::remove_file(proj.join("key")).unwrap();
         std::os::unix::fs::symlink("../../secret", proj.join("app")).unwrap();
         std::fs::write(proj.join("pixi.toml"), toml("app", "")).unwrap();
-        assert!(pack(&proj).is_err(), "a folder symlink to an undeclared place is refused too");
+        assert!(
+            pack(&proj).is_err(),
+            "a folder symlink to an undeclared place is refused too"
+        );
         // 2. A sibling folder is fine only when declared.
         std::fs::remove_file(proj.join("app")).unwrap();
         std::os::unix::fs::symlink("../shared", proj.join("app")).unwrap();
         std::fs::write(proj.join("pixi.toml"), toml("app", "")).unwrap();
         assert!(pack(&proj).is_err(), "undeclared sibling");
-        std::fs::write(proj.join("pixi.toml"), toml("app", "shared = [\"../shared\"]\n")).unwrap();
+        std::fs::write(
+            proj.join("pixi.toml"),
+            toml("app", "shared = [\"../shared\"]\n"),
+        )
+        .unwrap();
         let (bytes, _) = pack(&proj).unwrap();
         let out = d.join("out");
         unpack(&bytes, &out).unwrap();
-        assert_eq!(std::fs::read_to_string(out.join("app/lib.py")).unwrap(), "ok\n");
+        assert_eq!(
+            std::fs::read_to_string(out.join("app/lib.py")).unwrap(),
+            "ok\n"
+        );
         // 3. A declared folder must itself stay inside the payloads root.
-        std::fs::write(proj.join("pixi.toml"), toml("app", "shared = [\"../../secret\"]\n")).unwrap();
-        assert!(pack(&proj).unwrap_err().to_string().contains("must be a folder inside"));
-        std::fs::write(proj.join("pixi.toml"), toml("app", &format!("shared = [\"{}\"]\n", shared.display()))).unwrap();
+        std::fs::write(
+            proj.join("pixi.toml"),
+            toml("app", "shared = [\"../../secret\"]\n"),
+        )
+        .unwrap();
+        assert!(pack(&proj)
+            .unwrap_err()
+            .to_string()
+            .contains("must be a folder inside"));
+        std::fs::write(
+            proj.join("pixi.toml"),
+            toml("app", &format!("shared = [\"{}\"]\n", shared.display())),
+        )
+        .unwrap();
         assert!(pack(&proj).unwrap_err().to_string().contains("relative"));
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -1329,7 +1773,11 @@ mod tests {
         let d = std::env::temp_dir().join(format!("rii-proto-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("pixi.toml"), "[tool.rii]\nentrypoint = [\"sh\", \"a.sh\"]\n[tool.rii.files]\ninclude = [\"a.sh\"]\n").unwrap();
+        std::fs::write(
+            d.join("pixi.toml"),
+            "[tool.rii]\nentrypoint = [\"sh\", \"a.sh\"]\n[tool.rii.files]\ninclude = [\"a.sh\"]\n",
+        )
+        .unwrap();
         std::fs::write(d.join("a.sh"), "echo hi\n").unwrap();
         let (b1, id1) = pack(&d).unwrap();
         let (_, id2) = pack(&d).unwrap();
@@ -1338,7 +1786,10 @@ mod tests {
         assert_ne!(pack(&d).unwrap().1, id1);
         let out = d.join("out");
         unpack(&b1, &out).unwrap();
-        assert_eq!(std::fs::read_to_string(out.join("a.sh")).unwrap(), "echo hi\n");
+        assert_eq!(
+            std::fs::read_to_string(out.join("a.sh")).unwrap(),
+            "echo hi\n"
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1347,7 +1798,11 @@ mod tests {
         let d = std::env::temp_dir().join(format!("rii-proto-race-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("pixi.toml"), "[tool.rii]\nentrypoint = [\"sh\", \"a.sh\"]\n[tool.rii.files]\ninclude = [\"a.sh\"]\n").unwrap();
+        std::fs::write(
+            d.join("pixi.toml"),
+            "[tool.rii]\nentrypoint = [\"sh\", \"a.sh\"]\n[tool.rii.files]\ninclude = [\"a.sh\"]\n",
+        )
+        .unwrap();
         std::fs::write(d.join("a.sh"), "echo hi\n").unwrap();
         let (bytes, _) = pack(&d).unwrap();
         let out = d.join("releases");
@@ -1356,15 +1811,36 @@ mod tests {
         std::thread::scope(|s| {
             let hs: Vec<_> = (0..8).map(|_| s.spawn(|| unpack(&bytes, &dest))).collect();
             for h in hs {
-                h.join().unwrap().expect("each of them ends well: the later ones find the release there");
+                h.join()
+                    .unwrap()
+                    .expect("each of them ends well: the later ones find the release there");
             }
         });
-        assert_eq!(std::fs::read_to_string(dest.join("a.sh")).unwrap(), "echo hi\n");
-        let left = |p: &Path| -> Vec<String> { std::fs::read_dir(p).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect() };
-        assert_eq!(left(&out), vec!["abc".to_string()], "no work folder is left behind");
-        assert!(unpack(&[b'x'; 1024], &out.join("bad")).is_err(), "a file that is no archive is refused");
+        assert_eq!(
+            std::fs::read_to_string(dest.join("a.sh")).unwrap(),
+            "echo hi\n"
+        );
+        let left = |p: &Path| -> Vec<String> {
+            std::fs::read_dir(p)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect()
+        };
+        assert_eq!(
+            left(&out),
+            vec!["abc".to_string()],
+            "no work folder is left behind"
+        );
+        assert!(
+            unpack(&[b'x'; 1024], &out.join("bad")).is_err(),
+            "a file that is no archive is refused"
+        );
         assert!(!out.join("bad").exists());
-        assert_eq!(left(&out), vec!["abc".to_string()], "a refused archive leaves no work folder either");
+        assert_eq!(
+            left(&out),
+            vec!["abc".to_string()],
+            "a refused archive leaves no work folder either"
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1376,7 +1852,11 @@ mod tests {
             let mut h = tar::Header::new_gnu();
             h.set_entry_type(*kind);
             h.set_size(data.len() as u64);
-            h.set_mode(if *kind == tar::EntryType::Directory { 0o755 } else { 0o644 });
+            h.set_mode(if *kind == tar::EntryType::Directory {
+                0o755
+            } else {
+                0o644
+            });
             let old = h.as_old_mut();
             old.name[..name.len()].copy_from_slice(name.as_bytes());
             old.linkname[..link.len()].copy_from_slice(link.as_bytes());
@@ -1387,26 +1867,58 @@ mod tests {
     }
 
     fn names_in(p: &Path) -> Vec<String> {
-        let mut v: Vec<String> = std::fs::read_dir(p).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        let mut v: Vec<String> = std::fs::read_dir(p)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
         v.sort();
         v
     }
 
     #[test]
-    fn a_release_archive_with_an_entry_that_leaves_its_folder_is_refused_and_leaves_nothing_behind() {
+    fn a_release_archive_with_an_entry_that_leaves_its_folder_is_refused_and_leaves_nothing_behind()
+    {
         use tar::EntryType::{Fifo, Link, Regular, Symlink};
         type Entry<'a> = (&'a str, tar::EntryType, &'a str, &'a [u8]);
         let cases: &[(&str, &[Entry])] = &[
             ("a name with '..'", &[("../x", Regular, "", b"x")]),
-            ("a '..' in the middle of a name", &[("a/../../x", Regular, "", b"x")]),
+            (
+                "a '..' in the middle of a name",
+                &[("a/../../x", Regular, "", b"x")],
+            ),
             ("an absolute path", &[("/rii-hostile/x", Regular, "", b"x")]),
-            ("a symlink to a folder outside", &[("link", Symlink, "../../elsewhere", b"")]),
-            ("a symlink to an absolute path", &[("link", Symlink, "/etc", b"")]),
-            ("a symlink that stays inside", &[("a.txt", Regular, "", b"x"), ("link", Symlink, "a.txt", b"")]),
-            ("a hard link to a file outside", &[("link", Link, "../x", b"")]),
-            ("a file written through a symlink", &[("link", Symlink, "..", b""), ("link/x", Regular, "", b"x")]),
+            (
+                "a symlink to a folder outside",
+                &[("link", Symlink, "../../elsewhere", b"")],
+            ),
+            (
+                "a symlink to an absolute path",
+                &[("link", Symlink, "/etc", b"")],
+            ),
+            (
+                "a symlink that stays inside",
+                &[
+                    ("a.txt", Regular, "", b"x"),
+                    ("link", Symlink, "a.txt", b""),
+                ],
+            ),
+            (
+                "a hard link to a file outside",
+                &[("link", Link, "../x", b"")],
+            ),
+            (
+                "a file written through a symlink",
+                &[("link", Symlink, "..", b""), ("link/x", Regular, "", b"x")],
+            ),
             ("a named pipe", &[("pipe", Fifo, "", b"")]),
-            ("a bad entry after good ones", &[("pixi.toml", Regular, "", b"x"), ("sub/a.txt", Regular, "", b"x"), ("../x", Regular, "", b"x")]),
+            (
+                "a bad entry after good ones",
+                &[
+                    ("pixi.toml", Regular, "", b"x"),
+                    ("sub/a.txt", Regular, "", b"x"),
+                    ("../x", Regular, "", b"x"),
+                ],
+            ),
         ];
         for (i, (what, entries)) in cases.iter().enumerate() {
             let d = tmp(&format!("hostile-{i}"));
@@ -1414,8 +1926,16 @@ mod tests {
             std::fs::create_dir_all(&releases).unwrap();
             let err = unpack(&hostile(entries), &releases.join("r")).expect_err(what);
             assert!(format!("{err:#}").contains("refused"), "{what}: {err:#}");
-            assert_eq!(names_in(&releases), Vec::<String>::new(), "{what}: neither the release, nor a work folder, nor a file outside it is left");
-            assert_eq!(names_in(&d), vec!["proj".to_string(), "releases".to_string()], "{what}: nothing next to the releases folder either");
+            assert_eq!(
+                names_in(&releases),
+                Vec::<String>::new(),
+                "{what}: neither the release, nor a work folder, nor a file outside it is left"
+            );
+            assert_eq!(
+                names_in(&d),
+                vec!["proj".to_string(), "releases".to_string()],
+                "{what}: nothing next to the releases folder either"
+            );
             let _ = std::fs::remove_dir_all(&d);
         }
     }
@@ -1424,10 +1944,17 @@ mod tests {
     fn a_release_archive_of_another_tool_with_folders_and_dot_names_is_still_unpacked() {
         use tar::EntryType::{Directory, Regular};
         let d = tmp("foreign");
-        let bytes = hostile(&[("./pixi.toml", Regular, "", b"a"), ("src/", Directory, "", b""), ("src/run.sh", Regular, "", b"b")]);
+        let bytes = hostile(&[
+            ("./pixi.toml", Regular, "", b"a"),
+            ("src/", Directory, "", b""),
+            ("src/run.sh", Regular, "", b"b"),
+        ]);
         unpack(&bytes, &d.join("r")).unwrap();
         assert_eq!(std::fs::read_to_string(d.join("r/pixi.toml")).unwrap(), "a");
-        assert_eq!(std::fs::read_to_string(d.join("r/src/run.sh")).unwrap(), "b");
+        assert_eq!(
+            std::fs::read_to_string(d.join("r/src/run.sh")).unwrap(),
+            "b"
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1435,9 +1962,15 @@ mod tests {
     fn a_files_table_with_only_shared_is_a_valid_manifest() {
         let d = tmp("files-default");
         let proj = d.join("proj");
-        std::fs::write(proj.join("pixi.toml"), "[tool.rii]\nentrypoint = [\"x\"]\n[tool.rii.files]\nshared = []\n").unwrap();
+        std::fs::write(
+            proj.join("pixi.toml"),
+            "[tool.rii]\nentrypoint = [\"x\"]\n[tool.rii.files]\nshared = []\n",
+        )
+        .unwrap();
         let m = read_manifest(&proj).expect("include may be left out");
-        assert!(m.files.is_some_and(|f| f.include.is_empty() && f.shared.is_empty()));
+        assert!(m
+            .files
+            .is_some_and(|f| f.include.is_empty() && f.shared.is_empty()));
         let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -8,7 +8,10 @@
 use crate::drone::DroneCore;
 use crate::{round3, unix_now};
 use patrol_core::{Command, Params, Phase};
-use rii_proto::params::{check_values, lookup, AppliedParams, CommandAck, CommandOrder, Envelope, ParamsFile, CEILING_DEFAULT_M, CHARGE_S_DEFAULT, MIN_AGL_DEFAULT_M, THRESHOLD_DEFAULT};
+use rii_proto::params::{
+    check_values, lookup, AppliedParams, CommandAck, CommandOrder, Envelope, ParamsFile,
+    CEILING_DEFAULT_M, CHARGE_S_DEFAULT, MIN_AGL_DEFAULT_M, THRESHOLD_DEFAULT,
+};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -93,7 +96,12 @@ impl Live {
 
 impl Default for Live {
     fn default() -> Live {
-        Live::new(Envelope::default(), &Params::default(), MIN_AGL_DEFAULT_M, CHARGE_S_DEFAULT)
+        Live::new(
+            Envelope::default(),
+            &Params::default(),
+            MIN_AGL_DEFAULT_M,
+            CHARGE_S_DEFAULT,
+        )
     }
 }
 
@@ -140,7 +148,11 @@ impl DroneCore {
         let mut want = self.live.base.clone();
         want.extend(f.values.iter().map(|(k, v)| (k.clone(), *v)));
         let flying = self.flying();
-        let changed: BTreeMap<String, f64> = want.iter().filter(|(k, v)| current.get(*k) != Some(*v)).map(|(k, v)| (k.clone(), *v)).collect();
+        let changed: BTreeMap<String, f64> = want
+            .iter()
+            .filter(|(k, v)| current.get(*k) != Some(*v))
+            .map(|(k, v)| (k.clone(), *v))
+            .collect();
         let mut refusals = vec![];
         let mut drop = vec![];
         for (k, v) in &changed {
@@ -162,10 +174,18 @@ impl DroneCore {
         let eff = |k: &str| want.get(k).copied().unwrap_or(0.0);
         let mut pair = vec![];
         if !drop.iter().any(|d| d == "agl" || d == "ceiling") && eff("agl") > eff("ceiling") {
-            pair.push(format!("agl {} is above the ceiling {} that would be in force", eff("agl"), eff("ceiling")));
+            pair.push(format!(
+                "agl {} is above the ceiling {} that would be in force",
+                eff("agl"),
+                eff("ceiling")
+            ));
         }
         if !drop.iter().any(|d| d == "agl" || d == "min_agl") && eff("agl") < eff("min_agl") {
-            pair.push(format!("agl {} is below min_agl {} that would be in force", eff("agl"), eff("min_agl")));
+            pair.push(format!(
+                "agl {} is below min_agl {} that would be in force",
+                eff("agl"),
+                eff("min_agl")
+            ));
         }
         if !pair.is_empty() {
             refusals.extend(pair);
@@ -175,7 +195,13 @@ impl DroneCore {
         }
         if !refusals.is_empty() {
             for why in &refusals {
-                self.ev(now, "warn", "param.rejected", format!("{} refuses generation {}: {why}", self.name(), f.generation), json!({"generation": f.generation, "why": why, "by": f.by}));
+                self.ev(
+                    now,
+                    "warn",
+                    "param.rejected",
+                    format!("{} refuses generation {}: {why}", self.name(), f.generation),
+                    json!({"generation": f.generation, "why": why, "by": f.by}),
+                );
             }
             self.live.refused = refusals.clone();
             self.live.dirty = true;
@@ -194,12 +220,20 @@ impl DroneCore {
         for (k, v) in &want {
             if old.get(k) != Some(v) {
                 let unit = lookup(k).map_or("", |d| d.unit);
-                line.push(format!("{k} {}→{v} {unit}", old.get(k).copied().unwrap_or(0.0)));
+                line.push(format!(
+                    "{k} {}→{v} {unit}",
+                    old.get(k).copied().unwrap_or(0.0)
+                ));
                 set_in(&mut p, &mut live, k, *v);
             }
         }
         live.generation = f.generation;
-        live.overridden = f.values.keys().filter(|k| !drop.contains(k)).cloned().collect();
+        live.overridden = f
+            .values
+            .keys()
+            .filter(|k| !drop.contains(k))
+            .cloned()
+            .collect();
         live.applied_at = unix_now();
         if refusals.is_empty() {
             live.refused.clear();
@@ -224,11 +258,23 @@ impl DroneCore {
 
     /// What `params-applied.json` says.
     pub fn applied(&self) -> AppliedParams {
-        AppliedParams { generation: self.live.generation, values: self.live.values(&self.cfg.params), overridden: self.live.overridden.clone(), at: self.live.applied_at, refused: self.live.refused.clone() }
+        AppliedParams {
+            generation: self.live.generation,
+            values: self.live.values(&self.cfg.params),
+            overridden: self.live.overridden.clone(),
+            at: self.live.applied_at,
+            refused: self.live.refused.clone(),
+        }
     }
 
     fn ack(&mut self, id: &str, name: &str, state: &str, why: &str) {
-        self.live.ack = Some(CommandAck { id: id.into(), name: name.into(), state: state.into(), why: why.into(), at: unix_now() });
+        self.live.ack = Some(CommandAck {
+            id: id.into(),
+            name: name.into(),
+            state: state.into(),
+            why: why.into(),
+            at: unix_now(),
+        });
         self.live.ack_dirty = true;
     }
 
@@ -236,7 +282,13 @@ impl DroneCore {
     pub fn command(&mut self, now: f64, order: &CommandOrder) {
         let (id, name) = (order.id.as_str(), order.name.as_str());
         let refuse = |me: &mut DroneCore, why: String| {
-            me.ev(now, "warn", "command.rejected", format!("{} refuses '{name}': {why}", me.name()), json!({"id": id, "name": name, "why": why}));
+            me.ev(
+                now,
+                "warn",
+                "command.rejected",
+                format!("{} refuses '{name}': {why}", me.name()),
+                json!({"id": id, "name": name, "why": why}),
+            );
             me.ack(id, name, "refused", &why);
         };
         if self.live.down {
@@ -246,17 +298,36 @@ impl DroneCore {
             return refuse(self, "the drone is lost".into());
         }
         if self.human() {
-            return refuse(self, "a person flies the drone; the mode switch wins".into());
+            return refuse(
+                self,
+                "a person flies the drone; the mode switch wins".into(),
+            );
         }
         let phase = self.brain.phase();
         let on_pad = self.state().landed.is_some();
         match name {
             "hold" => {
                 if on_pad || !matches!(phase, Phase::Takeoff | Phase::Transit | Phase::Patrol) {
-                    return refuse(self, format!("hold is for a drone on patrol; this one is {}", if on_pad { "on its pad".to_string() } else { phase.as_str().to_string() }));
+                    return refuse(
+                        self,
+                        format!(
+                            "hold is for a drone on patrol; this one is {}",
+                            if on_pad {
+                                "on its pad".to_string()
+                            } else {
+                                phase.as_str().to_string()
+                            }
+                        ),
+                    );
                 }
                 self.live.hold = true;
-                self.ev(now, "info", "command.done", format!("{} holds its position and height", self.name()), json!({"id": id, "name": name}));
+                self.ev(
+                    now,
+                    "info",
+                    "command.done",
+                    format!("{} holds its position and height", self.name()),
+                    json!({"id": id, "name": name}),
+                );
                 self.ack(id, name, "done", "");
             }
             "return" => {
@@ -264,10 +335,22 @@ impl DroneCore {
                 self.live.hold = false;
                 self.refresh_standby(now);
                 if on_pad {
-                    self.ev(now, "info", "command.done", format!("{} stays on its pad", self.name()), json!({"id": id, "name": name}));
+                    self.ev(
+                        now,
+                        "info",
+                        "command.done",
+                        format!("{} stays on its pad", self.name()),
+                        json!({"id": id, "name": name}),
+                    );
                     self.ack(id, name, "done", "");
                 } else {
-                    self.ev(now, "info", "command.accepted", format!("{} returns to its hub", self.name()), json!({"id": id, "name": name}));
+                    self.ev(
+                        now,
+                        "info",
+                        "command.accepted",
+                        format!("{} returns to its hub", self.name()),
+                        json!({"id": id, "name": name}),
+                    );
                     self.ack(id, name, "accepted", "");
                 }
             }
@@ -276,7 +359,13 @@ impl DroneCore {
                 if on_pad {
                     self.live.ret = true;
                     self.refresh_standby(now);
-                    self.ev(now, "info", "command.done", format!("{} stays on its pad", self.name()), json!({"id": id, "name": name}));
+                    self.ev(
+                        now,
+                        "info",
+                        "command.done",
+                        format!("{} stays on its pad", self.name()),
+                        json!({"id": id, "name": name}),
+                    );
                     self.ack(id, name, "done", "");
                 } else {
                     self.live.land = true;
@@ -284,7 +373,13 @@ impl DroneCore {
                     self.live.ret = true;
                     self.refresh_standby(now);
                     self.circle = None;
-                    self.ev(now, "warn", "command.accepted", format!("{} lands where it is", self.name()), json!({"id": id, "name": name}));
+                    self.ev(
+                        now,
+                        "warn",
+                        "command.accepted",
+                        format!("{} lands where it is", self.name()),
+                        json!({"id": id, "name": name}),
+                    );
                     self.ack(id, name, "accepted", "");
                 }
             }
@@ -295,10 +390,19 @@ impl DroneCore {
                     self.live.land = false;
                 }
                 self.refresh_standby(now);
-                self.ev(now, "info", "command.done", format!("{} goes back to its patrol", self.name()), json!({"id": id, "name": name}));
+                self.ev(
+                    now,
+                    "info",
+                    "command.done",
+                    format!("{} goes back to its patrol", self.name()),
+                    json!({"id": id, "name": name}),
+                );
                 self.ack(id, name, "done", "");
             }
-            other => refuse(self, format!("'{other}' is not a command (hold, return, land-here, resume)")),
+            other => refuse(
+                self,
+                format!("'{other}' is not a command (hold, return, land-here, resume)"),
+            ),
         }
     }
 
@@ -315,34 +419,63 @@ impl DroneCore {
             return Command::LandHere;
         }
         if self.live.hold {
-            if matches!(self.brain.phase(), Phase::Takeoff | Phase::Transit | Phase::Patrol) && !st_landed {
+            if matches!(
+                self.brain.phase(),
+                Phase::Takeoff | Phase::Transit | Phase::Patrol
+            ) && !st_landed
+            {
                 return Command::Idle;
             }
             // The energy rule took the drone home: the hold is over.
             self.live.hold = false;
-            self.ev(now, "info", "command.ended", format!("{}: the energy rule ended the hold", self.name()), json!({"name": "hold"}));
+            self.ev(
+                now,
+                "info",
+                "command.ended",
+                format!("{}: the energy rule ended the hold", self.name()),
+                json!({"name": "hold"}),
+            );
         }
         match cmd {
-            Command::Takeoff { agl } => Command::Takeoff { agl: self.clamp_agl(agl) },
-            Command::Goto { x, y, agl } => Command::Goto { x, y, agl: self.clamp_agl(agl) },
+            Command::Takeoff { agl } => Command::Takeoff {
+                agl: self.clamp_agl(agl),
+            },
+            Command::Goto { x, y, agl } => Command::Goto {
+                x,
+                y,
+                agl: self.clamp_agl(agl),
+            },
             c => c,
         }
     }
 
     fn clamp_agl(&self, agl: f64) -> f64 {
-        agl.min(self.live.ceiling).max(self.live.min_agl.min(self.live.ceiling))
+        agl.min(self.live.ceiling)
+            .max(self.live.min_agl.min(self.live.ceiling))
     }
 
     /// After the vehicle moved: has a land-here or a return finished?
     pub(crate) fn live_after(&mut self, now: f64, touched_down: bool, landed: bool, pos: [f64; 3]) {
-        let Some(ack) = self.live.ack.clone().filter(|a| a.state == "accepted") else { return };
+        let Some(ack) = self.live.ack.clone().filter(|a| a.state == "accepted") else {
+            return;
+        };
         if landed && (touched_down || ack.name == "return") {
             self.live.land = false;
-            self.ev(now, "info", "command.done", format!("{} is on a pad", self.name()), json!({"id": ack.id, "name": ack.name}));
+            self.ev(
+                now,
+                "info",
+                "command.done",
+                format!("{} is on a pad", self.name()),
+                json!({"id": ack.id, "name": ack.name}),
+            );
             self.ack(&ack.id, &ack.name, "done", "");
             return;
         }
-        if ack.name == "land-here" && self.live.land && !landed && pos[2] - self.site_ground(pos[0], pos[1]) <= 0.3 {
+        if ack.name == "land-here"
+            && self.live.land
+            && !landed
+            && pos[2] - self.site_ground(pos[0], pos[1]) <= 0.3
+        {
             let water = self.site_ground(pos[0], pos[1]) <= 0.0;
             self.live.land = false;
             self.live.down = true;
@@ -350,14 +483,37 @@ impl DroneCore {
             self.ev(
                 now,
                 "error",
-                if water { "command.lost" } else { "command.down" },
-                format!("{} landed at ({:.0}, {:.0}){}", self.name(), pos[0], pos[1], if water { " on water: counted as lost" } else { ": down until a person puts it back on a pad" }),
+                if water {
+                    "command.lost"
+                } else {
+                    "command.down"
+                },
+                format!(
+                    "{} landed at ({:.0}, {:.0}){}",
+                    self.name(),
+                    pos[0],
+                    pos[1],
+                    if water {
+                        " on water: counted as lost"
+                    } else {
+                        ": down until a person puts it back on a pad"
+                    }
+                ),
                 json!({"id": ack.id, "x": pos[0].round(), "y": pos[1].round(), "water": water}),
             );
             if water {
                 self.lost = true;
             }
-            self.ack(&ack.id, &ack.name, "done", if water { "landed on water; the twin counts the drone as lost" } else { "landed where it was; down" });
+            self.ack(
+                &ack.id,
+                &ack.name,
+                "done",
+                if water {
+                    "landed on water; the twin counts the drone as lost"
+                } else {
+                    "landed where it was; down"
+                },
+            );
         }
     }
 }
@@ -371,8 +527,16 @@ pub struct Files {
 
 impl Files {
     pub fn new(dir: &Path) -> Files {
-        let last_order = std::fs::read_to_string(dir.join("command-ack.json")).ok().and_then(|t| serde_json::from_str::<CommandAck>(&t).ok()).map(|a| a.id).unwrap_or_default();
-        Files { dir: dir.to_path_buf(), last_poll: f64::NEG_INFINITY, last_order }
+        let last_order = std::fs::read_to_string(dir.join("command-ack.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str::<CommandAck>(&t).ok())
+            .map(|a| a.id)
+            .unwrap_or_default();
+        Files {
+            dir: dir.to_path_buf(),
+            last_poll: f64::NEG_INFINITY,
+            last_order,
+        }
     }
 
     /// At start: a record kept for this drone applies before the first step (values that do not fit this release are left out).

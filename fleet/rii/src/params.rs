@@ -6,7 +6,10 @@
 
 use super::{now, Device, Fleet};
 use anyhow::{anyhow, bail, Result};
-use rii_proto::params::{check_values, parse_pairs, peek_params, show, sign_params, default_of, lookup, AppliedParams, CommandAck, ParamRecord, ParamsView, COMMANDS, PARAMS_PROTO};
+use rii_proto::params::{
+    check_values, default_of, lookup, parse_pairs, peek_params, show, sign_params, AppliedParams,
+    CommandAck, ParamRecord, ParamsView, COMMANDS, PARAMS_PROTO,
+};
 use rii_proto::trust::{self, Signed};
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -51,14 +54,20 @@ impl Fleet {
 
     /// `GET /params` of a drone: what it flies with, what is asked, the envelope that applies.
     pub async fn params_view(&self, d: &Device) -> Result<ParamsView> {
-        let r = self.http.get(format!("{}/params", d.url)).timeout(Duration::from_secs(5));
+        let r = self
+            .http
+            .get(format!("{}/params", d.url))
+            .timeout(Duration::from_secs(5));
         Ok(self.done(d, r).await?.json().await?)
     }
 
     async fn hub_params_generation(&self, device: &str) -> u64 {
         let mut best = 0;
         for hub in self.hubs() {
-            if let Ok(Some(s)) = self.hub_get::<Signed>(hub, &format!("/params/{device}")).await {
+            if let Ok(Some(s)) = self
+                .hub_get::<Signed>(hub, &format!("/params/{device}"))
+                .await
+            {
                 if let Ok(r) = peek_params(&s) {
                     best = best.max(r.generation);
                 }
@@ -69,7 +78,11 @@ impl Fleet {
 
     /// The values to ask for on one drone: the overrides in force (the record it holds) with `pairs` on top.
     fn merged(view: &ParamsView, pairs: &[(String, Option<f64>)]) -> BTreeMap<String, f64> {
-        let mut v = view.desired.as_ref().map(|d| d.values.clone()).unwrap_or_default();
+        let mut v = view
+            .desired
+            .as_ref()
+            .map(|d| d.values.clone())
+            .unwrap_or_default();
         for (k, x) in pairs {
             match x {
                 Some(x) => {
@@ -85,17 +98,33 @@ impl Fleet {
 
     /// Why `pairs` cannot be set on a drone with this `view` (empty: they can).
     pub fn why_not(view: &ParamsView, pairs: &[(String, Option<f64>)]) -> Vec<String> {
-        let asked: BTreeMap<String, f64> = pairs.iter().filter_map(|(k, v)| v.map(|v| (k.clone(), v))).collect();
+        let asked: BTreeMap<String, f64> = pairs
+            .iter()
+            .filter_map(|(k, v)| v.map(|v| (k.clone(), v)))
+            .collect();
         let mut why = check_values(&asked, &view.envelope, view.flying, None);
         // The values that stay, with what is asked, still have to fit together.
         let all = Self::merged(view, pairs);
-        let eff = |k: &str| all.get(k).copied().or_else(|| view.applied.as_ref().and_then(|a| a.values.get(k).copied())).unwrap_or_else(|| default_of(k));
+        let eff = |k: &str| {
+            all.get(k)
+                .copied()
+                .or_else(|| view.applied.as_ref().and_then(|a| a.values.get(k).copied()))
+                .unwrap_or_else(|| default_of(k))
+        };
         let touched = |a: &str, b: &str| asked.contains_key(a) || asked.contains_key(b);
         if touched("agl", "ceiling") && eff("agl") > eff("ceiling") {
-            why.push(format!("agl {} is above the ceiling {} that would be in force", eff("agl"), eff("ceiling")));
+            why.push(format!(
+                "agl {} is above the ceiling {} that would be in force",
+                eff("agl"),
+                eff("ceiling")
+            ));
         }
         if touched("agl", "min_agl") && eff("agl") < eff("min_agl") {
-            why.push(format!("agl {} is below min_agl {} that would be in force", eff("agl"), eff("min_agl")));
+            why.push(format!(
+                "agl {} is below min_agl {} that would be in force",
+                eff("agl"),
+                eff("min_agl")
+            ));
         }
         why.sort();
         why.dedup();
@@ -103,7 +132,12 @@ impl Fleet {
     }
 
     /// `rii set <who> name=value …`. Nothing is written unless every target accepts every value.
-    pub async fn set_params(&self, who: &str, words: &[String], wait_s: f64) -> Result<Vec<SetOutcome>> {
+    pub async fn set_params(
+        &self,
+        who: &str,
+        words: &[String],
+        wait_s: f64,
+    ) -> Result<Vec<SetOutcome>> {
         let pairs = parse_pairs(words).map_err(|e| anyhow!(e))?;
         if pairs.is_empty() {
             bail!("nothing to set: give name=value (e.g. agl=75), or name=default to drop an override");
@@ -120,7 +154,10 @@ impl Fleet {
                     refusals.extend(why.into_iter().map(|w| format!("{}: {w}", d.name)));
                     views.push(v);
                 }
-                Err(e) => refusals.push(format!("{}: cannot be asked for its parameters ({e:#})", d.name)),
+                Err(e) => refusals.push(format!(
+                    "{}: cannot be asked for its parameters ({e:#})",
+                    d.name
+                )),
             }
         }
         if !refusals.is_empty() {
@@ -148,7 +185,14 @@ impl Fleet {
         Ok(out)
     }
 
-    async fn send_params(&self, d: &Device, before: &ParamsView, record: ParamRecord, key: &trust::KeyPair, wait_s: f64) -> Result<SetOutcome> {
+    async fn send_params(
+        &self,
+        d: &Device,
+        before: &ParamsView,
+        record: ParamRecord,
+        key: &trust::KeyPair,
+        wait_s: f64,
+    ) -> Result<SetOutcome> {
         let env = sign_params(&record, key);
         let generation = record.generation;
         // The hubs first: they keep it for a drone that cannot be reached now, and for the log. One that takes it is enough.
@@ -156,7 +200,13 @@ impl Fleet {
         let mut taken = 0;
         let mut failed = vec![];
         for hub in &hubs {
-            let r = self.http.put(format!("{}/params/{}", hub.url, d.name)).json(&env).timeout(Duration::from_secs(5)).send().await;
+            let r = self
+                .http
+                .put(format!("{}/params/{}", hub.url, d.name))
+                .json(&env)
+                .timeout(Duration::from_secs(5))
+                .send()
+                .await;
             match r {
                 Ok(r) if r.status().is_success() => match r.json::<Signed>().await.ok().and_then(|w| peek_params(&w).ok()) {
                     Some(w) if w.generation > generation => bail!("{}: hub {} holds a newer parameter record (generation {}): somebody else is setting parameters", d.name, hub.name, w.generation),
@@ -171,23 +221,41 @@ impl Fleet {
         }
         // Then the drone itself, now.
         let body = serde_json::to_vec(&env)?;
-        let req = self.http.post(format!("{}/params", d.url)).header("content-type", "application/json").body(body.clone()).timeout(Duration::from_secs(5));
+        let req = self
+            .http
+            .post(format!("{}/params", d.url))
+            .header("content-type", "application/json")
+            .body(body.clone())
+            .timeout(Duration::from_secs(5));
         let mut lines = vec![];
         match self.signed(d, req, &body)?.send().await {
             Ok(r) if r.status().is_success() => {}
             Ok(r) => {
                 let said = r.text().await.unwrap_or_default();
-                bail!("{}: the drone refused generation {generation}: {}", d.name, said.trim());
+                bail!(
+                    "{}: the drone refused generation {generation}: {}",
+                    d.name,
+                    said.trim()
+                );
             }
-            Err(e) => lines.push(format!("the drone did not answer ({}); it takes the record from a hub when it can", e.without_url())),
+            Err(e) => lines.push(format!(
+                "the drone did not answer ({}); it takes the record from a hub when it can",
+                e.without_url()
+            )),
         }
         // And the brain's answer: what it flies with now.
         let until = std::time::Instant::now() + Duration::from_secs_f64(wait_s);
         let mut view = None;
         loop {
             if let Ok(v) = self.params_view(d).await {
-                let done = v.applied.as_ref().is_some_and(|a| a.generation >= generation);
-                let refused = v.applied.as_ref().is_some_and(|a| !a.refused.is_empty() && a.generation < generation);
+                let done = v
+                    .applied
+                    .as_ref()
+                    .is_some_and(|a| a.generation >= generation);
+                let refused = v
+                    .applied
+                    .as_ref()
+                    .is_some_and(|a| !a.refused.is_empty() && a.generation < generation);
                 view = Some(v);
                 if done || refused {
                     break;
@@ -204,16 +272,30 @@ impl Fleet {
                 applied = true;
                 lines.extend(diff_lines(before.applied.as_ref(), a));
             } else if let Some(a) = v.applied.as_ref().filter(|a| !a.refused.is_empty()) {
-                lines.extend(a.refused.iter().map(|r| format!("the brain refused it: {r}")));
+                lines.extend(
+                    a.refused
+                        .iter()
+                        .map(|r| format!("the brain refused it: {r}")),
+                );
             } else {
                 lines.push("accepted, not yet flown (the brain has not answered)".into());
             }
         }
-        Ok(SetOutcome { device: d.name.clone(), generation, applied, lines })
+        Ok(SetOutcome {
+            device: d.name.clone(),
+            generation,
+            applied,
+            lines,
+        })
     }
 
     /// `rii cmd <who> hold|return|land-here|resume`.
-    pub async fn command_drones(&self, who: &str, name: &str, wait_s: f64) -> Result<Vec<CmdOutcome>> {
+    pub async fn command_drones(
+        &self,
+        who: &str,
+        name: &str,
+        wait_s: f64,
+    ) -> Result<Vec<CmdOutcome>> {
         if !COMMANDS.contains(&name) {
             bail!("'{name}' is not a command ({})", COMMANDS.join(", "));
         }
@@ -222,7 +304,11 @@ impl Fleet {
         let mut out = vec![];
         for d in self.targets(who)? {
             let id = trust::random_hex(8);
-            let req = self.http.post(format!("{}/cmd", d.url)).query(&[("name", name), ("id", id.as_str()), ("by", by.as_str())]).timeout(Duration::from_secs(5));
+            let req = self
+                .http
+                .post(format!("{}/cmd", d.url))
+                .query(&[("name", name), ("id", id.as_str()), ("by", by.as_str())])
+                .timeout(Duration::from_secs(5));
             self.done(d, self.signed(d, req, &[])?).await?;
             let until = std::time::Instant::now() + Duration::from_secs_f64(wait_s);
             let mut ack = None;
@@ -241,7 +327,11 @@ impl Fleet {
                 }
                 tokio::time::sleep(Duration::from_millis(300)).await;
             }
-            out.push(CmdOutcome { device: d.name.clone(), id, ack });
+            out.push(CmdOutcome {
+                device: d.name.clone(),
+                id,
+                ack,
+            });
         }
         Ok(out)
     }
@@ -255,7 +345,11 @@ fn diff_lines(before: Option<&AppliedParams>, after: &AppliedParams) -> Vec<Stri
         if old != Some(new) {
             let d = lookup(k);
             let fmt = |x: f64| d.as_ref().map_or(x.to_string(), |d| show(d, x));
-            v.push(format!("{k} {} → {}", old.map_or("—".into(), |o| fmt(*o)), fmt(*new)));
+            v.push(format!(
+                "{k} {} → {}",
+                old.map_or("—".into(), |o| fmt(*o)),
+                fmt(*new)
+            ));
         }
     }
     if v.is_empty() {

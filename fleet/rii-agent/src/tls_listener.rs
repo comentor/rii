@@ -42,8 +42,17 @@ impl TlsListener {
                 };
                 let (acceptor, tx) = (acceptor.clone(), tx.clone());
                 tokio::spawn(async move {
-                    let Ok(Ok(stream)) = tokio::time::timeout(HANDSHAKE, acceptor.accept(tcp_stream)).await else { return };
-                    let name = stream.get_ref().1.peer_certificates().and_then(|c| c.first()).and_then(rii_tls::peer_name);
+                    let Ok(Ok(stream)) =
+                        tokio::time::timeout(HANDSHAKE, acceptor.accept(tcp_stream)).await
+                    else {
+                        return;
+                    };
+                    let name = stream
+                        .get_ref()
+                        .1
+                        .peer_certificates()
+                        .and_then(|c| c.first())
+                        .and_then(rii_tls::peer_name);
                     if let Some(name) = name {
                         let _ = tx.send((stream, Peer(name))).await;
                     }

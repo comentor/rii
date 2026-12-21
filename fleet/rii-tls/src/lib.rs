@@ -9,7 +9,10 @@
 //! mode 0600). Only the directory of whoever issues certificates holds `ca.key`; a device's own directory never does.
 
 use anyhow::{anyhow, bail, Context, Result};
-use rcgen::{BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose};
+use rcgen::{
+    BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
+    KeyUsagePurpose,
+};
 use rustls::crypto::ring::default_provider;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -34,7 +37,13 @@ pub fn is_role(name: &str) -> bool {
 
 /// A device or role name that goes into a certificate and a file name: letters, digits, `-`, `_`, `.`; not empty, not `ca`.
 pub fn check_name(name: &str) -> Result<()> {
-    let ok = !name.is_empty() && name.len() <= 64 && name != "ca" && !name.starts_with('.') && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    let ok = !name.is_empty()
+        && name.len() <= 64
+        && name != "ca"
+        && !name.starts_with('.')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
     if !ok {
         bail!("{name:?} is not a name for a certificate (letters, digits, - _ . only; not 'ca')");
     }
@@ -45,7 +54,12 @@ fn write_private(path: &Path, pem: &str) -> Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let _ = std::fs::remove_file(path);
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path).with_context(|| format!("{}", path.display()))?;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .with_context(|| format!("{}", path.display()))?;
     f.write_all(pem.as_bytes())?;
     Ok(())
 }
@@ -55,7 +69,10 @@ fn utc(unix: i64) -> Result<time::OffsetDateTime> {
 }
 
 fn now_unix() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 /// What a certificate is issued with.
@@ -71,7 +88,11 @@ pub struct Issue {
 
 impl Default for Issue {
     fn default() -> Issue {
-        Issue { hosts: vec![], window: None, days: 365 }
+        Issue {
+            hosts: vec![],
+            window: None,
+            days: 365,
+        }
     }
 }
 
@@ -86,11 +107,15 @@ impl Ca {
     pub fn create(dir: &Path, days: u32) -> Result<Ca> {
         std::fs::create_dir_all(dir)?;
         if dir.join(CA_KEY).exists() || dir.join(CA_CERT).exists() {
-            bail!("{} already holds a CA; remove it first to start a new fleet", dir.display());
+            bail!(
+                "{} already holds a CA; remove it first to start a new fleet",
+                dir.display()
+            );
         }
         let key = KeyPair::generate().map_err(|e| anyhow!("{e}"))?;
         let mut p = CertificateParams::new(Vec::<String>::new()).map_err(|e| anyhow!("{e}"))?;
-        p.distinguished_name.push(DnType::CommonName, "rii fleet CA");
+        p.distinguished_name
+            .push(DnType::CommonName, "rii fleet CA");
         p.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
         p.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
         p.not_before = utc(now_unix() - 60)?;
@@ -103,9 +128,18 @@ impl Ca {
     }
 
     pub fn load(dir: &Path) -> Result<Ca> {
-        let cert_pem = std::fs::read_to_string(dir.join(CA_CERT)).with_context(|| format!("{}", dir.join(CA_CERT).display()))?;
-        let key_pem = std::fs::read_to_string(dir.join(CA_KEY)).with_context(|| format!("{}: this directory holds no CA key, only its owner can issue", dir.join(CA_KEY).display()))?;
-        Ok(Ca { cert_pem, key: KeyPair::from_pem(&key_pem).map_err(|e| anyhow!("{e}"))? })
+        let cert_pem = std::fs::read_to_string(dir.join(CA_CERT))
+            .with_context(|| format!("{}", dir.join(CA_CERT).display()))?;
+        let key_pem = std::fs::read_to_string(dir.join(CA_KEY)).with_context(|| {
+            format!(
+                "{}: this directory holds no CA key, only its owner can issue",
+                dir.join(CA_KEY).display()
+            )
+        })?;
+        Ok(Ca {
+            cert_pem,
+            key: KeyPair::from_pem(&key_pem).map_err(|e| anyhow!("{e}"))?,
+        })
     }
 
     /// Makes `<name>.crt` and `<name>.key` in `out` (and a copy of `ca.crt` there, so the directory is all a device needs).
@@ -123,11 +157,17 @@ impl Ca {
         p.distinguished_name.push(DnType::CommonName, name);
         p.is_ca = IsCa::ExplicitNoCa;
         p.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-        p.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth, ExtendedKeyUsagePurpose::ClientAuth];
-        let (from, to) = what.window.unwrap_or((now_unix() - 60, now_unix() + what.days as i64 * 86400));
+        p.extended_key_usages = vec![
+            ExtendedKeyUsagePurpose::ServerAuth,
+            ExtendedKeyUsagePurpose::ClientAuth,
+        ];
+        let (from, to) = what
+            .window
+            .unwrap_or((now_unix() - 60, now_unix() + what.days as i64 * 86400));
         p.not_before = utc(from)?;
         p.not_after = utc(to)?;
-        let issuer = Issuer::from_ca_cert_pem(&self.cert_pem, &self.key).map_err(|e| anyhow!("{e}"))?;
+        let issuer =
+            Issuer::from_ca_cert_pem(&self.cert_pem, &self.key).map_err(|e| anyhow!("{e}"))?;
         let cert = p.signed_by(&key, &issuer).map_err(|e| anyhow!("{e}"))?;
         std::fs::write(out.join(format!("{name}.crt")), cert.pem())?;
         write_private(&out.join(format!("{name}.key")), &key.serialize_pem())?;
@@ -163,8 +203,12 @@ impl Tls {
         let cert_path = dir.join(format!("{name}.crt"));
         let key_path = dir.join(format!("{name}.key"));
         let mut roots = RootCertStore::empty();
-        for c in CertificateDer::pem_file_iter(&ca_path).with_context(|| format!("{}", ca_path.display()))? {
-            roots.add(c.map_err(|e| anyhow!("{}: {e}", ca_path.display()))?).map_err(|e| anyhow!("{}: {e}", ca_path.display()))?;
+        for c in CertificateDer::pem_file_iter(&ca_path)
+            .with_context(|| format!("{}", ca_path.display()))?
+        {
+            roots
+                .add(c.map_err(|e| anyhow!("{}: {e}", ca_path.display()))?)
+                .map_err(|e| anyhow!("{}: {e}", ca_path.display()))?;
         }
         let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(&cert_path)
             .with_context(|| format!("{}", cert_path.display()))?
@@ -175,9 +219,15 @@ impl Tls {
         }
         let own = peer_name(&chain[0]).unwrap_or_default();
         if own != name {
-            bail!("{}: the certificate is for {own:?}, not for {name:?}", cert_path.display());
+            bail!(
+                "{}: the certificate is for {own:?}, not for {name:?}",
+                cert_path.display()
+            );
         }
-        let key = || PrivateKeyDer::from_pem_file(&key_path).map_err(|e| anyhow!("{}: {e}", key_path.display()));
+        let key = || {
+            PrivateKeyDer::from_pem_file(&key_path)
+                .map_err(|e| anyhow!("{}: {e}", key_path.display()))
+        };
         let provider = Arc::new(default_provider());
         let roots = Arc::new(roots);
         let mut client = ClientConfig::builder_with_provider(provider.clone())
@@ -186,14 +236,21 @@ impl Tls {
             .with_client_auth_cert(chain.clone(), key()?)
             .map_err(|e| anyhow!("{}: {e}", key_path.display()))?;
         client.alpn_protocols = vec![b"http/1.1".to_vec()];
-        let verifier = WebPkiClientVerifier::builder_with_provider(roots, provider.clone()).build().map_err(|e| anyhow!("{e}"))?;
+        let verifier = WebPkiClientVerifier::builder_with_provider(roots, provider.clone())
+            .build()
+            .map_err(|e| anyhow!("{e}"))?;
         let mut server = ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()?
             .with_client_cert_verifier(verifier)
             .with_single_cert(chain, key()?)
             .map_err(|e| anyhow!("{}: {e}", key_path.display()))?;
         server.alpn_protocols = vec![b"http/1.1".to_vec()];
-        Ok(Tls { name: name.to_string(), dir: dir.to_path_buf(), client: Arc::new(client), server: Arc::new(server) })
+        Ok(Tls {
+            name: name.to_string(),
+            dir: dir.to_path_buf(),
+            client: Arc::new(client),
+            server: Arc::new(server),
+        })
     }
 
     /// The directory named by the environment variable `var`, with the certificate `name` in it.
@@ -205,12 +262,17 @@ impl Tls {
     /// THE HTTP client of the fleet: HTTPS only, the server's certificate must be the CA's and valid for the host dialled,
     /// and it presents this device's certificate. Every request of the CLI, the agents and the UI goes through one of these.
     pub fn http(&self, connect_timeout: Duration) -> Result<reqwest::Client> {
-        self.client_builder().connect_timeout(connect_timeout).build().context("cannot build the HTTPS client from this device's certificates")
+        self.client_builder()
+            .connect_timeout(connect_timeout)
+            .build()
+            .context("cannot build the HTTPS client from this device's certificates")
     }
 
     /// The same client, still open to more settings (keep-alive, a total timeout). Nothing else builds a client of the fleet.
     pub fn client_builder(&self) -> reqwest::ClientBuilder {
-        reqwest::Client::builder().use_preconfigured_tls((*self.client).clone()).https_only(true)
+        reqwest::Client::builder()
+            .use_preconfigured_tls((*self.client).clone())
+            .https_only(true)
     }
 
     pub fn server_config(&self) -> Arc<ServerConfig> {
@@ -219,7 +281,11 @@ impl Tls {
 
     /// The three files Zenoh is configured with (its TLS wants file paths).
     pub fn files(&self) -> TlsFiles {
-        TlsFiles { ca: self.dir.join(CA_CERT), cert: self.dir.join(format!("{}.crt", self.name)), key: self.dir.join(format!("{}.key", self.name)) }
+        TlsFiles {
+            ca: self.dir.join(CA_CERT),
+            cert: self.dir.join(format!("{}.crt", self.name)),
+            key: self.dir.join(format!("{}.key", self.name)),
+        }
     }
 }
 
@@ -252,7 +318,11 @@ impl TlsFiles {
 /// Is a Zenoh endpoint (`tcp/127.0.0.1:7751`, `tls/[::1]:0`, `tcp/localhost:7751`) on this machine?
 pub fn endpoint_is_loopback(endpoint: &str) -> bool {
     let rest = endpoint.split_once('/').map(|x| x.1).unwrap_or(endpoint);
-    let host = rest.rsplit_once(':').map(|x| x.0).unwrap_or(rest).trim_matches(|c| c == '[' || c == ']');
+    let host = rest
+        .rsplit_once(':')
+        .map(|x| x.0)
+        .unwrap_or(rest)
+        .trim_matches(|c| c == '[' || c == ']');
     host == "localhost" || host == "::1" || host.starts_with("127.")
 }
 
@@ -265,7 +335,9 @@ pub fn check_zenoh_endpoints(endpoints: &[String], tls: bool, open: bool) -> Res
     for e in endpoints {
         let is_tls = e.starts_with("tls/");
         if tls && !is_tls {
-            bail!("the Zenoh endpoint {e} is not TLS: with --tls-dir every endpoint is tls/HOST:PORT");
+            bail!(
+                "the Zenoh endpoint {e} is not TLS: with --tls-dir every endpoint is tls/HOST:PORT"
+            );
         }
         if !tls && !endpoint_is_loopback(e) {
             bail!("the Zenoh endpoint {e} is not on this machine and there is no certificate: give --tls-dir (mutual TLS, endpoints tls/HOST:PORT) or keep to loopback");
@@ -296,38 +368,49 @@ pub mod zenoh {
         format!("{prefix}/site")
     }
 
-/// The keys one device may put on: its gossip, telemetry and events (hubs: the site as well).
-pub fn own_keys(prefix: &str, device: &str, hub: bool) -> Vec<String> {
-    let mut v = vec![swarm_key(prefix, device), telemetry_key(prefix, device), event_key(prefix, device)];
-    if hub {
-        v.push(site_key(prefix));
+    /// The keys one device may put on: its gossip, telemetry and events (hubs: the site as well).
+    pub fn own_keys(prefix: &str, device: &str, hub: bool) -> Vec<String> {
+        let mut v = vec![
+            swarm_key(prefix, device),
+            telemetry_key(prefix, device),
+            event_key(prefix, device),
+        ];
+        if hub {
+            v.push(site_key(prefix));
+        }
+        v
     }
-    v
-}
 
-/// Zenoh's `access_control` for the fleet, as a JSON value. Everything is denied except: plumbing between members (subscribing,
-/// querying, answering, and delivering what is put), a device's `put` on ITS OWN keys (the name is the common name of the certificate
-/// of the link the message came in on, not anything in the message), and the operator's `put` on a drone's control key. So a
-/// drone cannot speak for another, the UI that only reads cannot speak at all, and a peer with no certificate is not on a link.
-pub fn access_control(prefix: &str, devices: &[String], hubs: &[String]) -> serde_json::Value {
-    let mut members: Vec<String> = devices.to_vec();
-    members.push(crate::OPERATOR.into());
-    members.push(crate::UI.into());
-    let mut rules = vec![
-        serde_json::json!({"id": "plumbing", "permission": "allow", "flows": ["ingress", "egress"], "messages": ["declare_subscriber", "declare_queryable", "query", "reply"], "key_exprs": [format!("{prefix}/**")]}),
-        serde_json::json!({"id": "deliver", "permission": "allow", "flows": ["egress"], "messages": ["put"], "key_exprs": [format!("{prefix}/**")]}),
-        serde_json::json!({"id": "control", "permission": "allow", "flows": ["ingress"], "messages": ["put"], "key_exprs": [format!("{prefix}/control/**")]}),
-    ];
-    let mut subjects = vec![serde_json::json!({"id": "members", "cert_common_names": members}), serde_json::json!({"id": "operator", "cert_common_names": [crate::OPERATOR]})];
-    let mut policies = vec![serde_json::json!({"rules": ["plumbing", "deliver"], "subjects": ["members"]}), serde_json::json!({"rules": ["control"], "subjects": ["operator"]})];
-    for d in devices {
-        rules.push(serde_json::json!({"id": format!("own-{d}"), "permission": "allow", "flows": ["ingress"], "messages": ["put"], "key_exprs": own_keys(prefix, d, hubs.contains(d))}));
-        subjects.push(serde_json::json!({"id": format!("is-{d}"), "cert_common_names": [d]}));
-        policies.push(serde_json::json!({"rules": [format!("own-{d}")], "subjects": [format!("is-{d}")]}));
+    /// Zenoh's `access_control` for the fleet, as a JSON value. Everything is denied except: plumbing between members (subscribing,
+    /// querying, answering, and delivering what is put), a device's `put` on ITS OWN keys (the name is the common name of the certificate
+    /// of the link the message came in on, not anything in the message), and the operator's `put` on a drone's control key. So a
+    /// drone cannot speak for another, the UI that only reads cannot speak at all, and a peer with no certificate is not on a link.
+    pub fn access_control(prefix: &str, devices: &[String], hubs: &[String]) -> serde_json::Value {
+        let mut members: Vec<String> = devices.to_vec();
+        members.push(crate::OPERATOR.into());
+        members.push(crate::UI.into());
+        let mut rules = vec![
+            serde_json::json!({"id": "plumbing", "permission": "allow", "flows": ["ingress", "egress"], "messages": ["declare_subscriber", "declare_queryable", "query", "reply"], "key_exprs": [format!("{prefix}/**")]}),
+            serde_json::json!({"id": "deliver", "permission": "allow", "flows": ["egress"], "messages": ["put"], "key_exprs": [format!("{prefix}/**")]}),
+            serde_json::json!({"id": "control", "permission": "allow", "flows": ["ingress"], "messages": ["put"], "key_exprs": [format!("{prefix}/control/**")]}),
+        ];
+        let mut subjects = vec![
+            serde_json::json!({"id": "members", "cert_common_names": members}),
+            serde_json::json!({"id": "operator", "cert_common_names": [crate::OPERATOR]}),
+        ];
+        let mut policies = vec![
+            serde_json::json!({"rules": ["plumbing", "deliver"], "subjects": ["members"]}),
+            serde_json::json!({"rules": ["control"], "subjects": ["operator"]}),
+        ];
+        for d in devices {
+            rules.push(serde_json::json!({"id": format!("own-{d}"), "permission": "allow", "flows": ["ingress"], "messages": ["put"], "key_exprs": own_keys(prefix, d, hubs.contains(d))}));
+            subjects.push(serde_json::json!({"id": format!("is-{d}"), "cert_common_names": [d]}));
+            policies.push(
+                serde_json::json!({"rules": [format!("own-{d}")], "subjects": [format!("is-{d}")]}),
+            );
+        }
+        serde_json::json!({"enabled": true, "default_permission": "deny", "rules": rules, "subjects": subjects, "policies": policies})
     }
-    serde_json::json!({"enabled": true, "default_permission": "deny", "rules": rules, "subjects": subjects, "policies": policies})
-}
-
 }
 
 #[cfg(test)]
@@ -346,14 +429,41 @@ mod tests {
         let d = dir("name");
         let ca = Ca::create(&d.join("ca"), 30).unwrap();
         ca.issue(&d.join("d1"), "d1", &Issue::default()).unwrap();
-        let c = CertificateDer::pem_file_iter(d.join("d1/d1.crt")).unwrap().next().unwrap().unwrap();
+        let c = CertificateDer::pem_file_iter(d.join("d1/d1.crt"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
         assert_eq!(peer_name(&c).as_deref(), Some("d1"));
-        assert_eq!(std::fs::metadata(d.join("d1/d1.key")).unwrap().permissions().mode() & 0o777, 0o600);
-        assert_eq!(std::fs::metadata(d.join("ca/ca.key")).unwrap().permissions().mode() & 0o777, 0o600);
-        assert!(!d.join("d1/ca.key").exists(), "a device's directory never holds the CA key");
+        assert_eq!(
+            std::fs::metadata(d.join("d1/d1.key"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::metadata(d.join("ca/ca.key"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert!(
+            !d.join("d1/ca.key").exists(),
+            "a device's directory never holds the CA key"
+        );
         Tls::load(&d.join("d1"), "d1").unwrap();
-        assert!(Tls::load(&d.join("d1"), "d2").is_err(), "no certificate for another name");
-        assert!(Ca::create(&d.join("ca"), 30).is_err(), "a CA is never replaced silently");
+        assert!(
+            Tls::load(&d.join("d1"), "d2").is_err(),
+            "no certificate for another name"
+        );
+        assert!(
+            Ca::create(&d.join("ca"), 30).is_err(),
+            "a CA is never replaced silently"
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -390,7 +500,9 @@ pub mod testing {
         let out = d.join(variant).join(name);
         let _guard = ca.lock().unwrap();
         if !out.join(format!("{name}.crt")).exists() {
-            _guard.issue(&out, name, what).expect("a certificate for the tests");
+            _guard
+                .issue(&out, name, what)
+                .expect("a certificate for the tests");
         }
         out
     }
@@ -404,7 +516,8 @@ pub mod testing {
     pub fn stranger(name: &str) -> Tls {
         static OTHER: OnceLock<(PathBuf, Mutex<Ca>)> = OnceLock::new();
         let (d, ca) = OTHER.get_or_init(|| {
-            let d = std::env::temp_dir().join(format!("rii-test-pki-stranger-{}", std::process::id()));
+            let d =
+                std::env::temp_dir().join(format!("rii-test-pki-stranger-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&d);
             let ca = Ca::create(&d.join("ca"), 7).expect("a CA for the tests");
             (d, Mutex::new(ca))
@@ -422,7 +535,14 @@ pub mod testing {
     /// A certificate of `name` signed by the test CA that has already expired.
     pub fn expired(name: &str) -> Tls {
         let t = now_unix();
-        let dir = dir_for(name, "expired", &Issue { window: Some((t - 7200, t - 3600)), ..Issue::default() });
+        let dir = dir_for(
+            name,
+            "expired",
+            &Issue {
+                window: Some((t - 7200, t - 3600)),
+                ..Issue::default()
+            },
+        );
         Tls::load(&dir, name).expect("the expired certificate")
     }
 
@@ -433,9 +553,17 @@ pub mod testing {
         for c in CertificateDer::pem_file_iter(&ca).unwrap() {
             roots.add(c.unwrap()).unwrap();
         }
-        let mut cfg = ClientConfig::builder_with_provider(Arc::new(default_provider())).with_safe_default_protocol_versions().unwrap().with_root_certificates(roots).with_no_client_auth();
+        let mut cfg = ClientConfig::builder_with_provider(Arc::new(default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
         cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
-        reqwest::Client::builder().use_preconfigured_tls(cfg).connect_timeout(Duration::from_secs(5)).build().unwrap()
+        reqwest::Client::builder()
+            .use_preconfigured_tls(cfg)
+            .connect_timeout(Duration::from_secs(5))
+            .build()
+            .unwrap()
     }
 
     /// The test CA's certificate directory entry for a name (the PEM files), e.g. for Zenoh.

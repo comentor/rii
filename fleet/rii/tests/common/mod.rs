@@ -16,7 +16,10 @@ static WORLDS: Semaphore = Semaphore::const_new(2);
 /// The right to run one world; keep it for as long as the world lives.
 #[allow(dead_code)] // each test file is a crate of its own and uses some of these helpers
 pub async fn a_slot_for_one_world() -> SemaphorePermit<'static> {
-    WORLDS.acquire().await.expect("the semaphore of the worlds is never closed")
+    WORLDS
+        .acquire()
+        .await
+        .expect("the semaphore of the worlds is never closed")
 }
 
 // ───────────────────────── trust: the operator's key and the devices' keys, for the test worlds ─────────────────────────
@@ -47,9 +50,15 @@ pub fn operator_keys() -> Vec<String> {
 /// The devices' keys of one world, as they are enrolled: the agents of the folder `root`'s parent share one set (a name like
 /// `d1` is in every world, with another key in each).
 pub fn enrolment_of(root: &std::path::Path) -> Enrolment {
-    static E: OnceLock<std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, Enrolment>>> = OnceLock::new();
+    static E: OnceLock<std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, Enrolment>>> =
+        OnceLock::new();
     let key = root.parent().unwrap_or(root).to_path_buf();
-    E.get_or_init(Default::default).lock().unwrap().entry(key).or_insert_with(Enrolment::shared).clone()
+    E.get_or_init(Default::default)
+        .lock()
+        .unwrap()
+        .entry(key)
+        .or_insert_with(Enrolment::shared)
+        .clone()
 }
 /// The device's key (made under its root when there is none), enrolled; the value goes into the CLI's `Device`.
 pub fn enrol(name: &str, root: &std::path::Path) -> Option<String> {
@@ -59,13 +68,18 @@ pub fn enrol(name: &str, root: &std::path::Path) -> Option<String> {
 }
 /// A fleet as the operator's rii sees it: it calls with the certificate named `operator`.
 pub fn fleet(dir: std::path::PathBuf, devices: Vec<rii::Device>) -> rii::Fleet {
-    rii::Fleet::new(dir, devices, rii_tls::testing::tls(rii_tls::OPERATOR)).unwrap().with_fleet_name(FLEET).with_operator(operator())
+    rii::Fleet::new(dir, devices, rii_tls::testing::tls(rii_tls::OPERATOR))
+        .unwrap()
+        .with_fleet_name(FLEET)
+        .with_operator(operator())
 }
 
 /// A client with the operator's certificate, for tests that talk to an agent by hand.
 #[allow(dead_code)] // each test file is a crate of its own and uses some of these helpers
 pub fn http() -> reqwest::Client {
-    rii_tls::testing::tls(rii_tls::OPERATOR).http(std::time::Duration::from_secs(5)).unwrap()
+    rii_tls::testing::tls(rii_tls::OPERATOR)
+        .http(std::time::Duration::from_secs(5))
+        .unwrap()
 }
 
 /// Serves `app` over mutual TLS (a certificate of the test fleet is demanded) as a stand-in for an agent: a recording proxy, a
@@ -79,8 +93,17 @@ pub async fn serve_https(l: tokio::net::TcpListener, app: axum::Router) {
 /// A model on disk for the tests: the manifest `<dir>/<name>.toml` and the network it names beside it. The stub payloads
 /// read their false alarms from the manifest's `stub_false_alarms` key (`false_alarms`), and `tag` makes the network differ.
 #[allow(dead_code)] // each test file is a crate of its own and uses some of these helpers
-pub fn write_model(dir: &std::path::Path, name: &str, tag: u8, false_alarms: u32) -> std::path::PathBuf {
-    let b = rii_proto::model::testing::bundle_with(name, tag, &format!("stub_false_alarms = {false_alarms}\n"));
+pub fn write_model(
+    dir: &std::path::Path,
+    name: &str,
+    tag: u8,
+    false_alarms: u32,
+) -> std::path::PathBuf {
+    let b = rii_proto::model::testing::bundle_with(
+        name,
+        tag,
+        &format!("stub_false_alarms = {false_alarms}\n"),
+    );
     std::fs::create_dir_all(dir).unwrap();
     for (f, bytes) in &b.files {
         std::fs::write(dir.join(&f.name), bytes).unwrap();

@@ -51,7 +51,11 @@ impl Facts {
         let k = bare(key);
         for name in [k.to_string(), format!("__{k}")] {
             if let Some(v) = self.set.get(&name) {
-                return if v == "unknown" { Fact::Unknown } else { Fact::Has(v.clone()) };
+                return if v == "unknown" {
+                    Fact::Unknown
+                } else {
+                    Fact::Has(v.clone())
+                };
             }
         }
         if !VIRTUAL.contains(&k) {
@@ -59,14 +63,21 @@ impl Facts {
         }
         match &self.packages {
             None => Fact::Unknown,
-            Some(p) => p.get(&format!("__{k}")).map(|v| Fact::Has(v.clone())).unwrap_or(Fact::Absent),
+            Some(p) => p
+                .get(&format!("__{k}"))
+                .map(|v| Fact::Has(v.clone()))
+                .unwrap_or(Fact::Absent),
         }
     }
 
     pub fn platform(&self) -> Fact {
         match self.set.get("platform") {
             Some(v) => Fact::Has(v.clone()),
-            None => self.platform.clone().map(Fact::Has).unwrap_or(Fact::Unknown),
+            None => self
+                .platform
+                .clone()
+                .map(Fact::Has)
+                .unwrap_or(Fact::Unknown),
         }
     }
 
@@ -95,7 +106,9 @@ impl Facts {
     pub fn from_pixi_info(json: &str, pixi_version: &str) -> Result<Facts> {
         let v: serde_json::Value = serde_json::from_str(json)?;
         let platform = v["platform"].as_str().map(str::to_string);
-        let list = v["virtual_packages"].as_array().ok_or_else(|| anyhow!("pixi info has no virtual_packages"))?;
+        let list = v["virtual_packages"]
+            .as_array()
+            .ok_or_else(|| anyhow!("pixi info has no virtual_packages"))?;
         let mut packages = BTreeMap::new();
         for p in list.iter().filter_map(|p| p.as_str()) {
             // `name=version=build`
@@ -104,15 +117,27 @@ impl Facts {
                 packages.insert(n.to_string(), ver.to_string());
             }
         }
-        Ok(Facts { platform, packages: Some(packages), set: BTreeMap::new(), source: format!("pixi {pixi_version}") })
+        Ok(Facts {
+            platform,
+            packages: Some(packages),
+            set: BTreeMap::new(),
+            source: format!("pixi {pixi_version}"),
+        })
     }
 }
 
 /// `a=b,c=d` pairs (the flag and the env var) into facts to set; `platform=…`, `l4t=…`, `__cuda=…`.
 pub fn parse_set(items: &[String]) -> Result<BTreeMap<String, String>> {
     let mut m = BTreeMap::new();
-    for it in items.iter().flat_map(|s| s.split(',')).map(str::trim).filter(|s| !s.is_empty()) {
-        let (k, v) = it.split_once('=').ok_or_else(|| anyhow!("fact '{it}': expected name=value"))?;
+    for it in items
+        .iter()
+        .flat_map(|s| s.split(','))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let (k, v) = it
+            .split_once('=')
+            .ok_or_else(|| anyhow!("fact '{it}': expected name=value"))?;
         if k.is_empty() || v.is_empty() {
             bail!("fact '{it}': expected name=value");
         }
@@ -147,7 +172,10 @@ impl Requires {
     /// this is what goes into a device's desired record. A device whose platform is not known gets no lock entries
     /// (its `platform` need, when there is one, holds it).
     pub fn for_facts(&self, facts: Option<&Facts>) -> Requires {
-        let mut r = Requires { lock: BTreeMap::new(), ..self.clone() };
+        let mut r = Requires {
+            lock: BTreeMap::new(),
+            ..self.clone()
+        };
         if let Some(Fact::Has(p)) = facts.map(|f| f.platform()) {
             for (k, spec) in self.lock.get(&p).into_iter().flatten() {
                 r.specs.entry(k.clone()).or_insert_with(|| spec.clone());
@@ -161,10 +189,16 @@ impl Requires {
         let mut by_need: BTreeMap<(String, String), Vec<&str>> = BTreeMap::new();
         for (p, m) in &self.lock {
             for (k, spec) in m {
-                by_need.entry((k.clone(), spec.clone())).or_default().push(p);
+                by_need
+                    .entry((k.clone(), spec.clone()))
+                    .or_default()
+                    .push(p);
             }
         }
-        by_need.into_iter().map(|((k, spec), ps)| format!("{k} {} on {}", pretty(&spec), ps.join(", "))).collect()
+        by_need
+            .into_iter()
+            .map(|((k, spec), ps)| format!("{k} {} on {}", pretty(&spec), ps.join(", ")))
+            .collect()
     }
 
     /// Every spec must parse; a typo is an error when the project is read, not a surprise on a device.
@@ -195,11 +229,27 @@ impl Requires {
             match f.get(k) {
                 Fact::Has(v) => match satisfies(&v, spec) {
                     Ok(true) => {}
-                    Ok(false) => out.push(format!("needs {} {shown}, has {} {v}", bare_name(k), bare_name(k))),
-                    Err(e) => out.push(format!("needs {} {shown}, has {} {v} ({e})", bare_name(k), bare_name(k))),
+                    Ok(false) => out.push(format!(
+                        "needs {} {shown}, has {} {v}",
+                        bare_name(k),
+                        bare_name(k)
+                    )),
+                    Err(e) => out.push(format!(
+                        "needs {} {shown}, has {} {v} ({e})",
+                        bare_name(k),
+                        bare_name(k)
+                    )),
                 },
-                Fact::Absent => out.push(format!("needs {} {shown}, has no {}", bare_name(k), bare_name(k))),
-                Fact::Unknown => out.push(format!("needs {} {shown}, has {} unknown", bare_name(k), bare_name(k))),
+                Fact::Absent => out.push(format!(
+                    "needs {} {shown}, has no {}",
+                    bare_name(k),
+                    bare_name(k)
+                )),
+                Fact::Unknown => out.push(format!(
+                    "needs {} {shown}, has {} unknown",
+                    bare_name(k),
+                    bare_name(k)
+                )),
             }
         }
         out
@@ -212,13 +262,23 @@ fn bare_name(k: &str) -> &str {
 
 /// `>=12` → `>= 12`, `12` → `>= 12`, `>=2,<3` → `>= 2, < 3`.
 pub fn pretty(spec: &str) -> String {
-    parse_spec(spec).map(|v| v.iter().map(|(op, ver)| format!("{op} {ver}")).collect::<Vec<_>>().join(", ")).unwrap_or_else(|_| spec.to_string())
+    parse_spec(spec)
+        .map(|v| {
+            v.iter()
+                .map(|(op, ver)| format!("{op} {ver}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_else(|_| spec.to_string())
 }
 
 fn parse_spec(spec: &str) -> Result<Vec<(String, String)>> {
     let mut out = vec![];
     for part in spec.split(',').map(str::trim) {
-        let (op, ver) = ["<=", ">=", "==", "<", ">", "="].iter().find_map(|op| part.strip_prefix(op).map(|r| (*op, r.trim()))).unwrap_or((">=", part));
+        let (op, ver) = ["<=", ">=", "==", "<", ">", "="]
+            .iter()
+            .find_map(|op| part.strip_prefix(op).map(|r| (*op, r.trim())))
+            .unwrap_or((">=", part));
         let op = if op == "=" { "==" } else { op };
         if parse_version(ver).is_none() {
             bail!("'{part}' is not a version spec (use e.g. \">=12\", \">=2.35, <3\")");
@@ -247,7 +307,10 @@ fn compare(a: &[u64], b: &[u64]) -> std::cmp::Ordering {
 
 fn satisfies(have: &str, spec: &str) -> Result<bool> {
     // A reported value like `36.4.1-tegra` is cut at the first character that is not a digit or a dot.
-    let cut: String = have.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+    let cut: String = have
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
     let h = parse_version(cut.trim_end_matches('.')).ok_or_else(|| anyhow!("not a version"))?;
     for (op, ver) in parse_spec(spec)? {
         let o = compare(&h, &parse_version(&ver).unwrap());
@@ -279,7 +342,11 @@ fn satisfies(have: &str, spec: &str) -> Result<bool> {
 ///   read for the lock-less project and for a lock that has no virtual packages (version 6).
 ///
 /// Returns the needs and, per key, where each came from (for the record).
-pub fn requirements(dir: &Path, explicit: &Requires, environment: Option<&str>) -> Result<(Requires, BTreeMap<String, &'static str>)> {
+pub fn requirements(
+    dir: &Path,
+    explicit: &Requires,
+    environment: Option<&str>,
+) -> Result<(Requires, BTreeMap<String, &'static str>)> {
     let mut need = explicit.clone();
     let mut from: BTreeMap<String, &'static str> = BTreeMap::new();
     for k in explicit.specs.keys() {
@@ -289,7 +356,10 @@ pub fn requirements(dir: &Path, explicit: &Requires, environment: Option<&str>) 
         from.insert("platform".into(), "[tool.rii.requires]");
     }
     let lock = std::fs::read_to_string(dir.join("pixi.lock")).ok();
-    let mut by_platform = lock.as_deref().map(|l| lock_virtual_packages(l, environment.unwrap_or("default"))).unwrap_or_default();
+    let mut by_platform = lock
+        .as_deref()
+        .map(|l| lock_virtual_packages(l, environment.unwrap_or("default")))
+        .unwrap_or_default();
     for m in by_platform.values_mut() {
         m.retain(|k, _| !explicit.specs.contains_key(k));
     }
@@ -298,7 +368,10 @@ pub fn requirements(dir: &Path, explicit: &Requires, environment: Option<&str>) 
     if let Ok(text) = std::fs::read_to_string(dir.join("pixi.toml")) {
         let v: toml::Value = toml::from_str(&text)?;
         // The lock is the better source where it has the virtual packages: it says them per platform.
-        let sr = v.get("system-requirements").and_then(|t| t.as_table()).filter(|_| need.lock.is_empty());
+        let sr = v
+            .get("system-requirements")
+            .and_then(|t| t.as_table())
+            .filter(|_| need.lock.is_empty());
         if let Some(sr) = sr {
             let mut put = |key: &str, ver: Option<String>| {
                 if let Some(ver) = ver.filter(|s| !s.is_empty()) {
@@ -315,7 +388,13 @@ pub fn requirements(dir: &Path, explicit: &Requires, environment: Option<&str>) 
             if let Some(libc) = sr.get("libc") {
                 match libc {
                     toml::Value::String(x) => put("glibc", Some(x.clone())),
-                    toml::Value::Table(t) if t.get("family").and_then(|f| f.as_str()).is_none_or(|f| f == "glibc") => put("glibc", t.get("version").and_then(s)),
+                    toml::Value::Table(t)
+                        if t.get("family")
+                            .and_then(|f| f.as_str())
+                            .is_none_or(|f| f == "glibc") =>
+                    {
+                        put("glibc", t.get("version").and_then(s))
+                    }
                     _ => {}
                 }
             }
@@ -391,7 +470,12 @@ pub fn lock_virtual_packages(lock: &str, env: &str) -> BTreeMap<String, BTreeMap
         }
         if indent == 0 {
             if in_platforms && t.starts_with("- name:") {
-                platform = Some(t.trim_start_matches("- name:").trim().trim_matches('"').to_string());
+                platform = Some(
+                    t.trim_start_matches("- name:")
+                        .trim()
+                        .trim_matches('"')
+                        .to_string(),
+                );
             } else {
                 in_platforms = t == "platforms:";
                 platform = None;
@@ -405,7 +489,9 @@ pub fn lock_virtual_packages(lock: &str, env: &str) -> BTreeMap<String, BTreeMap
             if let (Some(n), Some(ver), Some(p)) = (it.next(), it.next(), platform.as_ref()) {
                 let name = n.strip_prefix("__").unwrap_or(n);
                 if VIRTUAL.contains(&name) && parse_version(ver).is_some() && wanted.contains(p) {
-                    out.entry(p.clone()).or_default().insert(name.to_string(), format!(">={ver}"));
+                    out.entry(p.clone())
+                        .or_default()
+                        .insert(name.to_string(), format!(">={ver}"));
                 }
             }
         }
@@ -418,10 +504,29 @@ mod tests {
     use super::*;
 
     fn f(platform: &str, pk: &[(&str, &str)], set: &[(&str, &str)]) -> Facts {
-        Facts { platform: Some(platform.into()), packages: Some(pk.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()), set: set.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(), source: "test".into() }
+        Facts {
+            platform: Some(platform.into()),
+            packages: Some(
+                pk.iter()
+                    .map(|(a, b)| (a.to_string(), b.to_string()))
+                    .collect(),
+            ),
+            set: set
+                .iter()
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .collect(),
+            source: "test".into(),
+        }
     }
     fn need(p: &[&str], s: &[(&str, &str)]) -> Requires {
-        Requires { platform: p.iter().map(|x| x.to_string()).collect(), specs: s.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(), ..Default::default() }
+        Requires {
+            platform: p.iter().map(|x| x.to_string()).collect(),
+            specs: s
+                .iter()
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .collect(),
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -439,32 +544,79 @@ mod tests {
 
     #[test]
     fn unmet_names_the_requirement_and_what_the_device_has() {
-        let n = need(&["linux-aarch64"], &[("cuda", ">=12"), ("l4t", ">=36"), ("glibc", ">=2.35")]);
-        let ok = f("linux-aarch64", &[("__cuda", "12.4"), ("__glibc", "2.35")], &[("l4t", "36.4")]);
+        let n = need(
+            &["linux-aarch64"],
+            &[("cuda", ">=12"), ("l4t", ">=36"), ("glibc", ">=2.35")],
+        );
+        let ok = f(
+            "linux-aarch64",
+            &[("__cuda", "12.4"), ("__glibc", "2.35")],
+            &[("l4t", "36.4")],
+        );
         assert!(n.unmet(Some(&ok)).is_empty());
-        let old = f("linux-aarch64", &[("__cuda", "11"), ("__glibc", "2.35")], &[("l4t", "35.5")]);
-        assert_eq!(n.unmet(Some(&old)), vec!["needs cuda >= 12, has cuda 11".to_string(), "needs l4t >= 36, has l4t 35.5".to_string()]);
+        let old = f(
+            "linux-aarch64",
+            &[("__cuda", "11"), ("__glibc", "2.35")],
+            &[("l4t", "35.5")],
+        );
+        assert_eq!(
+            n.unmet(Some(&old)),
+            vec![
+                "needs cuda >= 12, has cuda 11".to_string(),
+                "needs l4t >= 36, has l4t 35.5".to_string()
+            ]
+        );
         let mac = f("osx-arm64", &[("__osx", "15.0")], &[]);
         let u = n.unmet(Some(&mac));
-        assert!(u.contains(&"needs platform linux-aarch64, has platform osx-arm64".to_string()), "{u:?}");
-        assert!(u.contains(&"needs cuda >= 12, has no cuda".to_string()), "{u:?}");
-        assert!(u.contains(&"needs l4t >= 36, has l4t unknown".to_string()), "{u:?}");
+        assert!(
+            u.contains(&"needs platform linux-aarch64, has platform osx-arm64".to_string()),
+            "{u:?}"
+        );
+        assert!(
+            u.contains(&"needs cuda >= 12, has no cuda".to_string()),
+            "{u:?}"
+        );
+        assert!(
+            u.contains(&"needs l4t >= 36, has l4t unknown".to_string()),
+            "{u:?}"
+        );
     }
 
     #[test]
     fn what_cannot_be_detected_is_unknown_and_unknown_is_unmet() {
         let n = need(&[], &[("cuda", ">=12")]);
-        assert_eq!(n.unmet(None), vec!["needs cuda >= 12, has cuda unknown".to_string()]);
-        let blind = Facts { platform: Some("linux-64".into()), packages: None, ..Default::default() };
-        assert_eq!(n.unmet(Some(&blind)), vec!["needs cuda >= 12, has cuda unknown".to_string()]);
-        assert_eq!(blind.line(), "linux-64 · glibc ? · cuda ? · osx ? · linux ?");
+        assert_eq!(
+            n.unmet(None),
+            vec!["needs cuda >= 12, has cuda unknown".to_string()]
+        );
+        let blind = Facts {
+            platform: Some("linux-64".into()),
+            packages: None,
+            ..Default::default()
+        };
+        assert_eq!(
+            n.unmet(Some(&blind)),
+            vec!["needs cuda >= 12, has cuda unknown".to_string()]
+        );
+        assert_eq!(
+            blind.line(),
+            "linux-64 · glibc ? · cuda ? · osx ? · linux ?"
+        );
         // Nothing needed, nothing to check: an unknown device passes.
         assert!(need(&[], &[]).unmet(None).is_empty());
     }
 
     #[test]
     fn the_operator_can_set_a_fact_and_override_what_was_detected() {
-        let d = f("linux-64", &[("__cuda", "12.4")], &[("__cuda", "11"), ("l4t", "36.4"), ("platform", "linux-aarch64")]);
+        let d = f(
+            "linux-64",
+            &[("__cuda", "12.4")],
+            &[
+                ("__cuda", "11"),
+                ("l4t", "36.4"),
+                ("platform", "linux-aarch64"),
+            ],
+        );
         assert_eq!(d.get("cuda"), Fact::Has("11".into()));
         assert_eq!(d.platform(), Fact::Has("linux-aarch64".into()));
         assert_eq!(d.line(), "linux-aarch64 · cuda 11 · l4t 36.4");
@@ -479,7 +631,15 @@ mod tests {
     fn pixi_info_is_read_as_pixi_names_things() {
         let j = r#"{"platform":"linux-aarch64","virtual_packages":["__unix=0=0","__linux=5.15.0=0","__glibc=2.35=0","__cuda=12.2=0","__archspec=1=aarch64"]}"#;
         let x = Facts::from_pixi_info(j, "0.84.2").unwrap();
-        assert_eq!((x.get("glibc"), x.get("cuda"), x.get("osx"), x.get("l4t")), (Fact::Has("2.35".into()), Fact::Has("12.2".into()), Fact::Absent, Fact::Unknown));
+        assert_eq!(
+            (x.get("glibc"), x.get("cuda"), x.get("osx"), x.get("l4t")),
+            (
+                Fact::Has("2.35".into()),
+                Fact::Has("12.2".into()),
+                Fact::Absent,
+                Fact::Unknown
+            )
+        );
     }
 
     #[test]
@@ -491,8 +651,14 @@ mod tests {
         let (n, from) = requirements(&d, &need(&[], &[("cuda", ">=11")]), None).unwrap();
         assert_eq!(n.platform, vec!["linux-64", "osx-arm64"]);
         assert_eq!(n.specs["cuda"], ">=11", "explicit wins");
-        assert_eq!((n.specs["glibc"].as_str(), n.specs["osx"].as_str()), (">=2.28", ">=13.0"));
-        assert_eq!((from["cuda"], from["glibc"], from["platform"]), ("[tool.rii.requires]", "[system-requirements]", "pixi.lock"));
+        assert_eq!(
+            (n.specs["glibc"].as_str(), n.specs["osx"].as_str()),
+            (">=2.28", ">=13.0")
+        );
+        assert_eq!(
+            (from["cuda"], from["glibc"], from["platform"]),
+            ("[tool.rii.requires]", "[system-requirements]", "pixi.lock")
+        );
         assert!(requirements(&d, &need(&[], &[("cuda", ">=x")]), None).is_err());
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -510,76 +676,161 @@ mod tests {
     }
 
     #[test]
-    fn a_lock_that_was_solved_against_a_glibc_holds_a_device_below_it_though_the_manifest_says_nothing() {
+    fn a_lock_that_was_solved_against_a_glibc_holds_a_device_below_it_though_the_manifest_says_nothing(
+    ) {
         // No `[system-requirements]`: before, the lock's own virtual packages were not read, and a device with a glibc
         // older than the one the packages were solved against passed the gate and failed on the device.
         let d = project_with("lock-only", "[workspace]\nname = \"x\"\n", LOCK7);
         let (n, _) = requirements(&d, &need(&[], &[]), None).unwrap();
         let old = f("linux-64", &[("__glibc", "2.17"), ("__linux", "5.10")], &[]);
-        assert_eq!(n.unmet(Some(&old)), vec!["needs glibc >= 2.28, has glibc 2.17".to_string()]);
+        assert_eq!(
+            n.unmet(Some(&old)),
+            vec!["needs glibc >= 2.28, has glibc 2.17".to_string()]
+        );
         let old_kernel = f("linux-64", &[("__glibc", "2.35"), ("__linux", "3.10")], &[]);
-        assert_eq!(n.unmet(Some(&old_kernel)), vec!["needs linux >= 4.18, has linux 3.10".to_string()]);
+        assert_eq!(
+            n.unmet(Some(&old_kernel)),
+            vec!["needs linux >= 4.18, has linux 3.10".to_string()]
+        );
         let fine = f("linux-64", &[("__glibc", "2.28"), ("__linux", "4.18")], &[]);
         assert!(n.unmet(Some(&fine)).is_empty(), "the minimum itself passes");
         // A device whose glibc cannot be read is unmet like any unknown fact.
-        let blind = Facts { platform: Some("linux-64".into()), packages: None, ..Default::default() };
-        assert!(n.unmet(Some(&blind)).iter().all(|u| u.contains("unknown")) && n.unmet(Some(&blind)).len() == 2, "{:?}", n.unmet(Some(&blind)));
+        let blind = Facts {
+            platform: Some("linux-64".into()),
+            packages: None,
+            ..Default::default()
+        };
+        assert!(
+            n.unmet(Some(&blind)).iter().all(|u| u.contains("unknown"))
+                && n.unmet(Some(&blind)).len() == 2,
+            "{:?}",
+            n.unmet(Some(&blind))
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
     fn the_lock_says_its_needs_per_platform_and_a_device_is_asked_only_for_its_own() {
-        assert_eq!(lock_platforms(LOCK7, "default"), vec!["linux-64", "osx-arm64"]);
+        assert_eq!(
+            lock_platforms(LOCK7, "default"),
+            vec!["linux-64", "osx-arm64"]
+        );
         let by = lock_virtual_packages(LOCK7, "default");
-        assert_eq!(by.keys().collect::<Vec<_>>(), vec!["linux-64", "osx-arm64"], "win-64 belongs to the other environment; {by:?}");
-        assert_eq!(by["linux-64"], [("glibc", ">=2.28"), ("linux", ">=4.18")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(), "__unix and __archspec are not needs");
-        assert_eq!(by["osx-arm64"], [("osx", ">=13.0")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect());
-        assert_eq!(lock_virtual_packages(LOCK7, "other").keys().collect::<Vec<_>>(), Vec::<&String>::new(), "win-64 has none of the four");
+        assert_eq!(
+            by.keys().collect::<Vec<_>>(),
+            vec!["linux-64", "osx-arm64"],
+            "win-64 belongs to the other environment; {by:?}"
+        );
+        assert_eq!(
+            by["linux-64"],
+            [("glibc", ">=2.28"), ("linux", ">=4.18")]
+                .iter()
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .collect(),
+            "__unix and __archspec are not needs"
+        );
+        assert_eq!(
+            by["osx-arm64"],
+            [("osx", ">=13.0")]
+                .iter()
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .collect()
+        );
+        assert_eq!(
+            lock_virtual_packages(LOCK7, "other")
+                .keys()
+                .collect::<Vec<_>>(),
+            Vec::<&String>::new(),
+            "win-64 has none of the four"
+        );
         // A lock of version 6 has no such list: nothing is known, nothing is asked.
         assert!(lock_virtual_packages("version: 6\nenvironments:\n  default:\n    packages:\n      linux-64:\n      - conda: a\n", "default").is_empty());
 
         let d = project_with("per-platform", "[workspace]\nname = \"x\"\n", LOCK7);
         let (n, _) = requirements(&d, &need(&[], &[]), None).unwrap();
-        assert!(n.specs.is_empty() && !n.is_empty(), "the lock's needs are not flat specs: {n:?}");
-        assert_eq!(n.lock_lines(), vec!["glibc >= 2.28 on linux-64".to_string(), "linux >= 4.18 on linux-64".to_string(), "osx >= 13.0 on osx-arm64".to_string()]);
+        assert!(
+            n.specs.is_empty() && !n.is_empty(),
+            "the lock's needs are not flat specs: {n:?}"
+        );
+        assert_eq!(
+            n.lock_lines(),
+            vec![
+                "glibc >= 2.28 on linux-64".to_string(),
+                "linux >= 4.18 on linux-64".to_string(),
+                "osx >= 13.0 on osx-arm64".to_string()
+            ]
+        );
         // A linux device is asked for glibc and the kernel, not for macOS; a mac for macOS, not for glibc.
         let linux = f("linux-64", &[("__glibc", "2.35"), ("__linux", "6.1")], &[]);
         let mac = f("osx-arm64", &[("__osx", "12.0")], &[]);
         let other = f("osx-arm64", &[("__osx", "14.0")], &[]);
         assert!(n.unmet(Some(&linux)).is_empty());
-        assert_eq!(n.unmet(Some(&mac)), vec!["needs osx >= 13.0, has osx 12.0".to_string()]);
+        assert_eq!(
+            n.unmet(Some(&mac)),
+            vec!["needs osx >= 13.0, has osx 12.0".to_string()]
+        );
         assert!(n.unmet(Some(&other)).is_empty());
         // What goes into a device's record is flat (an agent of an older build reads strings and nothing else) and carries
         // the needs of that device's platform only.
         let rec = n.for_facts(Some(&mac));
-        assert!(rec.lock.is_empty() && rec.specs.len() == 1 && rec.specs["osx"] == ">=13.0", "{rec:?}");
+        assert!(
+            rec.lock.is_empty() && rec.specs.len() == 1 && rec.specs["osx"] == ">=13.0",
+            "{rec:?}"
+        );
         let json = serde_json::to_value(n.for_facts(Some(&linux))).unwrap();
-        assert_eq!(json, serde_json::json!({"platform": ["linux-64", "osx-arm64"], "glibc": ">=2.28", "linux": ">=4.18"}));
-        assert_eq!(serde_json::to_value(&n).unwrap(), serde_json::json!({"platform": ["linux-64", "osx-arm64"]}), "the lock's table is not a record field");
-        assert!(n.for_facts(None).specs.is_empty(), "a device whose platform is not known gets none; its platform need holds it");
+        assert_eq!(
+            json,
+            serde_json::json!({"platform": ["linux-64", "osx-arm64"], "glibc": ">=2.28", "linux": ">=4.18"})
+        );
+        assert_eq!(
+            serde_json::to_value(&n).unwrap(),
+            serde_json::json!({"platform": ["linux-64", "osx-arm64"]}),
+            "the lock's table is not a record field"
+        );
+        assert!(
+            n.for_facts(None).specs.is_empty(),
+            "a device whose platform is not known gets none; its platform need holds it"
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
-    fn what_the_manifest_says_wins_over_the_lock_and_system_requirements_are_read_only_without_it() {
+    fn what_the_manifest_says_wins_over_the_lock_and_system_requirements_are_read_only_without_it()
+    {
         // The author's `[tool.rii.requires]` glibc wins over the lock's, per key.
         let d = project_with("explicit", "[workspace]\nname = \"x\"\n", LOCK7);
         let (n, _) = requirements(&d, &need(&[], &[("glibc", ">=2.35")]), None).unwrap();
         let linux = f("linux-64", &[("__glibc", "2.31"), ("__linux", "6.1")], &[]);
-        assert_eq!(n.unmet(Some(&linux)), vec!["needs glibc >= 2.35, has glibc 2.31".to_string()]);
-        assert_eq!(n.lock["linux-64"].keys().collect::<Vec<_>>(), vec!["linux"], "the key the manifest set is not asked twice");
+        assert_eq!(
+            n.unmet(Some(&linux)),
+            vec!["needs glibc >= 2.35, has glibc 2.31".to_string()]
+        );
+        assert_eq!(
+            n.lock["linux-64"].keys().collect::<Vec<_>>(),
+            vec!["linux"],
+            "the key the manifest set is not asked twice"
+        );
         let _ = std::fs::remove_dir_all(&d);
         // With a lock that holds the virtual packages, `[system-requirements]` is not read on top: a flat `macos` need
         // would hold every linux device of a project that also builds for macs. A lock without them still uses it.
         let d = project_with("sysreq", "[system-requirements]\nmacos = \"13.0\"\n", LOCK7);
         let (n, _) = requirements(&d, &need(&[], &[]), None).unwrap();
         assert!(n.specs.is_empty(), "{n:?}");
-        assert!(n.unmet(Some(&f("linux-64", &[("__glibc", "2.35"), ("__linux", "6.1")], &[]))).is_empty());
+        assert!(n
+            .unmet(Some(&f(
+                "linux-64",
+                &[("__glibc", "2.35"), ("__linux", "6.1")],
+                &[]
+            )))
+            .is_empty());
         let _ = std::fs::remove_dir_all(&d);
         let v6 = "version: 6\nenvironments:\n  default:\n    packages:\n      linux-64:\n      - conda: a\n";
         let d = project_with("v6", "[system-requirements]\nlibc = \"2.31\"\n", v6);
         let (n, from) = requirements(&d, &need(&[], &[]), None).unwrap();
-        assert_eq!((n.specs["glibc"].as_str(), from["glibc"]), (">=2.31", "[system-requirements]"));
+        assert_eq!(
+            (n.specs["glibc"].as_str(), from["glibc"]),
+            (">=2.31", "[system-requirements]")
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 }

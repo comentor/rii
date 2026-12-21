@@ -38,7 +38,10 @@ impl Clock {
 }
 
 pub fn unix_now() -> f64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
 }
 
 /// Something that changed on a device, for `rii/event/<device>` (docs/telemetry.md).
@@ -53,8 +56,20 @@ pub struct Event {
 }
 
 impl Event {
-    pub fn new(sim_t: f64, level: &'static str, kind: &'static str, text: impl Into<String>, data: Value) -> Event {
-        Event { sim_t, level, kind, text: text.into(), data }
+    pub fn new(
+        sim_t: f64,
+        level: &'static str,
+        kind: &'static str,
+        text: impl Into<String>,
+        data: Value,
+    ) -> Event {
+        Event {
+            sim_t,
+            level,
+            kind,
+            text: text.into(),
+            data,
+        }
     }
 }
 

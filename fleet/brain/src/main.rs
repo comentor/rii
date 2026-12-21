@@ -55,7 +55,10 @@ enum Charge {
 }
 
 #[derive(Parser, Debug)]
-#[command(name = "brain", about = "The drone's brain as one process per drone (also: a hub, a watcher). docs/brain.md")]
+#[command(
+    name = "brain",
+    about = "The drone's brain as one process per drone (also: a hub, a watcher). docs/brain.md"
+)]
 struct Cli {
     #[arg(long, value_enum, env = "RII_KIND", default_value = "drone")]
     role: Role,
@@ -222,8 +225,13 @@ fn stopped() -> bool {
 }
 
 fn pair(s: &str, what: &str) -> Result<(f64, f64)> {
-    let (a, b) = s.split_once(',').ok_or_else(|| anyhow!("{what} expects A,B"))?;
-    Ok((a.trim().parse().with_context(|| what.to_string())?, b.trim().parse().with_context(|| what.to_string())?))
+    let (a, b) = s
+        .split_once(',')
+        .ok_or_else(|| anyhow!("{what} expects A,B"))?;
+    Ok((
+        a.trim().parse().with_context(|| what.to_string())?,
+        b.trim().parse().with_context(|| what.to_string())?,
+    ))
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -233,7 +241,11 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 fn append_line(path: &Path, v: &Value) {
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
         let _ = writeln!(f, "{v}");
     }
 }
@@ -250,7 +262,15 @@ fn mmss(t: f64) -> String {
 
 /// The event as it goes out (docs/telemetry.md), with the sim time beside the unix time.
 fn publish_event(net: &Net, clock: &Clock, device: &str, e: &Event) -> Value {
-    let fe = FleetEvent { proto: CONTRACT_PROTO, device: device.into(), t: clock.unix(e.sim_t), level: e.level.into(), kind: e.kind.into(), text: e.text.clone(), data: e.data.clone() };
+    let fe = FleetEvent {
+        proto: CONTRACT_PROTO,
+        device: device.into(),
+        t: clock.unix(e.sim_t),
+        level: e.level.into(),
+        kind: e.kind.into(),
+        text: e.text.clone(),
+        data: e.data.clone(),
+    };
     let mut v = serde_json::to_value(&fe).unwrap();
     v["sim_t"] = json!(round1(e.sim_t));
     net.event_value(&v);
@@ -258,9 +278,19 @@ fn publish_event(net: &Net, clock: &Clock, device: &str, e: &Event) -> Value {
 }
 
 fn print_event(device: &str, e: &Event, verbose: bool) {
-    let loud = e.level == "warn" || e.level == "error" || e.kind.starts_with("energy.landed") || e.kind.starts_with("human.") || e.kind.starts_with("standby.");
+    let loud = e.level == "warn"
+        || e.level == "error"
+        || e.kind.starts_with("energy.landed")
+        || e.kind.starts_with("human.")
+        || e.kind.starts_with("standby.");
     if verbose || loud {
-        println!("[{}] {device} {} {}: {}", mmss(e.sim_t), e.level, e.kind, e.text);
+        println!(
+            "[{}] {device} {} {}: {}",
+            mmss(e.sim_t),
+            e.level,
+            e.kind,
+            e.text
+        );
     }
 }
 
@@ -313,9 +343,24 @@ struct Gossip {
 }
 
 impl Gossip {
-    fn envelope(&mut self, human: bool, msg: Option<patrol_core::FleetMsg>, hub: Option<brain::wire::HubMsg>) -> Envelope {
+    fn envelope(
+        &mut self,
+        human: bool,
+        msg: Option<patrol_core::FleetMsg>,
+        hub: Option<brain::wire::HubMsg>,
+    ) -> Envelope {
         self.seq += 1;
-        Envelope { proto: PROTO, device: self.device.clone(), boot: self.boot, seq: self.seq, epoch: self.clock.epoch, scale: self.clock.scale, human, msg, hub }
+        Envelope {
+            proto: PROTO,
+            device: self.device.clone(),
+            boot: self.boot,
+            seq: self.seq,
+            epoch: self.clock.epoch,
+            scale: self.clock.scale,
+            human,
+            msg,
+            hub,
+        }
     }
 }
 
@@ -370,8 +415,12 @@ fn run() -> Result<()> {
     if !(scale > 0.0 && scale.is_finite()) {
         bail!("--time-scale must be > 0");
     }
-    let clock = Clock { epoch: cli.epoch.unwrap_or_else(unix_now), scale };
-    let site = twin::load_site(&cli.site).map_err(|e| anyhow!("site {}: {e}", cli.site.display()))?;
+    let clock = Clock {
+        epoch: cli.epoch.unwrap_or_else(unix_now),
+        scale,
+    };
+    let site =
+        twin::load_site(&cli.site).map_err(|e| anyhow!("site {}: {e}", cli.site.display()))?;
     let (d0, d1) = pair(&cli.net_delay, "--net-delay")?;
     let rii_name = std::env::var("RII_NAME").ok();
 
@@ -379,19 +428,55 @@ fn run() -> Result<()> {
         Role::Drone => {
             let id = cli
                 .id
-                .or_else(|| std::env::var("RII_INDEX").ok().and_then(|s| s.parse().ok()).filter(|i| *i > 0))
+                .or_else(|| {
+                    std::env::var("RII_INDEX")
+                        .ok()
+                        .and_then(|s| s.parse().ok())
+                        .filter(|i| *i > 0)
+                })
                 .or_else(|| rii_name.as_deref().and_then(drone_id))
                 .context("which drone? --id N (or RII_INDEX)")?;
             let id = drone_number(id)?;
-            let port = cli.mesh_base.map(|b| mesh_port(b, 10 + id as usize)).transpose()?;
+            let port = cli
+                .mesh_base
+                .map(|b| mesh_port(b, 10 + id as usize))
+                .transpose()?;
             let net = net_cfg(&cli, &site, port, (d0, d1), id as u64, &drone_name(id))?;
             run_drone(&cli, toml, clock, site, id, net)
         }
         Role::Hub => {
-            let name = cli.hub.clone().or_else(|| rii_name.as_deref().and_then(|n| n.strip_prefix("hub-")).map(str::to_string)).context("which hub? --hub NAME (or RII_NAME=hub-NAME)")?;
-            let h = site.hubs.iter().find(|h| h.name == name).with_context(|| format!("no hub '{name}' in the site (there are: {})", site.hubs.iter().map(|h| h.name.as_str()).collect::<Vec<_>>().join(", ")))?;
-            let port = cli.mesh_base.map(|b| mesh_port(b, 1 + h.id as usize)).transpose()?;
-            let net = net_cfg(&cli, &site, port, (d0, d1), 100 + h.id as u64, &hub_name(&h.name))?;
+            let name = cli
+                .hub
+                .clone()
+                .or_else(|| {
+                    rii_name
+                        .as_deref()
+                        .and_then(|n| n.strip_prefix("hub-"))
+                        .map(str::to_string)
+                })
+                .context("which hub? --hub NAME (or RII_NAME=hub-NAME)")?;
+            let h = site.hubs.iter().find(|h| h.name == name).with_context(|| {
+                format!(
+                    "no hub '{name}' in the site (there are: {})",
+                    site.hubs
+                        .iter()
+                        .map(|h| h.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            })?;
+            let port = cli
+                .mesh_base
+                .map(|b| mesh_port(b, 1 + h.id as usize))
+                .transpose()?;
+            let net = net_cfg(
+                &cli,
+                &site,
+                port,
+                (d0, d1),
+                100 + h.id as u64,
+                &hub_name(&h.name),
+            )?;
             run_hub(&cli, clock, site.clone(), h.id, net)
         }
         Role::Watch => {
@@ -400,15 +485,27 @@ fn run() -> Result<()> {
         }
         Role::Control => {
             let id = drone_number(cli.id.context("which drone? --id N")?)?;
-            let human = cli.human.context("--human true (a person takes the drone) or --human false (gives it back)")?;
+            let human = cli.human.context(
+                "--human true (a person takes the drone) or --human false (gives it back)",
+            )?;
             let net = net_cfg(&cli, &site, None, (0.0, 0.0), 0, rii_tls::OPERATOR)?;
             let session = brain::net::session(&net)?;
             // Peers are connected in the background: give them a moment before the one put.
             std::thread::sleep(Duration::from_millis(800));
             let key = control_key(&cli.prefix, &drone_name(id));
-            session.put(&key, json!({ "human": human }).to_string()).wait().map_err(|e| anyhow!("put {key}: {e}"))?;
+            session
+                .put(&key, json!({ "human": human }).to_string())
+                .wait()
+                .map_err(|e| anyhow!("put {key}: {e}"))?;
             session.close().wait().map_err(|e| anyhow!("close: {e}"))?;
-            println!("{key}: {}", if human { "a person flies it" } else { "given back to the brain" });
+            println!(
+                "{key}: {}",
+                if human {
+                    "a person flies it"
+                } else {
+                    "given back to the brain"
+                }
+            );
             Ok(())
         }
     }
@@ -434,18 +531,32 @@ fn drone_number(id: u8) -> Result<u8> {
 
 /// The port of slot `slot` of the local mesh above `base` (hubs at +1.., drones at +11..).
 fn mesh_port(base: u16, slot: usize) -> Result<u16> {
-    u16::try_from(base as usize + slot).map_err(|_| anyhow!("--mesh-base {base} is too high: its slot +{slot} is past port 65535"))
+    u16::try_from(base as usize + slot)
+        .map_err(|_| anyhow!("--mesh-base {base} is too high: its slot +{slot} is past port 65535"))
 }
 
 /// `me`: the name in this process's certificate (the device's name; `operator` for `control`, `ui` for `watch`).
-fn net_cfg(cli: &Cli, site: &patrol_core::Site, port: Option<u16>, delay: (f64, f64), salt: u64, me: &str) -> Result<NetCfg> {
+fn net_cfg(
+    cli: &Cli,
+    site: &patrol_core::Site,
+    port: Option<u16>,
+    delay: (f64, f64),
+    salt: u64,
+    me: &str,
+) -> Result<NetCfg> {
     if let Some(b) = cli.mesh_base {
         // The mesh takes hubs at BASE+1.., drones at BASE+11..: the last of them must still be a port number.
         mesh_port(b, site.hubs.len())?;
         mesh_port(b, 10 + cli.drones)?;
     }
     let (mut listen, mut connect) = match cli.mesh_base {
-        Some(b) => local_mesh_over(brain::net::scheme(cli.tls_dir.is_some()), b, site.hubs.len(), cli.drones, port),
+        Some(b) => local_mesh_over(
+            brain::net::scheme(cli.tls_dir.is_some()),
+            b,
+            site.hubs.len(),
+            cli.drones,
+            port,
+        ),
         None => (vec![], vec![]),
     };
     listen.extend(cli.listen.iter().cloned());
@@ -453,20 +564,54 @@ fn net_cfg(cli: &Cli, site: &patrol_core::Site, port: Option<u16>, delay: (f64, 
     let tls = match &cli.tls_dir {
         None => None,
         Some(dir) => {
-            let t = rii_tls::Tls::load(dir, me).with_context(|| format!("the certificate of {me}"))?;
+            let t =
+                rii_tls::Tls::load(dir, me).with_context(|| format!("the certificate of {me}"))?;
             let hubs: Vec<String> = site.hubs.iter().map(|h| hub_name(&h.name)).collect();
             // Who the other devices are: only the brains of the fleet publish (the `watch` and `control` roles hold no access control of their own).
-            let devices = if rii_tls::is_role(me) { vec![] } else { hubs.iter().cloned().chain((1..=cli.drones).map(|i| drone_name(i as u8))).collect() };
-            Some(NetTls { files: t.files(), devices, hubs, prefix: cli.prefix.clone() })
+            let devices = if rii_tls::is_role(me) {
+                vec![]
+            } else {
+                hubs.iter()
+                    .cloned()
+                    .chain((1..=cli.drones).map(|i| drone_name(i as u8)))
+                    .collect()
+            };
+            Some(NetTls {
+                files: t.files(),
+                devices,
+                hubs,
+                prefix: cli.prefix.clone(),
+            })
         }
     };
-    Ok(NetCfg { listen, connect, config: cli.zenoh_config.clone(), open: cli.zenoh_open, loss: cli.net_loss, delay, seed: cli.seed.unwrap_or(1) ^ (salt << 32), tls })
+    Ok(NetCfg {
+        listen,
+        connect,
+        config: cli.zenoh_config.clone(),
+        open: cli.zenoh_open,
+        loss: cli.net_loss,
+        delay,
+        seed: cli.seed.unwrap_or(1) ^ (salt << 32),
+        tls,
+    })
 }
 
-fn run_drone(cli: &Cli, toml: BrainToml, clock: Clock, site: Arc<patrol_core::Site>, id: u8, netcfg: NetCfg) -> Result<()> {
+fn run_drone(
+    cli: &Cli,
+    toml: BrainToml,
+    clock: Clock,
+    site: Arc<patrol_core::Site>,
+    id: u8,
+    netcfg: NetCfg,
+) -> Result<()> {
     let device = drone_name(id);
-    let logic_s = cli.logic.clone().or(toml.logic).unwrap_or_else(|| "v2".into());
-    let logic = Logic::parse(&logic_s).with_context(|| format!("unknown logic '{logic_s}' (v1, v2, v3, v4)"))?;
+    let logic_s = cli
+        .logic
+        .clone()
+        .or(toml.logic)
+        .unwrap_or_else(|| "v2".into());
+    let logic = Logic::parse(&logic_s)
+        .with_context(|| format!("unknown logic '{logic_s}' (v1, v2, v3, v4)"))?;
     let work = cli.work.clone();
     if let Some(w) = &work {
         std::fs::create_dir_all(w).with_context(|| format!("{}", w.display()))?;
@@ -520,7 +665,16 @@ fn run_drone(cli: &Cli, toml: BrainToml, clock: Clock, site: Arc<patrol_core::Si
         }
     }
     let vehicle: Box<dyn Vehicle> = match cli.backend {
-        Backend::Kinematic => Box::new(Kinematic::new(site.clone(), params.clone(), id, wind, gust, seed, charge_s, vehicle_path.clone())?),
+        Backend::Kinematic => Box::new(Kinematic::new(
+            site.clone(),
+            params.clone(),
+            id,
+            wind,
+            gust,
+            seed,
+            charge_s,
+            vehicle_path.clone(),
+        )?),
         Backend::Px4 => {
             if (clock.scale - 1.0).abs() > 1e-9 {
                 bail!("the px4 backend flies in real time: use --time-scale 1");
@@ -528,15 +682,30 @@ fn run_drone(cli: &Cli, toml: BrainToml, clock: Clock, site: Arc<patrol_core::Si
             // PX4 on this machine sends from 127.0.0.1; the MAVLink link has no authentication, so it listens on loopback
             // unless --px4-open says PX4 is somewhere else.
             let host = if cli.px4_open { "0.0.0.0" } else { "127.0.0.1" };
-            let url = cli.px4.clone().unwrap_or_else(|| format!("udpin:{host}:{}", 14540 + id as u32 - 1));
+            let url = cli
+                .px4
+                .clone()
+                .unwrap_or_else(|| format!("udpin:{host}:{}", 14540 + id as u32 - 1));
             let mut bay = Bay::load(&cli.bay, cli.px4_spawn_pad.as_deref())?;
             // The site's frame (the patrol square) and the world's frame (the whole world) differ in bc: the hub
             // named in both files fixes the offset.
             let h = site.hubs.first().context("the site has no hub")?;
             bay.align_site(&h.name, h.x, h.y)?;
             let (rx, tx) = udp_link(&url, id)?;
-            println!("{device}: px4 backend on {url}, PX4 system {id}, spawn pad top {:.2} m", bay.spawn_top);
-            let cfg = Px4Cfg { params: params.clone(), bay, charge_s, min_agl, battery_from_px4: cli.px4_battery, target_system: id, link_timeout_s: 3.0, pos_timeout_s: 3.0 };
+            println!(
+                "{device}: px4 backend on {url}, PX4 system {id}, spawn pad top {:.2} m",
+                bay.spawn_top
+            );
+            let cfg = Px4Cfg {
+                params: params.clone(),
+                bay,
+                charge_s,
+                min_agl,
+                battery_from_px4: cli.px4_battery,
+                target_system: id,
+                link_timeout_s: 3.0,
+                pos_timeout_s: 3.0,
+            };
             Box::new(Px4::new(cfg, site.clone(), id, rx, tx, monotonic()))
         }
     };
@@ -545,13 +714,34 @@ fn run_drone(cli: &Cli, toml: BrainToml, clock: Clock, site: Arc<patrol_core::Si
     net.serve_site(site_json(&cli.site, &site)?)?;
     let mut stepper = Stepper::new(clock);
     let start_t = stepper.start_t();
-    let cfg = DroneCfg { id, logic, params: params.clone(), wind, circle_s: 60.0, hub_charging: cli.charge == Charge::Auto && !own_charge, start_t, release: cli.release.clone().filter(|r| !r.is_empty()), backend, profile: profile.clone() };
+    let cfg = DroneCfg {
+        id,
+        logic,
+        params: params.clone(),
+        wind,
+        circle_s: 60.0,
+        hub_charging: cli.charge == Charge::Auto && !own_charge,
+        start_t,
+        release: cli.release.clone().filter(|r| !r.is_empty()),
+        backend,
+        profile: profile.clone(),
+    };
     let mut core = DroneCore::new(cfg, site.clone(), vehicle, cli.initial_age);
-    core.live = brain::params::Live::new(rii_proto::params::Envelope::read(&std::env::current_dir().unwrap_or_default()), &params, min_agl, charge_s);
+    core.live = brain::params::Live::new(
+        rii_proto::params::Envelope::read(&std::env::current_dir().unwrap_or_default()),
+        &params,
+        min_agl,
+        charge_s,
+    );
     let mut live_files = work.as_ref().map(|w| brain::params::Files::new(w));
     let boot = (unix_now() * 1e6) as u64;
     let mut gate = Inbound::new(&device, boot, clock.epoch, clock.scale);
-    let mut gossip = Gossip { device: device.clone(), boot, seq: 0, clock };
+    let mut gossip = Gossip {
+        device: device.clone(),
+        boot,
+        seq: 0,
+        clock,
+    };
     let models = match (&cli.model, &cli.rii_root) {
         (Some(p), _) => ModelSource::File(p.clone()),
         (None, Some(r)) => ModelSource::RiiRoot(r.clone()),
@@ -601,7 +791,11 @@ fn run_drone(cli: &Cli, toml: BrainToml, clock: Clock, site: Arc<patrol_core::Si
             eprintln!("{device}: fell {skipped:.1} sim s behind; skipped them (the machine is too slow for x{})", clock.scale);
         }
         if !steps.is_empty() {
-            let mut inbox: Vec<Envelope> = net.take_due().into_iter().filter_map(|e| gate.accept(e)).collect();
+            let mut inbox: Vec<Envelope> = net
+                .take_due()
+                .into_iter()
+                .filter_map(|e| gate.accept(e))
+                .collect();
             if let Some(h) = net.take_control() {
                 core.vehicle.set_human(h);
             }
@@ -635,7 +829,11 @@ fn run_drone(cli: &Cli, toml: BrainToml, clock: Clock, site: Arc<patrol_core::Si
                         core.cfg.wind = w;
                         core.vehicle.set_weather(w, g);
                     }
-                    let light = cli.light.clone().or(sc.as_ref().map(|s| s.light.clone())).unwrap_or_default();
+                    let light = cli
+                        .light
+                        .clone()
+                        .or(sc.as_ref().map(|s| s.light.clone()))
+                        .unwrap_or_default();
                     match models.current() {
                         Ok(Some((mid, model))) => {
                             // Known limit: a new Emulated for each take-off, from the same seed (the scenario's, or --seed) and
@@ -643,7 +841,16 @@ fn run_drone(cli: &Cli, toml: BrainToml, clock: Clock, site: Arc<patrol_core::Si
                             // sortie does not continue the stream of the one before.
                             let det = twin::Light::parse(&light).map(|l| {
                                 let minutes = sc.as_ref().map_or(30.0, |s| s.minutes);
-                                Box::new(Emulated::new(&model, l, site.clone(), sc.as_ref().map_or(seed, |s| s.seed), id, params.swath, minutes * 60.0)) as Box<dyn brain::detector::Detector>
+                                Box::new(Emulated::new(
+                                    &model,
+                                    l,
+                                    site.clone(),
+                                    sc.as_ref().map_or(seed, |s| s.seed),
+                                    id,
+                                    params.swath,
+                                    minutes * 60.0,
+                                ))
+                                    as Box<dyn brain::detector::Detector>
                             });
                             core.arm(Some(mid), det);
                         }
@@ -677,7 +884,10 @@ fn run_drone(cli: &Cli, toml: BrainToml, clock: Clock, site: Arc<patrol_core::Si
             }
             let g = *net.garbage.lock().unwrap();
             if g > garbage_seen {
-                eprintln!("{device}: {} gossip message(s) were not of the schema", g - garbage_seen);
+                eprintln!(
+                    "{device}: {} gossip message(s) were not of the schema",
+                    g - garbage_seen
+                );
                 garbage_seen = g;
             }
             rejected.report(&device, &gate.dropped, net.shed.load(Ordering::Relaxed));
@@ -701,7 +911,9 @@ fn run_drone(cli: &Cli, toml: BrainToml, clock: Clock, site: Arc<patrol_core::Si
             let st = core.state().clone();
             // Docked = standing on a pad AND the brain holds it there (Charging): a drone that has begun to take off is still
             // "on the ground" for PX4 (armed on the pad), but rii must not switch its release under it (a false red).
-            let on_pad = st.landed.is_some() && !core.lost && core.brain.phase() == patrol_core::Phase::Charging;
+            let on_pad = st.landed.is_some()
+                && !core.lost
+                && core.brain.phase() == patrol_core::Phase::Charging;
             if docked != Some(on_pad) {
                 docked = Some(on_pad);
                 if let Some(w) = &work {
@@ -728,14 +940,23 @@ fn run_drone(cli: &Cli, toml: BrainToml, clock: Clock, site: Arc<patrol_core::Si
     v["t"] = json!(unix_now());
     v["sim_t"] = json!(round1(last_t));
     net.telemetry(&v);
-    println!("brain {device}: stopped (phase {}, battery {:.0}%)", core.brain.phase().as_str(), core.state().battery * 100.0);
+    println!(
+        "brain {device}: stopped (phase {}, battery {:.0}%)",
+        core.brain.phase().as_str(),
+        core.state().battery * 100.0
+    );
     std::thread::sleep(Duration::from_millis(50));
     std::process::exit(0);
 }
 
 fn write_health(work: Option<&Path>, h: &Health) {
     let Some(w) = work else { return };
-    if write_atomic(&w.join("health.json"), rii_proto::to_json_pretty(h).as_bytes()).is_err() {
+    if write_atomic(
+        &w.join("health.json"),
+        rii_proto::to_json_pretty(h).as_bytes(),
+    )
+    .is_err()
+    {
         eprintln!("brain: cannot write health.json");
     }
     // A Health is plain data and always has a JSON value; `if let` keeps this a log line, never a panic.
@@ -744,7 +965,13 @@ fn write_health(work: Option<&Path>, h: &Health) {
     }
 }
 
-fn run_hub(cli: &Cli, clock: Clock, site: Arc<patrol_core::Site>, hub: u8, netcfg: NetCfg) -> Result<()> {
+fn run_hub(
+    cli: &Cli,
+    clock: Clock,
+    site: Arc<patrol_core::Site>,
+    hub: u8,
+    netcfg: NetCfg,
+) -> Result<()> {
     let device = hub_name(&site.hub(hub).name);
     let mut net = Net::open(&netcfg, &cli.prefix, &device, clock.scale)?;
     net.serve_site(site_json(&cli.site, &site)?)?;
@@ -752,15 +979,31 @@ fn run_hub(cli: &Cli, clock: Clock, site: Arc<patrol_core::Site>, hub: u8, netcf
     let mut stepper = Stepper::new(clock);
     let boot = (unix_now() * 1e6) as u64;
     let mut gate = Inbound::new(&device, boot, clock.epoch, clock.scale);
-    let mut gossip = Gossip { device: device.clone(), boot, seq: 0, clock };
-    println!("brain {device}: {} pads, charge {} s, time x{}, zenoh listen [{}] connect [{}]", site.hub(hub).pads, cli.charge_s, clock.scale, netcfg.listen.join(" "), netcfg.connect.join(" "));
+    let mut gossip = Gossip {
+        device: device.clone(),
+        boot,
+        seq: 0,
+        clock,
+    };
+    println!(
+        "brain {device}: {} pads, charge {} s, time x{}, zenoh listen [{}] connect [{}]",
+        site.hub(hub).pads,
+        cli.charge_s,
+        clock.scale,
+        netcfg.listen.join(" "),
+        netcfg.connect.join(" ")
+    );
     let cache_dir = cli.rii_root.as_ref().map(|r| r.join("releases"));
     let mut last_tel = 0.0f64;
     let mut rejected = RejectedLog::default();
     while !stopped() {
         let (steps, _) = stepper.due();
         if !steps.is_empty() {
-            let mut inbox: Vec<Envelope> = net.take_due().into_iter().filter_map(|e| gate.accept(e)).collect();
+            let mut inbox: Vec<Envelope> = net
+                .take_due()
+                .into_iter()
+                .filter_map(|e| gate.accept(e))
+                .collect();
             rejected.report(&device, &gate.dropped, net.shed.load(Ordering::Relaxed));
             let mut latest = None;
             for t in steps {
@@ -780,7 +1023,15 @@ fn run_hub(cli: &Cli, clock: Clock, site: Arc<patrol_core::Site>, hub: u8, netcf
         let wall = unix_now();
         if wall - last_tel >= 0.5 {
             last_tel = wall;
-            let cache: Vec<String> = cache_dir.as_ref().and_then(|d| std::fs::read_dir(d).ok()).map(|r| r.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_string()).collect()).unwrap_or_default();
+            let cache: Vec<String> = cache_dir
+                .as_ref()
+                .and_then(|d| std::fs::read_dir(d).ok())
+                .map(|r| {
+                    r.filter_map(|e| e.ok())
+                        .map(|e| e.file_name().to_string_lossy().to_string())
+                        .collect()
+                })
+                .unwrap_or_default();
             let mut v = core.telemetry(&cache);
             v["t"] = json!(wall);
             v["sim_t"] = json!(round1(stepper.k as f64 * DT - DT));
@@ -818,19 +1069,36 @@ fn run_watch(cli: &Cli, site: Arc<patrol_core::Site>, netcfg: NetCfg) -> Result<
     let _tel = session
         .declare_subscriber(format!("{}/telemetry/*", cli.prefix))
         .callback(move |s| {
-            if let Some(v) = s.payload().try_to_string().ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
+            if let Some(v) = s
+                .payload()
+                .try_to_string()
+                .ok()
+                .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            {
                 if let Some(d) = v["device"].as_str() {
                     w1.lock().unwrap().tel.insert(d.to_string(), v);
                 }
             }
         })
-        .wait().map_err(|e| anyhow!("zenoh: {e}"))?;
+        .wait()
+        .map_err(|e| anyhow!("zenoh: {e}"))?;
     let w2 = w.clone();
     let _ev = session
         .declare_subscriber(format!("{}/event/*", cli.prefix))
         .callback(move |s| {
-            let Some(v) = s.payload().try_to_string().ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { return };
-            let (dev, kind, level) = (v["device"].as_str().unwrap_or("?").to_string(), v["kind"].as_str().unwrap_or("").to_string(), v["level"].as_str().unwrap_or(""));
+            let Some(v) = s
+                .payload()
+                .try_to_string()
+                .ok()
+                .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            else {
+                return;
+            };
+            let (dev, kind, level) = (
+                v["device"].as_str().unwrap_or("?").to_string(),
+                v["kind"].as_str().unwrap_or("").to_string(),
+                v["level"].as_str().unwrap_or(""),
+            );
             let mut w = w2.lock().unwrap();
             *w.events.entry(kind.clone()).or_default() += 1;
             match kind.as_str() {
@@ -844,19 +1112,28 @@ fn run_watch(cli: &Cli, site: Arc<patrol_core::Site>, netcfg: NetCfg) -> Result<
                 "human.took_over" => w.took_over += 1,
                 _ => {}
             }
-            if (level == "warn" || level == "error" || kind.starts_with("human.")) && kind != "detect.alarm" {
+            if (level == "warn" || level == "error" || kind.starts_with("human."))
+                && kind != "detect.alarm"
+            {
                 let t = v["sim_t"].as_f64().map(mmss).unwrap_or_default();
-                w.lines.push(format!("  [{t}] {dev} {level} {kind}: {}", v["text"].as_str().unwrap_or("")));
+                w.lines.push(format!(
+                    "  [{t}] {dev} {level} {kind}: {}",
+                    v["text"].as_str().unwrap_or("")
+                ));
             }
         })
-        .wait().map_err(|e| anyhow!("zenoh: {e}"))?;
+        .wait()
+        .map_err(|e| anyhow!("zenoh: {e}"))?;
 
     let hubs: Vec<String> = site.hubs.iter().map(|h| hub_name(&h.name)).collect();
     let mut airborne_min: Option<usize> = None;
     let mut conflicts = 0u32;
     let mut samples = 0u32;
     let mut first_sim: Option<f64> = None;
-    println!("watching {}/telemetry/* and {}/event/* (Ctrl-C stops the watcher, not the swarm)", cli.prefix, cli.prefix);
+    println!(
+        "watching {}/telemetry/* and {}/event/* (Ctrl-C stops the watcher, not the swarm)",
+        cli.prefix, cli.prefix
+    );
     while !stopped() {
         std::thread::sleep(Duration::from_secs(1));
         let mut w = w.lock().unwrap();
@@ -868,12 +1145,18 @@ fn run_watch(cli: &Cli, site: Arc<patrol_core::Site>, netcfg: NetCfg) -> Result<
             println!("waiting for telemetry…");
             continue;
         }
-        let sim = drones.iter().filter_map(|v| v["sim_t"].as_f64()).fold(0.0, f64::max);
+        let sim = drones
+            .iter()
+            .filter_map(|v| v["sim_t"].as_f64())
+            .fold(0.0, f64::max);
         let first = *first_sim.get_or_insert(sim);
         let now_s = unix_now();
         // A drone that has stopped talking (dead, or its process gone) is not in the air and owns nothing any more, whatever
         // its last telemetry said.
-        let air = drones.iter().filter(|v| is_live(v, now_s) && v["airborne"] == true).count();
+        let air = drones
+            .iter()
+            .filter(|v| is_live(v, now_s) && v["airborne"] == true)
+            .count();
         let mut owners: BTreeMap<u64, u32> = BTreeMap::new();
         for v in &drones {
             if is_live(v, now_s) && v["sector_owned"] == true && v["state"] != "OFFLINE" {
@@ -909,7 +1192,12 @@ fn run_watch(cli: &Cli, site: Arc<patrol_core::Site>, netcfg: NetCfg) -> Result<
                 _ => String::new(),
             };
             let fresh = is_live(v, now_s);
-            line += &format!(" | {} {short}{sec} {:.0}%{}", v["device"].as_str().unwrap_or("?"), v["battery"].as_f64().unwrap_or(0.0) * 100.0, if fresh { "" } else { " (silent)" });
+            line += &format!(
+                " | {} {short}{sec} {:.0}%{}",
+                v["device"].as_str().unwrap_or("?"),
+                v["battery"].as_f64().unwrap_or(0.0) * 100.0,
+                if fresh { "" } else { " (silent)" }
+            );
         }
         line += &format!(" | air {air}");
         for h in &hubs {
@@ -961,24 +1249,45 @@ mod tests {
     fn a_silent_drone_is_not_believed_whatever_its_last_telemetry_said() {
         let rec = |t: f64| json!({"kind": "drone", "t": t, "airborne": true, "sector_owned": true});
         assert!(is_live(&rec(100.0), 102.0));
-        assert!(!is_live(&rec(100.0), 106.0), "silent for more than SILENT_AFTER_S");
-        assert!(!is_live(&json!({"kind": "drone", "airborne": true}), 100.0), "no time stamp, no belief");
+        assert!(
+            !is_live(&rec(100.0), 106.0),
+            "silent for more than SILENT_AFTER_S"
+        );
+        assert!(
+            !is_live(&json!({"kind": "drone", "airborne": true}), 100.0),
+            "no time stamp, no belief"
+        );
     }
 
     #[test]
     fn a_brain_toml_that_is_missing_means_defaults_but_one_that_cannot_be_read_is_an_error() {
         let dir = std::env::temp_dir().join(format!("brain-toml-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        assert!(read_brain_toml(&dir.join("absent.toml")).unwrap().logic.is_none(), "no file: the defaults");
+        assert!(
+            read_brain_toml(&dir.join("absent.toml"))
+                .unwrap()
+                .logic
+                .is_none(),
+            "no file: the defaults"
+        );
         std::fs::write(dir.join("ok.toml"), "logic = \"v3\"\ntime_scale = 2.0\n").unwrap();
         let t = read_brain_toml(&dir.join("ok.toml")).unwrap();
         assert_eq!((t.logic.as_deref(), t.time_scale), (Some("v3"), Some(2.0)));
         std::fs::write(dir.join("bad.toml"), "logic = [").unwrap();
-        assert!(read_brain_toml(&dir.join("bad.toml")).is_err(), "a file that does not parse");
+        assert!(
+            read_brain_toml(&dir.join("bad.toml")).is_err(),
+            "a file that does not parse"
+        );
         std::fs::write(dir.join("latin1.toml"), [b'l', b'o', 0xFF, 0xFE]).unwrap();
-        assert!(read_brain_toml(&dir.join("latin1.toml")).is_err(), "a file that is not UTF-8");
+        assert!(
+            read_brain_toml(&dir.join("latin1.toml")).is_err(),
+            "a file that is not UTF-8"
+        );
         std::fs::create_dir_all(dir.join("dir.toml")).unwrap();
-        assert!(read_brain_toml(&dir.join("dir.toml")).is_err(), "something that is not a file");
+        assert!(
+            read_brain_toml(&dir.join("dir.toml")).is_err(),
+            "something that is not a file"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -990,6 +1299,9 @@ mod tests {
         assert_eq!(mesh_port(7740, 11).unwrap(), 7751);
         assert_eq!(mesh_port(65_000, 535).unwrap(), 65_535);
         assert!(mesh_port(65_000, 536).is_err());
-        assert!(mesh_port(65_535, 10 + 255).is_err(), "base + 10 + id must not wrap");
+        assert!(
+            mesh_port(65_535, 10 + 255).is_err(),
+            "base + 10 + id must not wrap"
+        );
     }
 }

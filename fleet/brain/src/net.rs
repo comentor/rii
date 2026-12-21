@@ -67,18 +67,36 @@ pub use rii_tls::zenoh::{access_control, own_keys};
 
 /// The local mesh on one machine: hub `h` (0-based, site order) on `base + 1 + h`, drone `i` on
 /// `base + 10 + i`. Every process connects to all the others.
-pub fn local_mesh(base: u16, hubs: usize, drones: usize, me: Option<u16>) -> (Vec<String>, Vec<String>) {
+pub fn local_mesh(
+    base: u16,
+    hubs: usize,
+    drones: usize,
+    me: Option<u16>,
+) -> (Vec<String>, Vec<String>) {
     local_mesh_over("tcp", base, hubs, drones, me)
 }
 
 /// [`local_mesh`] with the endpoints of the scheme `proto` (`tcp`, or `tls` for mutual TLS).
-pub fn local_mesh_over(proto: &str, base: u16, hubs: usize, drones: usize, me: Option<u16>) -> (Vec<String>, Vec<String>) {
+pub fn local_mesh_over(
+    proto: &str,
+    base: u16,
+    hubs: usize,
+    drones: usize,
+    me: Option<u16>,
+) -> (Vec<String>, Vec<String>) {
     // A slot past port 65535 is left out (the brain refuses such a --mesh-base before it gets here).
     let slot = |n: usize| u16::try_from(base as usize + n).ok();
-    let ports: Vec<u16> = (0..hubs).filter_map(|h| slot(1 + h)).chain((1..=drones).filter_map(|i| slot(10 + i))).collect();
+    let ports: Vec<u16> = (0..hubs)
+        .filter_map(|h| slot(1 + h))
+        .chain((1..=drones).filter_map(|i| slot(10 + i)))
+        .collect();
     let ep = |p: u16| format!("{proto}/127.0.0.1:{p}");
     let listen = me.map(|p| vec![ep(p)]).unwrap_or_default();
-    let connect = ports.iter().filter(|p| Some(**p) != me).map(|p| ep(*p)).collect();
+    let connect = ports
+        .iter()
+        .filter(|p| Some(**p) != me)
+        .map(|p| ep(*p))
+        .collect();
     (listen, connect)
 }
 
@@ -140,38 +158,56 @@ pub fn session(cfg: &NetCfg) -> Result<Session> {
     z.insert_json5("mode", "\"peer\"").map_err(zerr("mode"))?;
     // A link that leaves this machine is mutual TLS, or there is none: no plain endpoint but loopback, and Zenoh's open defaults
     // (every interface, multicast scouting) only with a certificate.
-    let all: Vec<String> = cfg.listen.iter().chain(cfg.connect.iter()).cloned().collect();
+    let all: Vec<String> = cfg
+        .listen
+        .iter()
+        .chain(cfg.connect.iter())
+        .cloned()
+        .collect();
     rii_tls::check_zenoh_endpoints(&all, cfg.tls.is_some(), cfg.open)?;
     if !cfg.listen.is_empty() {
-        z.insert_json5("listen/endpoints", &serde_json::to_string(&cfg.listen)?).map_err(zerr("listen/endpoints"))?;
+        z.insert_json5("listen/endpoints", &serde_json::to_string(&cfg.listen)?)
+            .map_err(zerr("listen/endpoints"))?;
     }
     if !cfg.connect.is_empty() {
-        z.insert_json5("connect/endpoints", &serde_json::to_string(&cfg.connect)?).map_err(zerr("connect/endpoints"))?;
+        z.insert_json5("connect/endpoints", &serde_json::to_string(&cfg.connect)?)
+            .map_err(zerr("connect/endpoints"))?;
     }
     if let Some(t) = &cfg.tls {
         for (k, v) in t.files.zenoh_keys() {
             z.insert_json5(&k, &v).map_err(zerr("tls"))?;
         }
         if !t.devices.is_empty() {
-            z.insert_json5("access_control", &access_control(&t.prefix, &t.devices, &t.hubs).to_string()).map_err(zerr("access_control"))?;
+            z.insert_json5(
+                "access_control",
+                &access_control(&t.prefix, &t.devices, &t.hubs).to_string(),
+            )
+            .map_err(zerr("access_control"))?;
         }
         if cfg.listen.is_empty() && !cfg.open {
-            z.insert_json5("listen/endpoints", "[\"tls/127.0.0.1:0\"]").map_err(zerr("listen/endpoints"))?;
+            z.insert_json5("listen/endpoints", "[\"tls/127.0.0.1:0\"]")
+                .map_err(zerr("listen/endpoints"))?;
         }
         if cfg.listen.is_empty() && cfg.open {
-            z.insert_json5("listen/endpoints", "[\"tls/0.0.0.0:0\"]").map_err(zerr("listen/endpoints"))?;
+            z.insert_json5("listen/endpoints", "[\"tls/0.0.0.0:0\"]")
+                .map_err(zerr("listen/endpoints"))?;
         }
         if !cfg.open {
-            z.insert_json5("scouting/multicast/enabled", "false").map_err(zerr("scouting"))?;
+            z.insert_json5("scouting/multicast/enabled", "false")
+                .map_err(zerr("scouting"))?;
         }
     } else if cfg.config.is_none() {
         // No certificate: this machine only. With no endpoint given it listens on loopback, and it never scouts the LAN.
         if cfg.listen.is_empty() {
-            z.insert_json5("listen/endpoints", "[\"tcp/127.0.0.1:0\"]").map_err(zerr("listen/endpoints"))?;
+            z.insert_json5("listen/endpoints", "[\"tcp/127.0.0.1:0\"]")
+                .map_err(zerr("listen/endpoints"))?;
         }
-        z.insert_json5("scouting/multicast/enabled", "false").map_err(zerr("scouting"))?;
+        z.insert_json5("scouting/multicast/enabled", "false")
+            .map_err(zerr("scouting"))?;
     }
-    zenoh::open(z).wait().map_err(zerr("cannot open a Zenoh session"))
+    zenoh::open(z)
+        .wait()
+        .map_err(zerr("cannot open a Zenoh session"))
 }
 
 impl Net {
@@ -183,7 +219,16 @@ impl Net {
         let shed = Arc::new(AtomicU32::new(0));
         let shed_in = shed.clone();
         let garbage = Arc::new(Mutex::new(0u32));
-        let gate = Arc::new(Mutex::new(Gate { loss: cfg.loss, delay: cfg.delay, scale, rng: Rng(cfg.seed ^ 0x4E37_0000 ^ device.bytes().fold(0u64, |a, b| a.wrapping_mul(31).wrapping_add(b as u64))) }));
+        let gate = Arc::new(Mutex::new(Gate {
+            loss: cfg.loss,
+            delay: cfg.delay,
+            scale,
+            rng: Rng(cfg.seed
+                ^ 0x4E37_0000
+                ^ device
+                    .bytes()
+                    .fold(0u64, |a, b| a.wrapping_mul(31).wrapping_add(b as u64))),
+        }));
         let q = queue.clone();
         let me = swarm_key(prefix, device);
         let swarm_sub = session
@@ -210,14 +255,23 @@ impl Net {
         let control_sub = session
             .declare_subscriber(control_key(prefix, device))
             .callback(move |s| {
-                let v: Option<Value> = s.payload().try_to_string().ok().and_then(|t| serde_json::from_str(&t).ok());
+                let v: Option<Value> = s
+                    .payload()
+                    .try_to_string()
+                    .ok()
+                    .and_then(|t| serde_json::from_str(&t).ok());
                 if let Some(h) = v.and_then(|v| v["human"].as_bool()) {
                     *c.lock().unwrap() = Some(h);
                 }
             })
             .wait()
             .map_err(zerr("control subscriber"))?;
-        let pubr = |k: String| session.declare_publisher(k).wait().map_err(zerr("publisher"));
+        let pubr = |k: String| {
+            session
+                .declare_publisher(k)
+                .wait()
+                .map_err(zerr("publisher"))
+        };
         Ok(Net {
             swarm: pubr(swarm_key(prefix, device))?,
             telemetry: pubr(telemetry_key(prefix, device))?,
@@ -291,7 +345,10 @@ impl Net {
             .wait()
             .map_err(zerr("site queryable"))?;
         self._site = Some(q);
-        self.session.put(key, json).wait().map_err(zerr("site put"))?;
+        self.session
+            .put(key, json)
+            .wait()
+            .map_err(zerr("site put"))?;
         Ok(())
     }
 
@@ -305,7 +362,9 @@ impl Net {
 /// the list of sectors and its `*_raster` keys name the .npy files, so the arrays get a key of
 /// their own.)
 pub fn site_json(dir: &std::path::Path, site: &patrol_core::Site) -> Result<String> {
-    let mut v: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("site.json")).context("site.json")?).context("site.json")?;
+    let mut v: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("site.json")).context("site.json")?)
+            .context("site.json")?;
     v["rasters"] = serde_json::json!({
         "rows": site.rows, "cols": site.cols, "cell_m": site.cell_m,
         "sectors": site.sectors,
@@ -323,11 +382,24 @@ mod tests {
     fn the_local_mesh_connects_everyone_to_everyone_else() {
         let (l, c) = local_mesh(7740, 2, 4, Some(7752));
         assert_eq!(l, vec!["tcp/127.0.0.1:7752"]);
-        assert_eq!(c, vec!["tcp/127.0.0.1:7741", "tcp/127.0.0.1:7742", "tcp/127.0.0.1:7751", "tcp/127.0.0.1:7753", "tcp/127.0.0.1:7754"]);
+        assert_eq!(
+            c,
+            vec![
+                "tcp/127.0.0.1:7741",
+                "tcp/127.0.0.1:7742",
+                "tcp/127.0.0.1:7751",
+                "tcp/127.0.0.1:7753",
+                "tcp/127.0.0.1:7754"
+            ]
+        );
         let (l, c) = local_mesh(7740, 2, 4, None);
         assert!(l.is_empty() && c.len() == 6);
         let (_, c) = local_mesh(65_530, 1, 3, None);
-        assert_eq!(c, vec!["tcp/127.0.0.1:65531"], "slots past the last port are left out, not wrapped");
+        assert_eq!(
+            c,
+            vec!["tcp/127.0.0.1:65531"],
+            "slots past the last port are left out, not wrapped"
+        );
     }
 
     #[test]
@@ -336,7 +408,11 @@ mod tests {
         let mut q = VecDeque::new();
         assert_eq!(enqueue(&mut q, now, &vec![b'x'; MAX_GOSSIP_BYTES + 1]), 1);
         assert!(q.is_empty(), "an oversized payload is not queued");
-        assert_eq!(enqueue(&mut q, now, &vec![b'x'; MAX_GOSSIP_BYTES]), 0, "exactly the limit is taken");
+        assert_eq!(
+            enqueue(&mut q, now, &vec![b'x'; MAX_GOSSIP_BYTES]),
+            0,
+            "exactly the limit is taken"
+        );
         q.clear();
         for i in 0..MAX_QUEUED {
             assert_eq!(enqueue(&mut q, now, &(i as u32).to_le_bytes()), 0);
@@ -345,22 +421,43 @@ mod tests {
         // One more pushes the oldest out; the queue stays at its limit and keeps arrival order.
         assert_eq!(enqueue(&mut q, now, &(MAX_QUEUED as u32).to_le_bytes()), 1);
         assert_eq!(q.len(), MAX_QUEUED);
-        assert_eq!(q.front().unwrap().1, 1u32.to_le_bytes().to_vec(), "message 0 was the oldest and is gone");
-        assert_eq!(q.back().unwrap().1, (MAX_QUEUED as u32).to_le_bytes().to_vec());
+        assert_eq!(
+            q.front().unwrap().1,
+            1u32.to_le_bytes().to_vec(),
+            "message 0 was the oldest and is gone"
+        );
+        assert_eq!(
+            q.back().unwrap().1,
+            (MAX_QUEUED as u32).to_le_bytes().to_vec()
+        );
     }
 
     // ───────────── mutual TLS and access control on the Zenoh links (real sessions on loopback) ─────────────
 
     fn free_port() -> u16 {
-        std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
     }
 
     fn secure(name: &str, tls: &rii_tls::Tls, listen: Option<u16>, connect: &[u16]) -> NetCfg {
         let devices = vec!["d1".to_string(), "d2".to_string()];
         NetCfg {
-            listen: listen.map(|p| vec![format!("tls/127.0.0.1:{p}")]).unwrap_or_default(),
-            connect: connect.iter().map(|p| format!("tls/127.0.0.1:{p}")).collect(),
-            tls: Some(NetTls { files: tls.files(), devices, hubs: vec![], prefix: "rii".into() }),
+            listen: listen
+                .map(|p| vec![format!("tls/127.0.0.1:{p}")])
+                .unwrap_or_default(),
+            connect: connect
+                .iter()
+                .map(|p| format!("tls/127.0.0.1:{p}"))
+                .collect(),
+            tls: Some(NetTls {
+                files: tls.files(),
+                devices,
+                hubs: vec![],
+                prefix: "rii".into(),
+            }),
             seed: name.len() as u64,
             ..NetCfg::default()
         }
@@ -371,7 +468,17 @@ mod tests {
     fn listen_on(s: &Session) -> (Heard, Subscriber<()>) {
         let heard: Heard = Arc::default();
         let h = heard.clone();
-        let sub = s.declare_subscriber("rii/**").callback(move |sample| h.lock().unwrap().push(format!("{}={}", sample.key_expr(), sample.payload().try_to_string().unwrap_or_default()))).wait().unwrap();
+        let sub = s
+            .declare_subscriber("rii/**")
+            .callback(move |sample| {
+                h.lock().unwrap().push(format!(
+                    "{}={}",
+                    sample.key_expr(),
+                    sample.payload().try_to_string().unwrap_or_default()
+                ))
+            })
+            .wait()
+            .unwrap();
         (heard, sub)
     }
 
@@ -387,14 +494,25 @@ mod tests {
     }
 
     #[test]
-    fn on_tls_links_a_device_can_put_only_under_its_own_keys_and_the_ui_and_a_stranger_cannot_put_at_all() {
+    fn on_tls_links_a_device_can_put_only_under_its_own_keys_and_the_ui_and_a_stranger_cannot_put_at_all(
+    ) {
         let p1 = free_port();
         let d1 = session(&secure("d1", &rii_tls::testing::tls("d1"), Some(p1), &[])).unwrap();
         let d2 = session(&secure("d2", &rii_tls::testing::tls("d2"), None, &[p1])).unwrap();
         let ui = session(&secure("ui", &rii_tls::testing::tls("ui"), None, &[p1])).unwrap();
         // a peer with a certificate of another CA, and one that has none (plain TCP to the TLS port): neither is on a link
-        let stranger = session(&secure("op", &rii_tls::testing::stranger("d2"), None, &[p1])).unwrap();
-        let plain = session(&NetCfg { connect: vec![format!("tcp/127.0.0.1:{p1}")], ..NetCfg::default() }).unwrap();
+        let stranger = session(&secure(
+            "op",
+            &rii_tls::testing::stranger("d2"),
+            None,
+            &[p1],
+        ))
+        .unwrap();
+        let plain = session(&NetCfg {
+            connect: vec![format!("tcp/127.0.0.1:{p1}")],
+            ..NetCfg::default()
+        })
+        .unwrap();
         let (h1, _s1) = listen_on(&d1);
         let (h2, _s2) = listen_on(&d2);
         let (h3, _s3) = listen_on(&ui);
@@ -404,36 +522,78 @@ mod tests {
 
         // what the owner of a key says is heard by the others, the UI included
         d1.put("rii/swarm/d1", "from-d1").wait().unwrap();
-        assert!(heard_within(&h2, "rii/swarm/d1=from-d1", 5), "d2 hears d1 (the links are up)");
-        assert!(heard_within(&h3, "rii/swarm/d1=from-d1", 5), "the UI hears d1");
+        assert!(
+            heard_within(&h2, "rii/swarm/d1=from-d1", 5),
+            "d2 hears d1 (the links are up)"
+        );
+        assert!(
+            heard_within(&h3, "rii/swarm/d1=from-d1", 5),
+            "the UI hears d1"
+        );
         d2.put("rii/swarm/d2", "from-d2").wait().unwrap();
-        assert!(heard_within(&h1, "rii/swarm/d2=from-d2", 5), "d1 hears d2 on d2's own key");
+        assert!(
+            heard_within(&h1, "rii/swarm/d2=from-d2", 5),
+            "d1 hears d2 on d2's own key"
+        );
 
         // and neither of them hears the fleet either
-        assert!(h4.lock().unwrap().is_empty() && h5.lock().unwrap().is_empty(), "a peer with no right certificate heard the fleet: {:?} {:?}", h4.lock().unwrap(), h5.lock().unwrap());
+        assert!(
+            h4.lock().unwrap().is_empty() && h5.lock().unwrap().is_empty(),
+            "a peer with no right certificate heard the fleet: {:?} {:?}",
+            h4.lock().unwrap(),
+            h5.lock().unwrap()
+        );
         // d2 speaks for d1, the UI speaks, a stranger speaks, a plain peer speaks: nobody hears any of it
         d2.put("rii/swarm/d1", "forged-by-d2").wait().unwrap();
-        d2.put("rii/telemetry/d1", "forged-telemetry").wait().unwrap();
+        d2.put("rii/telemetry/d1", "forged-telemetry")
+            .wait()
+            .unwrap();
         ui.put("rii/swarm/d1", "forged-by-ui").wait().unwrap();
-        stranger.put("rii/swarm/d1", "forged-by-stranger").wait().unwrap();
+        stranger
+            .put("rii/swarm/d1", "forged-by-stranger")
+            .wait()
+            .unwrap();
         plain.put("rii/swarm/d1", "forged-by-plain").wait().unwrap();
         // a marker that does get through, sent after them: when it is heard the forgeries have had their time
         d2.put("rii/swarm/d2", "marker").wait().unwrap();
         assert!(heard_within(&h1, "rii/swarm/d2=marker", 5));
         std::thread::sleep(Duration::from_millis(500));
         // (a session hears its own put locally, before any link: that is not a forgery that got through, so it is not counted)
-        for (who, h, own) in [("d1", &h1, &[][..]), ("d2", &h2, &["forged-by-d2", "forged-telemetry"][..]), ("the UI", &h3, &["forged-by-ui"][..])] {
+        for (who, h, own) in [
+            ("d1", &h1, &[][..]),
+            ("d2", &h2, &["forged-by-d2", "forged-telemetry"][..]),
+            ("the UI", &h3, &["forged-by-ui"][..]),
+        ] {
             let all = h.lock().unwrap().clone();
-            assert!(!all.iter().any(|x| x.contains("forged") && !own.iter().any(|o| x.contains(o))), "{who} heard a forgery: {all:?}");
+            assert!(
+                !all.iter()
+                    .any(|x| x.contains("forged") && !own.iter().any(|o| x.contains(o))),
+                "{who} heard a forgery: {all:?}"
+            );
         }
         // and the operator's `control` may put on a drone's control key, which a device may not
-        let op = session(&secure("op", &rii_tls::testing::tls("operator"), None, &[p1])).unwrap();
+        let op = session(&secure(
+            "op",
+            &rii_tls::testing::tls("operator"),
+            None,
+            &[p1],
+        ))
+        .unwrap();
         std::thread::sleep(Duration::from_secs(2));
         op.put("rii/control/d1", "take").wait().unwrap();
-        assert!(heard_within(&h1, "rii/control/d1=take", 5), "the operator's control reaches the drone");
+        assert!(
+            heard_within(&h1, "rii/control/d1=take", 5),
+            "the operator's control reaches the drone"
+        );
         d2.put("rii/control/d1", "forged-control").wait().unwrap();
         std::thread::sleep(Duration::from_millis(800));
-        assert!(!h1.lock().unwrap().iter().any(|x| x.contains("forged-control")), "a device may not take another drone over");
+        assert!(
+            !h1.lock()
+                .unwrap()
+                .iter()
+                .any(|x| x.contains("forged-control")),
+            "a device may not take another drone over"
+        );
     }
 
     /// A TLS link whose peer stops while both ends are talking must not take the process down. With the unpatched
@@ -446,9 +606,13 @@ mod tests {
         for round in 0..12 {
             let p = free_port();
             let d1 = session(&secure("d1", &rii_tls::testing::tls("d1"), Some(p), &[])).unwrap();
-            let d2 = Arc::new(session(&secure("d2", &rii_tls::testing::tls("d2"), None, &[p])).unwrap());
+            let d2 =
+                Arc::new(session(&secure("d2", &rii_tls::testing::tls("d2"), None, &[p])).unwrap());
             let (h, _s) = listen_on(&d1);
-            assert!(wait_for_link(&d2, &h, &d1), "round {round}: the link comes up");
+            assert!(
+                wait_for_link(&d2, &h, &d1),
+                "round {round}: the link comes up"
+            );
             let talk = std::thread::spawn({
                 let d2 = d2.clone();
                 move || {
@@ -483,23 +647,56 @@ mod tests {
 
     #[test]
     fn a_zenoh_link_that_leaves_this_machine_is_tls_or_it_is_not_made() {
-        let plain_wide = NetCfg { listen: vec!["tcp/0.0.0.0:7751".into()], ..NetCfg::default() };
-        assert!(session(&plain_wide).is_err(), "a plain endpoint on every interface");
-        let plain_other = NetCfg { connect: vec!["tcp/10.0.0.12:7751".into()], ..NetCfg::default() };
-        assert!(session(&plain_other).is_err(), "a plain endpoint on another machine");
-        let open = NetCfg { open: true, ..NetCfg::default() };
-        assert!(session(&open).is_err(), "--zenoh-open without a certificate");
+        let plain_wide = NetCfg {
+            listen: vec!["tcp/0.0.0.0:7751".into()],
+            ..NetCfg::default()
+        };
+        assert!(
+            session(&plain_wide).is_err(),
+            "a plain endpoint on every interface"
+        );
+        let plain_other = NetCfg {
+            connect: vec!["tcp/10.0.0.12:7751".into()],
+            ..NetCfg::default()
+        };
+        assert!(
+            session(&plain_other).is_err(),
+            "a plain endpoint on another machine"
+        );
+        let open = NetCfg {
+            open: true,
+            ..NetCfg::default()
+        };
+        assert!(
+            session(&open).is_err(),
+            "--zenoh-open without a certificate"
+        );
         let t = rii_tls::testing::tls("d1");
-        let mixed = NetCfg { connect: vec!["tcp/127.0.0.1:7751".into()], ..secure("d1", &t, None, &[]) };
-        assert!(session(&mixed).is_err(), "a plain endpoint next to a certificate");
+        let mixed = NetCfg {
+            connect: vec!["tcp/127.0.0.1:7751".into()],
+            ..secure("d1", &t, None, &[])
+        };
+        assert!(
+            session(&mixed).is_err(),
+            "a plain endpoint next to a certificate"
+        );
     }
 
     #[test]
     fn the_keys_of_the_access_control_are_the_keys_the_brain_publishes_on() {
         let own = own_keys("rii", "d1", true);
-        for k in [swarm_key("rii", "d1"), telemetry_key("rii", "d1"), event_key("rii", "d1"), site_key("rii")] {
+        for k in [
+            swarm_key("rii", "d1"),
+            telemetry_key("rii", "d1"),
+            event_key("rii", "d1"),
+            site_key("rii"),
+        ] {
             assert!(own.contains(&k), "{k}");
         }
-        assert_eq!(control_key("rii", "d1"), "rii/control/d1", "the access control lets the operator put on rii/control/**");
+        assert_eq!(
+            control_key("rii", "d1"),
+            "rii/control/d1",
+            "the access control lets the operator put on rii/control/**"
+        );
     }
 }

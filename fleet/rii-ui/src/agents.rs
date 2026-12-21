@@ -22,15 +22,27 @@ struct Registry {
 
 /// The devices of fleet.toml and the name of the variable that holds the folder of the fleet's certificates.
 pub fn read_registry(path: &Path) -> Result<(Vec<Device>, String)> {
-    let text = std::fs::read_to_string(path).with_context(|| format!("cannot read the fleet registry {}", path.display()))?;
-    let r: Registry = toml::from_str(&text).with_context(|| format!("{} is not a valid fleet registry", path.display()))?;
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("cannot read the fleet registry {}", path.display()))?;
+    let r: Registry = toml::from_str(&text)
+        .with_context(|| format!("{} is not a valid fleet registry", path.display()))?;
     Ok((r.device, r.tls_dir_env.unwrap_or_else(|| "RII_TLS".into())))
 }
 
-pub fn spawn(bus: Arc<Bus>, fleet: Arc<Fleet>, tls: rii_tls::Tls, bounds: BTreeMap<String, Bound>) -> Result<()> {
+pub fn spawn(
+    bus: Arc<Bus>,
+    fleet: Arc<Fleet>,
+    tls: rii_tls::Tls,
+    bounds: BTreeMap<String, Bound>,
+) -> Result<()> {
     // The two live streams never end by themselves: TCP keep-alive finds a dead peer, and `follow` gives up on a
     // stream that has been silent for `STREAM_IDLE` (the agent sends a keep-alive comment every 15 s).
-    let http = tls.client_builder().connect_timeout(Duration::from_secs(2)).tcp_keepalive(Duration::from_secs(15)).build().context("cannot build the HTTPS client from this device's certificates")?;
+    let http = tls
+        .client_builder()
+        .connect_timeout(Duration::from_secs(2))
+        .tcp_keepalive(Duration::from_secs(15))
+        .build()
+        .context("cannot build the HTTPS client from this device's certificates")?;
     let bounds = Arc::new(bounds);
     for d in fleet.devices.clone() {
         tokio::spawn(poll(bus.clone(), fleet.clone(), d.clone(), bounds.clone()));
@@ -54,7 +66,11 @@ async fn poll(bus: Arc<Bus>, fleet: Arc<Fleet>, d: Device, bounds: Arc<BTreeMap<
             }
             Err(e) => {
                 let fresh = last_ok.is_some_and(|l| t - l <= fleet.presence_window as f64);
-                (if fresh { "Stale" } else { "Offline" }, None, Some(format!("{e:#}")))
+                (
+                    if fresh { "Stale" } else { "Offline" },
+                    None,
+                    Some(format!("{e:#}")),
+                )
             }
         };
         let health = h.ok().flatten();
@@ -62,11 +78,21 @@ async fn poll(bus: Arc<Bus>, fleet: Arc<Fleet>, d: Device, bounds: Arc<BTreeMap<
         if presence != was {
             let (level, text) = match presence {
                 "Online" => ("info", format!("the agent answers at {}", d.url)),
-                "Stale" => ("warn", "the agent is silent (seen within the presence window)".to_string()),
+                "Stale" => (
+                    "warn",
+                    "the agent is silent (seen within the presence window)".to_string(),
+                ),
                 _ => ("error", format!("the agent does not answer at {}", d.url)),
             };
             if !(was.is_empty() && presence == "Online") {
-                bus.log(entry(t, &d.name, level, &format!("agent.{}", presence.to_lowercase()), text, "ui"));
+                bus.log(entry(
+                    t,
+                    &d.name,
+                    level,
+                    &format!("agent.{}", presence.to_lowercase()),
+                    text,
+                    "ui",
+                ));
             }
             was = presence;
         }
@@ -87,7 +113,9 @@ async fn system(bus: Arc<Bus>, fleet: Arc<Fleet>, d: Device) {
     loop {
         let v = match fleet.system(&d, false).await {
             Ok(r) => json!({"device": d.name, "at": now(), "system": r, "error": null}),
-            Err(e) => json!({"device": d.name, "at": now(), "system": null, "error": format!("{e:#}")}),
+            Err(e) => {
+                json!({"device": d.name, "at": now(), "system": null, "error": format!("{e:#}")})
+            }
         };
         bus.system(&d.name, v);
         tokio::time::sleep(Duration::from_secs(10)).await;
@@ -102,11 +130,19 @@ async fn follow(http: &reqwest::Client, url: &str, on: impl FnMut(&str)) -> Resu
     follow_idle(http, url, STREAM_IDLE, on).await
 }
 
-async fn follow_idle(http: &reqwest::Client, url: &str, idle: Duration, mut on: impl FnMut(&str)) -> Result<()> {
+async fn follow_idle(
+    http: &reqwest::Client,
+    url: &str,
+    idle: Duration,
+    mut on: impl FnMut(&str),
+) -> Result<()> {
     let r = http.get(url).send().await?.error_for_status()?;
     let mut stream = r.bytes_stream();
     let mut buf: Vec<u8> = Vec::new();
-    while let Some(chunk) = tokio::time::timeout(idle, stream.next()).await.map_err(|_| anyhow::anyhow!("the stream was silent for {idle:?}"))? {
+    while let Some(chunk) = tokio::time::timeout(idle, stream.next())
+        .await
+        .map_err(|_| anyhow::anyhow!("the stream was silent for {idle:?}"))?
+    {
         buf.extend_from_slice(&chunk?);
         while let Some(i) = buf.iter().position(|b| *b == b'\n') {
             let line: Vec<u8> = buf.drain(..=i).collect();
@@ -148,13 +184,25 @@ pub fn event_entry(e: &FleetEvent) -> serde_json::Value {
 }
 
 async fn events(bus: Arc<Bus>, http: reqwest::Client, d: Device) {
-    let mut seen = Seen { set: HashSet::new(), order: VecDeque::new() };
+    let mut seen = Seen {
+        set: HashSet::new(),
+        order: VecDeque::new(),
+    };
     let url = format!("{}/events?follow=true&tail=100", d.url);
     loop {
-        let _ = follow(&http, &url, |line| match serde_json::from_str::<FleetEvent>(line) {
-            Ok(e) if seen.first_time(e.t, &e.kind) => bus.log(event_entry(&e)),
-            Ok(_) => {}
-            Err(_) => bus.log(entry(now(), &d.name, "warn", "agent.event", format!("an event that is not of the contract: {line}"), "ui")),
+        let _ = follow(&http, &url, |line| {
+            match serde_json::from_str::<FleetEvent>(line) {
+                Ok(e) if seen.first_time(e.t, &e.kind) => bus.log(event_entry(&e)),
+                Ok(_) => {}
+                Err(_) => bus.log(entry(
+                    now(),
+                    &d.name,
+                    "warn",
+                    "agent.event",
+                    format!("an event that is not of the contract: {line}"),
+                    "ui",
+                )),
+            }
         })
         .await;
         tokio::time::sleep(Duration::from_secs(2)).await;
@@ -164,9 +212,15 @@ async fn events(bus: Arc<Bus>, http: reqwest::Client, d: Device) {
 /// The level of one line of a payload's output, by its words: the payload has no levels of its own.
 pub fn guess_level(line: &str) -> &'static str {
     let l = line.to_lowercase();
-    if ["traceback", "error", "panicked", "fatal"].iter().any(|w| l.contains(w)) {
+    if ["traceback", "error", "panicked", "fatal"]
+        .iter()
+        .any(|w| l.contains(w))
+    {
         "error"
-    } else if ["cannot", "failed", "warning", "refused"].iter().any(|w| l.contains(w)) {
+    } else if ["cannot", "failed", "warning", "refused"]
+        .iter()
+        .any(|w| l.contains(w))
+    {
         "warn"
     } else {
         "debug"
@@ -179,7 +233,14 @@ async fn payload_log(bus: Arc<Bus>, http: reqwest::Client, d: Device) {
         let url = format!("{}/logs?follow=true&tail={tail}", d.url);
         let _ = follow(&http, &url, |line| {
             if !line.trim().is_empty() {
-                bus.log(entry(now(), &d.name, guess_level(line), "payload.output", line.to_string(), "payload"));
+                bus.log(entry(
+                    now(),
+                    &d.name,
+                    guess_level(line),
+                    "payload.output",
+                    line.to_string(),
+                    "payload",
+                ));
             }
         })
         .await;
@@ -202,17 +263,32 @@ mod tests {
             let (mut s, _) = l.accept().await.unwrap();
             let mut b = [0u8; 1024];
             let _ = s.read(&mut b).await;
-            s.write_all(b"HTTP/1.1 200 OK
+            s.write_all(
+                b"HTTP/1.1 200 OK
 content-type: text/event-stream
 
 data: one
 
-").await.unwrap();
+",
+            )
+            .await
+            .unwrap();
             tokio::time::sleep(Duration::from_secs(30)).await; // and then nothing, not even a keep-alive
         });
         let mut got = Vec::new();
         let started = std::time::Instant::now();
-        let r = follow_idle(&rii_tls::testing::tls("ui").client_builder().https_only(false).no_proxy().build().unwrap(), &url, Duration::from_millis(300), |l| got.push(l.to_string())).await;
+        let r = follow_idle(
+            &rii_tls::testing::tls("ui")
+                .client_builder()
+                .https_only(false)
+                .no_proxy()
+                .build()
+                .unwrap(),
+            &url,
+            Duration::from_millis(300),
+            |l| got.push(l.to_string()),
+        )
+        .await;
         assert!(r.is_err(), "a silent stream ends with an error: {r:?}");
         assert_eq!(got, ["one"], "what came before is not lost");
         assert!(started.elapsed() < Duration::from_secs(10));
@@ -220,24 +296,45 @@ data: one
 
     #[test]
     fn a_reconnection_shows_no_event_twice() {
-        let mut s = Seen { set: HashSet::new(), order: VecDeque::new() };
+        let mut s = Seen {
+            set: HashSet::new(),
+            order: VecDeque::new(),
+        };
         assert!(s.first_time(10.5, "release.started"));
         assert!(!s.first_time(10.5, "release.started"));
-        assert!(s.first_time(10.5, "health.report"), "another kind at the same moment is another event");
+        assert!(
+            s.first_time(10.5, "health.report"),
+            "another kind at the same moment is another event"
+        );
     }
 
     #[test]
     fn a_payload_line_gets_a_level_from_its_words() {
-        assert_eq!(guess_level("perception: cannot run the model in this environment"), "warn");
+        assert_eq!(
+            guess_level("perception: cannot run the model in this environment"),
+            "warn"
+        );
         assert_eq!(guess_level("Traceback (most recent call last):"), "error");
-        assert_eq!(guess_level("check 3: golden 100% (max err 1.1e-07), p95 0.03 ms"), "debug");
+        assert_eq!(
+            guess_level("check 3: golden 100% (max err 1.1e-07), p95 0.03 ms"),
+            "debug"
+        );
     }
 
     #[test]
     fn the_registry_of_the_repo_has_two_hubs_and_four_drones() {
-        let (d, var) = read_registry(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fleet.toml")).unwrap();
+        let (d, var) =
+            read_registry(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fleet.toml")).unwrap();
         assert_eq!(var, "RII_TLS");
-        assert_eq!(d.iter().filter(|d| d.kind == rii_proto::Kind::Hub).count(), 2);
-        assert_eq!(d.iter().filter(|d| d.kind == rii_proto::Kind::Drone).count(), 4);
+        assert_eq!(
+            d.iter().filter(|d| d.kind == rii_proto::Kind::Hub).count(),
+            2
+        );
+        assert_eq!(
+            d.iter()
+                .filter(|d| d.kind == rii_proto::Kind::Drone)
+                .count(),
+            4
+        );
     }
 }

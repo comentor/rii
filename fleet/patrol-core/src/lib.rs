@@ -75,9 +75,17 @@ impl Site {
         let mut by: BTreeMap<u8, SectorInfo> = BTreeMap::new();
         for i in 0..rows * cols {
             let s = sectors[i];
-            let e = by.entry(s).or_insert(SectorInfo { id: s, cells: vec![], centroid: (0.0, 0.0), weight: 0.0 });
+            let e = by.entry(s).or_insert(SectorInfo {
+                id: s,
+                cells: vec![],
+                centroid: (0.0, 0.0),
+                weight: 0.0,
+            });
             let w = weights[i] as f64;
-            let (x, y) = ((i % cols) as f64 * cell_m + cell_m / 2.0, (i / cols) as f64 * cell_m + cell_m / 2.0);
+            let (x, y) = (
+                (i % cols) as f64 * cell_m + cell_m / 2.0,
+                (i / cols) as f64 * cell_m + cell_m / 2.0,
+            );
             e.cells.push(i);
             e.centroid.0 += x * w;
             e.centroid.1 += y * w;
@@ -91,7 +99,16 @@ impl Site {
                 s
             })
             .collect();
-        Site { rows, cols, cell_m, sectors, weights, heights, hubs, sector_info }
+        Site {
+            rows,
+            cols,
+            cell_m,
+            sectors,
+            weights,
+            heights,
+            hubs,
+            sector_info,
+        }
     }
 
     pub fn n(&self) -> usize {
@@ -105,7 +122,10 @@ impl Site {
     }
 
     pub fn center(&self, i: usize) -> (f64, f64) {
-        ((i % self.cols) as f64 * self.cell_m + self.cell_m / 2.0, (i / self.cols) as f64 * self.cell_m + self.cell_m / 2.0)
+        (
+            (i % self.cols) as f64 * self.cell_m + self.cell_m / 2.0,
+            (i / self.cols) as f64 * self.cell_m + self.cell_m / 2.0,
+        )
     }
 
     pub fn ground(&self, x: f64, y: f64) -> f64 {
@@ -117,7 +137,10 @@ impl Site {
     }
 
     pub fn sector(&self, id: u8) -> &SectorInfo {
-        self.sector_info.iter().find(|s| s.id == id).expect("sector id")
+        self.sector_info
+            .iter()
+            .find(|s| s.id == id)
+            .expect("sector id")
     }
 
     /// The age below which 95 % of a sector's priority lies, for the worst sector; `seen` holds when
@@ -135,7 +158,11 @@ impl Site {
     pub fn worst_sector_p95_age_within(&self, now: f64, seen: &[f32], window_s: f64) -> f64 {
         let mut p95 = 0.0f64;
         for s in &self.sector_info {
-            let mut v: Vec<(f64, f64)> = s.cells.iter().map(|&i| ((now - seen[i] as f64).min(window_s), self.weights[i] as f64)).collect();
+            let mut v: Vec<(f64, f64)> = s
+                .cells
+                .iter()
+                .map(|&i| ((now - seen[i] as f64).min(window_s), self.weights[i] as f64))
+                .collect();
             v.sort_by(|a, b| float_order(a.0, b.0).then(float_order(a.1, b.1)));
             let mut cum = 0.0;
             for (age, w) in v {
@@ -161,7 +188,8 @@ impl Site {
         let c0 = (x / self.cell_m).floor() as isize;
         let r0 = (y / self.cell_m).floor() as isize;
         for r in r0.saturating_sub(k).max(0)..=r0.saturating_add(k).min(self.rows as isize - 1) {
-            for c in c0.saturating_sub(k).max(0)..=c0.saturating_add(k).min(self.cols as isize - 1) {
+            for c in c0.saturating_sub(k).max(0)..=c0.saturating_add(k).min(self.cols as isize - 1)
+            {
                 let i = r as usize * self.cols + c as usize;
                 let (cx, cy) = self.center(i);
                 if (cx - x).powi(2) + (cy - y).powi(2) <= radius * radius {
@@ -189,7 +217,13 @@ pub struct LandProfile {
 
 impl Default for LandProfile {
     fn default() -> Self {
-        LandProfile { fast_ms: 1.5, alt1: 10.0, alt2: 5.0, slow_ms: 0.7, settle_s: 1.0 }
+        LandProfile {
+            fast_ms: 1.5,
+            alt1: 10.0,
+            alt2: 5.0,
+            slow_ms: 0.7,
+            settle_s: 1.0,
+        }
     }
 }
 
@@ -197,14 +231,25 @@ impl LandProfile {
     /// Seconds from `h` metres above the pad to landed (speed is linear in height between `alt1` and `alt2`, so the
     /// time over that stretch is dh / (v1 - v0) * ln(v1 / v0)).
     pub fn time(&self, h: f64) -> f64 {
-        let (fast, slow) = (self.fast_ms.max(0.05), self.slow_ms.clamp(0.05, self.fast_ms.max(0.05)));
+        let (fast, slow) = (
+            self.fast_ms.max(0.05),
+            self.slow_ms.clamp(0.05, self.fast_ms.max(0.05)),
+        );
         let (a1, a2) = (self.alt1.max(self.alt2), self.alt2.max(0.0));
         let h = h.max(0.0);
         let top = (h - a1).max(0.0) / fast;
         let band = (h.min(a1) - a2).max(0.0);
         // speed at the top of the part of the band that is flown: linear between slow at a2 and fast at a1
-        let v_top = if a1 > a2 { slow + (fast - slow) * (h.min(a1) - a2).max(0.0) / (a1 - a2) } else { slow };
-        let mid = if band > 0.0 && (v_top - slow).abs() > 1e-9 { band / (v_top - slow) * (v_top / slow).ln() } else { band / slow };
+        let v_top = if a1 > a2 {
+            slow + (fast - slow) * (h.min(a1) - a2).max(0.0) / (a1 - a2)
+        } else {
+            slow
+        };
+        let mid = if band > 0.0 && (v_top - slow).abs() > 1e-9 {
+            band / (v_top - slow) * (v_top / slow).ln()
+        } else {
+            band / slow
+        };
         top + mid + h.min(a2) / slow + self.settle_s
     }
 }
@@ -285,7 +330,11 @@ pub fn ground_speed(airspeed: f64, dir: [f64; 2], wind: [f64; 2]) -> f64 {
     let along = wind[0] * dir[0] + wind[1] * dir[1];
     let (px, py) = (wind[0] - along * dir[0], wind[1] - along * dir[1]);
     let perp2 = px * px + py * py;
-    let a = if perp2 < airspeed * airspeed { (airspeed * airspeed - perp2).sqrt() } else { 0.0 };
+    let a = if perp2 < airspeed * airspeed {
+        (airspeed * airspeed - perp2).sqrt()
+    } else {
+        0.0
+    };
     (along + a).max(0.5)
 }
 
@@ -312,7 +361,11 @@ pub const INSPECT_RADIUS_M: f64 = 40.0;
 /// The next point while circling over an alarm at `centre`: a little ahead on the circle.
 pub fn circle_goto(centre: (f64, f64), x: f64, y: f64, agl: f64) -> Command {
     let a = (y - centre.1).atan2(x - centre.0) + 0.6;
-    Command::Goto { x: centre.0 + INSPECT_RADIUS_M * a.cos(), y: centre.1 + INSPECT_RADIUS_M * a.sin(), agl }
+    Command::Goto {
+        x: centre.0 + INSPECT_RADIUS_M * a.cos(),
+        y: centre.1 + INSPECT_RADIUS_M * a.sin(),
+        agl,
+    }
 }
 
 /// The drone as a point mass: straight legs at a fixed airspeed, the wind only changes the ground
@@ -345,12 +398,27 @@ pub struct Moved {
 impl Body {
     /// Standing on a pad of `hub` with a full battery, `charge_t` seconds after touchdown.
     pub fn on_pad(hub: &Hub, charge_t: f64) -> Body {
-        Body { x: hub.x, y: hub.y, z: hub.z, battery: 1.0, landed: Some(hub.id), charge_t }
+        Body {
+            x: hub.x,
+            y: hub.y,
+            z: hub.z,
+            battery: 1.0,
+            landed: Some(hub.id),
+            charge_t,
+        }
     }
 
     /// One step of `dt` seconds under `cmd` in `wind` (the air's velocity, m/s). On a pad the
     /// battery is full again `charge_s` seconds after touchdown (f64::INFINITY: only [`Body::charge_full`]).
-    pub fn step(&mut self, site: &Site, p: &Params, cmd: &Command, wind: [f64; 2], dt: f64, charge_s: f64) -> Moved {
+    pub fn step(
+        &mut self,
+        site: &Site,
+        p: &Params,
+        cmd: &Command,
+        wind: [f64; 2],
+        dt: f64,
+        charge_s: f64,
+    ) -> Moved {
         let mut m = Moved::default();
         let drain = energy_used(p, dt, 0.0);
         match *cmd {
@@ -412,7 +480,10 @@ impl Body {
                 if self.landed.is_none() {
                     self.battery -= drain;
                     // A pad under the drone is a landing on it; anything else is the ground.
-                    let pad = site.hubs.iter().find(|h| dist((h.x, h.y), (self.x, self.y)) <= p.arrive_m);
+                    let pad = site
+                        .hubs
+                        .iter()
+                        .find(|h| dist((h.x, h.y), (self.x, self.y)) <= p.arrive_m);
                     let floor = pad.map_or(site.ground(self.x, self.y), |h| h.z);
                     self.z = (self.z - p.descend_ms * dt).max(floor);
                     if let (Some(h), true) = (pad, self.z <= floor + 1e-9) {
@@ -575,9 +646,17 @@ pub struct OwnState {
 pub enum Command {
     /// On a pad: stay and charge. In the air: hold position.
     Idle,
-    Takeoff { agl: f64 },
-    Goto { x: f64, y: f64, agl: f64 },
-    Land { hub: u8 },
+    Takeoff {
+        agl: f64,
+    },
+    Goto {
+        x: f64,
+        y: f64,
+        agl: f64,
+    },
+    Land {
+        hub: u8,
+    },
     /// Descend where the drone is (an operator's `land-here`, never the patrol brain's own choice): on a pad if one is under it,
     /// else on the ground, where the body stays.
     LandHere,
@@ -743,15 +822,27 @@ impl Brain {
         if self.phase != Phase::Manual {
             return;
         }
-        self.phase = if own.landed.is_some() { Phase::Charging } else { Phase::Transit };
+        self.phase = if own.landed.is_some() {
+            Phase::Charging
+        } else {
+            Phase::Transit
+        };
         self.dirty = true;
     }
 
     /// One decision step. Returns the command for the autopilot and the messages to gossip.
-    pub fn step(&mut self, now: f64, own: &OwnState, inbox: &[FleetMsg]) -> (Command, Vec<FleetMsg>) {
+    pub fn step(
+        &mut self,
+        now: f64,
+        own: &OwnState,
+        inbox: &[FleetMsg],
+    ) -> (Command, Vec<FleetMsg>) {
         let k = ((now - self.now) / WIND_TAU_S).clamp(0.0, 1.0);
         self.wind = Some(match self.wind {
-            Some(w) => [w[0] + k * (own.wind[0] - w[0]), w[1] + k * (own.wind[1] - w[1])],
+            Some(w) => [
+                w[0] + k * (own.wind[0] - w[0]),
+                w[1] + k * (own.wind[1] - w[1]),
+            ],
             None => own.wind,
         });
         self.now = now;
@@ -810,7 +901,13 @@ impl Brain {
             }
             let newer = self.peers.get(&m.from).is_none_or(|p| m.seq > p.msg.seq);
             if newer {
-                self.peers.insert(m.from, Peer { msg: m.clone(), heard_at: now });
+                self.peers.insert(
+                    m.from,
+                    Peer {
+                        msg: m.clone(),
+                        heard_at: now,
+                    },
+                );
             }
         }
         let timeout = self.p.peer_timeout;
@@ -818,7 +915,8 @@ impl Brain {
     }
 
     fn surveying(&self, own: &OwnState) -> bool {
-        own.landed.is_none() && own.pos[2] - self.site.ground(own.pos[0], own.pos[1]) >= 0.5 * self.p.agl
+        own.landed.is_none()
+            && own.pos[2] - self.site.ground(own.pos[0], own.pos[1]) >= 0.5 * self.p.agl
     }
 
     fn stamp_belief(&mut self, now: f64, own: &OwnState) {
@@ -826,13 +924,17 @@ impl Brain {
         let site = self.site.clone();
         if self.surveying(own) {
             let belief = &mut self.belief;
-            site.for_disc(own.pos[0], own.pos[1], r, |i| belief[i] = belief[i].max(now as f32));
+            site.for_disc(own.pos[0], own.pos[1], r, |i| {
+                belief[i] = belief[i].max(now as f32)
+            });
         }
         for p in self.peers.values() {
             if p.msg.surveying {
                 let t = p.msg.t as f32;
                 let belief = &mut self.belief;
-                site.for_disc(p.msg.pos[0], p.msg.pos[1], r, |i| belief[i] = belief[i].max(t));
+                site.for_disc(p.msg.pos[0], p.msg.pos[1], r, |i| {
+                    belief[i] = belief[i].max(t)
+                });
             }
         }
     }
@@ -845,8 +947,16 @@ impl Brain {
         match own.landed {
             Some(hub) => {
                 // Standing on a pad is the oldest claim there is; keep its age across the charge.
-                let since = self.pad.filter(|c| c.hub == hub).map_or(self.now, |c| c.since);
-                self.pad = Some(PadClaim { hub, landed: true, since, battery: own.battery });
+                let since = self
+                    .pad
+                    .filter(|c| c.hub == hub)
+                    .map_or(self.now, |c| c.since);
+                self.pad = Some(PadClaim {
+                    hub,
+                    landed: true,
+                    since,
+                    battery: own.battery,
+                });
                 if own.battery >= self.p.charge_to - 0.001 && !self.standby {
                     self.phase = Phase::Takeoff;
                 }
@@ -892,18 +1002,30 @@ impl Brain {
                 if dist(pos, entry) <= self.p.arrive_m.max(self.p.swath / 4.0) {
                     self.phase = Phase::Patrol;
                 }
-                Command::Goto { x: entry.0, y: entry.1, agl: self.p.agl }
+                Command::Goto {
+                    x: entry.0,
+                    y: entry.1,
+                    agl: self.p.agl,
+                }
             }
             // Still bidding: start flying towards the sector, the bid settles on the way.
             Some(c) => {
                 let cen = self.site.sector(c.sector).centroid;
-                Command::Goto { x: cen.0, y: cen.1, agl: self.p.agl }
+                Command::Goto {
+                    x: cen.0,
+                    y: cen.1,
+                    agl: self.p.agl,
+                }
             }
             // Every sector is taken. The greedy logic helps wherever it is stalest; the lawnmower waits.
             None => {
                 if self.logic.greedy() {
                     let t = self.greedy_target(now, own, None);
-                    Command::Goto { x: t.0, y: t.1, agl: self.p.agl }
+                    Command::Goto {
+                        x: t.0,
+                        y: t.1,
+                        agl: self.p.agl,
+                    }
                 } else {
                     Command::Idle
                 }
@@ -935,7 +1057,11 @@ impl Brain {
             }
             self.route[self.route_i]
         };
-        Command::Goto { x: t.0, y: t.1, agl: self.p.agl }
+        Command::Goto {
+            x: t.0,
+            y: t.1,
+            agl: self.p.agl,
+        }
     }
 
     fn begin_handover(&mut self, now: f64, own: &OwnState) -> Command {
@@ -943,7 +1069,12 @@ impl Brain {
         self.target = None;
         self.stats.handovers += 1;
         let hub = self.reserved_hub(own);
-        self.forecast = Some(ReturnForecast { t: now, battery: own.battery, cost: self.return_cost(own, hub), hub });
+        self.forecast = Some(ReturnForecast {
+            t: now,
+            battery: own.battery,
+            cost: self.return_cost(own, hub),
+            hub,
+        });
         self.handover_at = now;
         self.phase = Phase::Handover;
         self.go_to_hub(hub)
@@ -978,7 +1109,11 @@ impl Brain {
 
     fn go_to_hub(&self, hub: u8) -> Command {
         let h = self.site.hub(hub);
-        Command::Goto { x: h.x, y: h.y, agl: self.p.agl }
+        Command::Goto {
+            x: h.x,
+            y: h.y,
+            agl: self.p.agl,
+        }
     }
 
     // ── energy: when to leave ──
@@ -1000,9 +1135,18 @@ impl Brain {
     /// Fraction of the battery needed to reach the hub and land.
     pub fn return_cost(&self, own: &OwnState, hub: u8) -> f64 {
         let h = self.site.hub(hub);
-        let fly = fly_time(self.p.speed, (own.pos[0], own.pos[1]), (h.x, h.y), self.wind_for_cost(own));
+        let fly = fly_time(
+            self.p.speed,
+            (own.pos[0], own.pos[1]),
+            (h.x, h.y),
+            self.wind_for_cost(own),
+        );
         let climb = (h.z + self.p.agl - own.pos[2]).max(0.0) * self.p.climb_cost_s_per_m;
-        let land = if self.logic == Logic::V4BadLanding { 0.0 } else { self.p.land_time(self.p.agl) };
+        let land = if self.logic == Logic::V4BadLanding {
+            0.0
+        } else {
+            self.p.land_time(self.p.agl)
+        };
         (fly + climb + land + self.p.land_margin_s) / self.p.batt_s
     }
 
@@ -1040,7 +1184,11 @@ impl Brain {
 
     /// Older reservation first, then less charge, then lower id.
     fn pad_key(c: &PadClaim, id: u8) -> (i64, i64, u8) {
-        ((c.since * 1000.0).round() as i64, (c.battery * 1000.0).round() as i64, id)
+        (
+            (c.since * 1000.0).round() as i64,
+            (c.battery * 1000.0).round() as i64,
+            id,
+        )
     }
 
     /// Pads of `hub` held by peers: by all of them, or only by those whose claim beats `mine`.
@@ -1048,7 +1196,13 @@ impl Brain {
         self.peers
             .values()
             .filter(|p| match p.msg.pad {
-                Some(c) => c.hub == hub && (c.landed || mine.is_none_or(|m| Self::pad_key(&c, p.msg.from) < Self::pad_key(m, self.id))),
+                Some(c) => {
+                    c.hub == hub
+                        && (c.landed
+                            || mine.is_none_or(|m| {
+                                Self::pad_key(&c, p.msg.from) < Self::pad_key(m, self.id)
+                            }))
+                }
                 None => false,
             })
             .count()
@@ -1071,7 +1225,12 @@ impl Brain {
     }
 
     fn reserve(&mut self, own: &OwnState, hub: u8) {
-        self.pad = Some(PadClaim { hub, landed: false, since: self.now, battery: own.battery });
+        self.pad = Some(PadClaim {
+            hub,
+            landed: false,
+            since: self.now,
+            battery: own.battery,
+        });
     }
 
     /// The hub this drone holds a pad at, reserving one if it holds none.
@@ -1088,7 +1247,10 @@ impl Brain {
         let mine = self.reserved_hub(own);
         let best = self.pick_hub(own);
         let free = self.pad_load(best, None) < self.site.hub(best).pads as usize;
-        if best != mine && free && self.return_cost(own, best) + PAD_MOVE_GAIN < self.return_cost(own, mine) {
+        if best != mine
+            && free
+            && self.return_cost(own, best) + PAD_MOVE_GAIN < self.return_cost(own, mine)
+        {
             self.reserve(own, best);
             self.stats.pad_switches += 1;
         }
@@ -1112,7 +1274,11 @@ impl Brain {
     // ── the sector auction: nearer first, then more charge, then lower id ──
 
     fn bid_key(c: &SectorClaim, id: u8) -> (i64, i64, u8) {
-        ((c.cost * 10.0).round() as i64, -((c.battery * 100.0).round() as i64), id)
+        (
+            (c.cost * 10.0).round() as i64,
+            -((c.battery * 100.0).round() as i64),
+            id,
+        )
     }
 
     /// Does claim `a` (by drone `a_id`) beat claim `b`? Ownership beats a bid; the older ownership
@@ -1136,7 +1302,9 @@ impl Brain {
     }
 
     fn sector_claimed_by_peer(&self, sector: u8) -> bool {
-        self.peers.values().any(|p| p.msg.sector.is_some_and(|c| c.sector == sector))
+        self.peers
+            .values()
+            .any(|p| p.msg.sector.is_some_and(|c| c.sector == sector))
     }
 
     fn mean_age(&self, now: f64, sector: u8) -> f64 {
@@ -1155,7 +1323,10 @@ impl Brain {
                 self.target = None;
                 self.stats.yields += 1;
             } else if !mine.owned && now - mine.since >= self.p.settle_s {
-                self.claim = Some(SectorClaim { owned: true, ..mine });
+                self.claim = Some(SectorClaim {
+                    owned: true,
+                    ..mine
+                });
             }
         }
         if self.claim.is_some() {
@@ -1173,7 +1344,13 @@ impl Brain {
             if self.sector_claimed_by_peer(s.id) {
                 continue;
             }
-            let bid = SectorClaim { sector: s.id, owned: false, since: now, cost, battery: own.battery };
+            let bid = SectorClaim {
+                sector: s.id,
+                owned: false,
+                since: now,
+                cost,
+                battery: own.battery,
+            };
             // Prefer a near sector, and a stale one: a minute of mean age is worth 30 s of flight.
             let pref = cost - 0.5 * self.mean_age(now, s.id);
             if best.as_ref().is_none_or(|b| pref < b.0) {
@@ -1205,7 +1382,9 @@ impl Brain {
         let site = &self.site;
         let strip_cells = ((self.p.swath * 0.9 / site.cell_m).floor() as usize).max(1);
         let cells = &site.sector(sector).cells;
-        let (rmin, rmax) = cells.iter().fold((usize::MAX, 0), |(a, b), &i| (a.min(i / site.cols), b.max(i / site.cols)));
+        let (rmin, rmax) = cells.iter().fold((usize::MAX, 0), |(a, b), &i| {
+            (a.min(i / site.cols), b.max(i / site.cols))
+        });
         let mut route = vec![];
         let mut r0 = rmin;
         let mut flip = false;
@@ -1222,9 +1401,16 @@ impl Brain {
             if cmin != usize::MAX {
                 let y = ((r0 + r1) as f64 / 2.0 + 0.5) * site.cell_m;
                 let half = self.p.swath / 2.0;
-                let (xa, xb) = ((cmin as f64) * site.cell_m, (cmax as f64 + 1.0) * site.cell_m);
+                let (xa, xb) = (
+                    (cmin as f64) * site.cell_m,
+                    (cmax as f64 + 1.0) * site.cell_m,
+                );
                 // Stop half a footprint short of the strip's ends: the camera reaches the rest.
-                let (xa, xb) = if xb - xa > 2.0 * half { (xa + half * 0.8, xb - half * 0.8) } else { ((xa + xb) / 2.0, (xa + xb) / 2.0) };
+                let (xa, xb) = if xb - xa > 2.0 * half {
+                    (xa + half * 0.8, xb - half * 0.8)
+                } else {
+                    ((xa + xb) / 2.0, (xa + xb) / 2.0)
+                };
                 if flip {
                     route.push((xb, y));
                     route.push((xa, y));
@@ -1252,7 +1438,11 @@ impl Brain {
             factor[s.id as usize] = if Some(s.id) == own_sector {
                 1.0
             } else if !self.sector_claimed_by_peer(s.id) {
-                if own_sector.is_some() { 0.6 } else { 1.0 }
+                if own_sector.is_some() {
+                    0.6
+                } else {
+                    1.0
+                }
             } else {
                 0.0
             };
@@ -1314,7 +1504,10 @@ mod tests {
         let fresh = vec![7140.0f32; 64];
         assert_eq!(site.worst_sector_p95_age(7200.0, &fresh), 60.0);
         // The window is a parameter, for anyone who wants another one.
-        assert_eq!(site.worst_sector_p95_age_within(7200.0, &never, 600.0), 600.0);
+        assert_eq!(
+            site.worst_sector_p95_age_within(7200.0, &never, 600.0),
+            600.0
+        );
     }
 
     #[test]
@@ -1322,10 +1515,20 @@ mod tests {
         use std::cmp::Ordering::{Equal, Less};
         assert_eq!(float_order(1.0, 2.0), Less);
         assert_eq!(float_order(2.0, 2.0), Equal);
-        assert_eq!(float_order(-0.0, 0.0), Equal, "as partial_cmp: the zeros stay in their order");
+        assert_eq!(
+            float_order(-0.0, 0.0),
+            Equal,
+            "as partial_cmp: the zeros stay in their order"
+        );
         let mut v = [3.0, f64::NAN, 1.0, 2.0];
         v.sort_by(|a, b| float_order(*a, *b));
-        assert_eq!(v.iter().filter(|x| x.is_finite()).copied().collect::<Vec<_>>(), vec![1.0, 2.0, 3.0]);
+        assert_eq!(
+            v.iter()
+                .filter(|x| x.is_finite())
+                .copied()
+                .collect::<Vec<_>>(),
+            vec![1.0, 2.0, 3.0]
+        );
     }
 
     /// A position far outside the site, or one that is not a number, or a huge radius, must not overflow the cell
@@ -1338,16 +1541,35 @@ mod tests {
             site.for_disc(x, y, r, |_| n += 1);
             n
         };
-        for far in [1e300, -1e300, 1e19, -1e19, f64::MAX, f64::MIN, f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+        for far in [
+            1e300,
+            -1e300,
+            1e19,
+            -1e19,
+            f64::MAX,
+            f64::MIN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+        ] {
             assert_eq!(count(far, 100.0, 40.0), 0, "x = {far}");
             assert_eq!(count(100.0, far, 40.0), 0, "y = {far}");
         }
         assert_eq!(count(100.0, 100.0, f64::NAN), 0);
         assert_eq!(count(100.0, 100.0, -5.0), 0);
-        assert_eq!(count(100.0, 100.0, 1e300), 64, "a radius that covers the site holds every cell");
+        assert_eq!(
+            count(100.0, 100.0, 1e300),
+            64,
+            "a radius that covers the site holds every cell"
+        );
         assert_eq!(count(100.0, 100.0, f64::INFINITY), 64);
         // The ordinary case, against a brute-force count over every cell.
-        for (x, y, r) in [(100.0, 100.0, 40.0), (0.0, 0.0, 50.0), (239.0, 17.0, 95.0), (-20.0, 130.0, 60.0)] {
+        for (x, y, r) in [
+            (100.0, 100.0, 40.0),
+            (0.0, 0.0, 50.0),
+            (239.0, 17.0, 95.0),
+            (-20.0, 130.0, 60.0),
+        ] {
             let brute = (0..64).filter(|&i| {
                 let (cx, cy) = site.center(i);
                 (cx - x).powi(2) + (cy - y).powi(2) <= r * r
@@ -1362,7 +1584,13 @@ mod tests {
     fn a_nan_battery_does_not_panic_the_departure_order() {
         let site = tiny_site();
         let mut brains = vec![
-            Brain::new(1, Logic::V2StaleGreedy, site.clone(), Params::default(), 0.0),
+            Brain::new(
+                1,
+                Logic::V2StaleGreedy,
+                site.clone(),
+                Params::default(),
+                0.0,
+            ),
             Brain::new(2, Logic::V2StaleGreedy, site, Params::default(), 0.0),
         ];
         for b in &mut brains {
@@ -1383,16 +1611,45 @@ mod tests {
     fn tiny_site() -> Arc<Site> {
         // 8 × 8 cells of 30 m, two sectors (west / east), one hub with two pads on each side.
         let (rows, cols) = (8, 8);
-        let sectors = (0..rows * cols).map(|i| if i % cols < 4 { 1 } else { 2 }).collect();
+        let sectors = (0..rows * cols)
+            .map(|i| if i % cols < 4 { 1 } else { 2 })
+            .collect();
         let hubs = vec![
-            Hub { id: 0, name: "west".into(), x: 15.0, y: 15.0, z: 0.0, pads: 2 },
-            Hub { id: 1, name: "east".into(), x: 225.0, y: 225.0, z: 0.0, pads: 2 },
+            Hub {
+                id: 0,
+                name: "west".into(),
+                x: 15.0,
+                y: 15.0,
+                z: 0.0,
+                pads: 2,
+            },
+            Hub {
+                id: 1,
+                name: "east".into(),
+                x: 225.0,
+                y: 225.0,
+                z: 0.0,
+                pads: 2,
+            },
         ];
-        Arc::new(Site::new(rows, cols, 30.0, sectors, vec![1.0; rows * cols], vec![0.0; rows * cols], hubs))
+        Arc::new(Site::new(
+            rows,
+            cols,
+            30.0,
+            sectors,
+            vec![1.0; rows * cols],
+            vec![0.0; rows * cols],
+            hubs,
+        ))
     }
 
     fn own(x: f64, y: f64, battery: f64) -> OwnState {
-        OwnState { pos: [x, y, 60.0], battery, landed: None, wind: [0.0, 0.0] }
+        OwnState {
+            pos: [x, y, 60.0],
+            battery,
+            landed: None,
+            wind: [0.0, 0.0],
+        }
     }
 
     #[test]
@@ -1404,9 +1661,27 @@ mod tests {
 
     #[test]
     fn ownership_beats_bid_and_older_ownership_beats_newer() {
-        let bid = SectorClaim { sector: 1, owned: false, since: 0.0, cost: 1.0, battery: 1.0 };
-        let old = SectorClaim { sector: 1, owned: true, since: 5.0, cost: 99.0, battery: 0.1 };
-        let new = SectorClaim { sector: 1, owned: true, since: 9.0, cost: 1.0, battery: 1.0 };
+        let bid = SectorClaim {
+            sector: 1,
+            owned: false,
+            since: 0.0,
+            cost: 1.0,
+            battery: 1.0,
+        };
+        let old = SectorClaim {
+            sector: 1,
+            owned: true,
+            since: 5.0,
+            cost: 99.0,
+            battery: 0.1,
+        };
+        let new = SectorClaim {
+            sector: 1,
+            owned: true,
+            since: 9.0,
+            cost: 1.0,
+            battery: 1.0,
+        };
         assert!(Brain::beats(&old, 4, &bid, 1));
         assert!(!Brain::beats(&bid, 1, &old, 4));
         assert!(Brain::beats(&old, 4, &new, 1));
@@ -1488,7 +1763,10 @@ mod tests {
             mail = next;
         }
         // Two sectors, three drones: exactly one is left without.
-        let owned: Vec<bool> = [&a, &b, &c].iter().map(|x| x.claim().is_some_and(|c| c.owned)).collect();
+        let owned: Vec<bool> = [&a, &b, &c]
+            .iter()
+            .map(|x| x.claim().is_some_and(|c| c.owned))
+            .collect();
         assert_eq!(owned.iter().filter(|o| **o).count(), 2);
         let (loser, mut alive): (&mut Brain, Vec<&mut Brain>) = if !owned[0] {
             (&mut a, vec![&mut b, &mut c])
@@ -1518,7 +1796,11 @@ mod tests {
         let l = LandProfile::default();
         // 75 m: 65 m at 1.5 m/s, 5 m slowing from 1.5 to 0.7 m/s, 5 m at 0.7 m/s, and the settle second.
         let want = 65.0 / 1.5 + 5.0 / 0.8 * (1.5f64 / 0.7).ln() + 5.0 / 0.7 + 1.0;
-        assert!((l.time(75.0) - want).abs() < 1e-9, "{} vs {want}", l.time(75.0));
+        assert!(
+            (l.time(75.0) - want).abs() < 1e-9,
+            "{} vs {want}",
+            l.time(75.0)
+        );
         assert!(l.time(75.0) > 55.0 && l.time(75.0) < 57.0);
         // below the slow band it is the slow speed; from the ground it is the settle time alone
         assert!((l.time(3.0) - (3.0 / 0.7 + 1.0)).abs() < 1e-9);
@@ -1532,26 +1814,56 @@ mod tests {
         }
         // the way-home forecast: without a profile the descent is agl / descend_ms (37.5 s at 75 m), with PX4's it is longer
         let site = tiny_site();
-        let p = Params { agl: 75.0, ..Params::default() };
+        let p = Params {
+            agl: 75.0,
+            ..Params::default()
+        };
         let mut b = Brain::new(1, Logic::V2StaleGreedy, site, p.clone(), 0.0);
-        let state = OwnState { pos: [15.0, 15.0, 75.0], battery: 0.5, landed: None, wind: [0.0, 0.0] };
+        let state = OwnState {
+            pos: [15.0, 15.0, 75.0],
+            battery: 0.5,
+            landed: None,
+            wind: [0.0, 0.0],
+        };
         let before = b.return_cost(&state, 0);
         b.set_landing(Some(l));
         let after = b.return_cost(&state, 0);
         let extra = (after - before) * p.batt_s;
-        assert!((extra - (l.time(75.0) - 75.0 / p.descend_ms)).abs() < 1e-9, "the forecast moved by {extra} s");
+        assert!(
+            (extra - (l.time(75.0) - 75.0 / p.descend_ms)).abs() < 1e-9,
+            "the forecast moved by {extra} s"
+        );
         assert!(extra > 15.0, "{extra}");
     }
 
     #[test]
     fn v4_leaves_the_descent_out_of_the_forecast_and_v3_differs_from_v2_only_in_a_wind() {
         let site = tiny_site();
-        let p = Params { agl: 75.0, landing: Some(LandProfile::default()), ..Params::default() };
+        let p = Params {
+            agl: 75.0,
+            landing: Some(LandProfile::default()),
+            ..Params::default()
+        };
         let mk = |l| Brain::new(1, l, site.clone(), p.clone(), 0.0);
-        let calm = OwnState { pos: [215.0, 15.0, 75.0], battery: 0.5, landed: None, wind: [0.0, 0.0] };
-        let (v2, v3, v4) = (mk(Logic::V2StaleGreedy).return_cost(&calm, 0), mk(Logic::V3Bad).return_cost(&calm, 0), mk(Logic::V4BadLanding).return_cost(&calm, 0));
-        assert_eq!(v2, v3, "with no wind v3 forecasts as v2 does: a windless flight cannot show its defect");
-        assert!(((v2 - v4) * p.batt_s - LandProfile::default().time(75.0)).abs() < 1e-9, "v4 is short by the whole landing");
+        let calm = OwnState {
+            pos: [215.0, 15.0, 75.0],
+            battery: 0.5,
+            landed: None,
+            wind: [0.0, 0.0],
+        };
+        let (v2, v3, v4) = (
+            mk(Logic::V2StaleGreedy).return_cost(&calm, 0),
+            mk(Logic::V3Bad).return_cost(&calm, 0),
+            mk(Logic::V4BadLanding).return_cost(&calm, 0),
+        );
+        assert_eq!(
+            v2, v3,
+            "with no wind v3 forecasts as v2 does: a windless flight cannot show its defect"
+        );
+        assert!(
+            ((v2 - v4) * p.batt_s - LandProfile::default().time(75.0)).abs() < 1e-9,
+            "v4 is short by the whole landing"
+        );
     }
 
     #[test]
@@ -1561,7 +1873,12 @@ mod tests {
         let v2 = Brain::new(1, Logic::V2StaleGreedy, site.clone(), p.clone(), 0.0);
         let v3 = Brain::new(2, Logic::V3Bad, site, p, 0.0);
         // East of the west hub, wind blowing east: the way back is a 6 m/s headwind.
-        let state = OwnState { pos: [215.0, 15.0, 60.0], battery: 0.5, landed: None, wind: [6.0, 0.0] };
+        let state = OwnState {
+            pos: [215.0, 15.0, 60.0],
+            battery: 0.5,
+            landed: None,
+            wind: [6.0, 0.0],
+        };
         let (c2, c3) = (v2.return_cost(&state, 0), v3.return_cost(&state, 0));
         assert!(c2 > c3 * 1.3, "v2 {c2} v3 {c3}");
     }
@@ -1572,14 +1889,28 @@ mod tests {
         b.phase = Phase::Patrol;
         assert_eq!(b.return_forecast(), None, "no way home decided yet");
         // Low on charge far from the west hub, a headwind on the way back: time to go home.
-        let low = OwnState { pos: [215.0, 15.0, 60.0], battery: 0.25, landed: None, wind: [6.0, 0.0] };
+        let low = OwnState {
+            pos: [215.0, 15.0, 60.0],
+            battery: 0.25,
+            landed: None,
+            wind: [6.0, 0.0],
+        };
         b.step(10.0, &low, &[]);
         assert_eq!(b.phase, Phase::Handover);
-        let f = b.return_forecast().expect("the forecast is taken when the brain decides to leave");
+        let f = b
+            .return_forecast()
+            .expect("the forecast is taken when the brain decides to leave");
         assert_eq!((f.t, f.battery), (10.0, 0.25));
-        assert!((f.cost - b.return_cost(&low, f.hub)).abs() < 1e-12, "the forecast is the brain's own price of the way home");
+        assert!(
+            (f.cost - b.return_cost(&low, f.hub)).abs() < 1e-12,
+            "the forecast is the brain's own price of the way home"
+        );
         // Flying on does not move it: the twin measures the fact against this one number.
-        let later = OwnState { pos: [150.0, 15.0, 60.0], battery: 0.21, ..low };
+        let later = OwnState {
+            pos: [150.0, 15.0, 60.0],
+            battery: 0.21,
+            ..low
+        };
         b.step(12.0, &later, &[]);
         assert_eq!(b.return_forecast(), Some(f));
     }
@@ -1592,15 +1923,36 @@ mod tests {
         let p = Params::default();
         let mut b = Body::on_pad(site.hub(0), 90.0);
         assert_eq!((b.landed, b.battery), (Some(0), 1.0));
-        let m = b.step(&site, &p, &Command::Takeoff { agl: 60.0 }, [0.0, 0.0], 1.0, 90.0);
+        let m = b.step(
+            &site,
+            &p,
+            &Command::Takeoff { agl: 60.0 },
+            [0.0, 0.0],
+            1.0,
+            90.0,
+        );
         assert!(m.took_off && b.landed.is_none());
         assert!((b.z - p.climb_ms).abs() < 1e-9, "climbs at climb_ms");
         // 1 s against a 4 m/s headwind covers 6 m instead of 10.
         let x0 = b.x;
-        b.step(&site, &p, &Command::Goto { x: 200.0, y: b.y, agl: 3.0 }, [-4.0, 0.0], 1.0, 90.0);
+        b.step(
+            &site,
+            &p,
+            &Command::Goto {
+                x: 200.0,
+                y: b.y,
+                agl: 3.0,
+            },
+            [-4.0, 0.0],
+            1.0,
+            90.0,
+        );
         assert!((b.x - x0 - 6.0).abs() < 1e-9, "{}", b.x - x0);
         let used = 1.0 - b.battery;
-        assert!((used - 2.0 / p.batt_s).abs() < 1e-12, "two seconds in the air (a take-off's climb costs its time only): {used}");
+        assert!(
+            (used - 2.0 / p.batt_s).abs() < 1e-12,
+            "two seconds in the air (a take-off's climb costs its time only): {used}"
+        );
         // Back over the west hub and down: touchdown starts the charge timer.
         let mut t = 0;
         let touched = loop {
@@ -1613,14 +1965,23 @@ mod tests {
         };
         assert_eq!((touched, b.landed, b.charge_t), (0, Some(0), 0.0));
         let low = b.battery;
-        assert!(!b.step(&site, &p, &Command::Idle, [0.0, 0.0], 89.0, 90.0).charged);
+        assert!(
+            !b.step(&site, &p, &Command::Idle, [0.0, 0.0], 89.0, 90.0)
+                .charged
+        );
         assert_eq!(b.battery, low, "no charge before charge_s");
-        assert!(b.step(&site, &p, &Command::Idle, [0.0, 0.0], 1.0, 90.0).charged);
+        assert!(
+            b.step(&site, &p, &Command::Idle, [0.0, 0.0], 1.0, 90.0)
+                .charged
+        );
         assert_eq!(b.battery, 1.0);
         // With the hub's timer (charge_s = ∞) only the hub's word fills it.
         b.battery = 0.5;
         b.charge_t = 0.0;
-        assert!(!b.step(&site, &p, &Command::Idle, [0.0, 0.0], 1000.0, f64::INFINITY).charged);
+        assert!(
+            !b.step(&site, &p, &Command::Idle, [0.0, 0.0], 1000.0, f64::INFINITY)
+                .charged
+        );
         assert!(b.charge_full() && b.battery == 1.0);
         assert!(!b.charge_full(), "already full");
     }
@@ -1629,10 +1990,18 @@ mod tests {
     fn energy_is_time_plus_climb_and_the_circle_point_stays_on_the_circle() {
         let p = Params::default();
         assert!((energy_used(&p, p.batt_s, 0.0) - 1.0).abs() < 1e-12);
-        assert!((energy_used(&p, 0.0, 10.0) - 10.0 * p.climb_cost_s_per_m / p.batt_s).abs() < 1e-12);
+        assert!(
+            (energy_used(&p, 0.0, 10.0) - 10.0 * p.climb_cost_s_per_m / p.batt_s).abs() < 1e-12
+        );
         assert_eq!(energy_used(&p, 0.0, -10.0), 0.0, "descending is free");
-        let Command::Goto { x, y, agl } = circle_goto((100.0, 100.0), 140.0, 100.0, 60.0) else { panic!() };
-        assert!((((x - 100.0).powi(2) + (y - 100.0).powi(2)).sqrt() - INSPECT_RADIUS_M).abs() < 1e-9 && y > 100.0 && agl == 60.0);
+        let Command::Goto { x, y, agl } = circle_goto((100.0, 100.0), 140.0, 100.0, 60.0) else {
+            panic!()
+        };
+        assert!(
+            (((x - 100.0).powi(2) + (y - 100.0).powi(2)).sqrt() - INSPECT_RADIUS_M).abs() < 1e-9
+                && y > 100.0
+                && agl == 60.0
+        );
     }
 
     // ── a person flies the drone ──
@@ -1640,7 +2009,13 @@ mod tests {
     #[test]
     fn a_person_taking_over_frees_the_sector_and_handing_back_rejoins() {
         let site = tiny_site();
-        let mut a = Brain::new(1, Logic::V2StaleGreedy, site.clone(), Params::default(), 0.0);
+        let mut a = Brain::new(
+            1,
+            Logic::V2StaleGreedy,
+            site.clone(),
+            Params::default(),
+            0.0,
+        );
         a.phase = Phase::Transit;
         let state = own(100.0, 100.0, 0.9);
         let mut now = 0.0;
@@ -1648,7 +2023,10 @@ mod tests {
             now += 0.1;
             a.step(now, &state, &[]);
         }
-        assert!(a.claim().is_some_and(|c| c.owned), "owns a sector before the person comes");
+        assert!(
+            a.claim().is_some_and(|c| c.owned),
+            "owns a sector before the person comes"
+        );
         a.take_manual();
         assert_eq!(a.phase(), Phase::Manual);
         assert!(a.claim().is_none() && a.return_forecast().is_none());
@@ -1656,9 +2034,19 @@ mod tests {
         now += 0.1;
         let (cmd, out) = a.step(now, &state, &[]);
         assert_eq!(cmd, Command::Idle);
-        assert!(out.iter().all(|m| m.phase == Phase::Manual && m.sector.is_none()), "{out:?}");
+        assert!(
+            out.iter()
+                .all(|m| m.phase == Phase::Manual && m.sector.is_none()),
+            "{out:?}"
+        );
         // A peer hears that and takes the sector.
-        let mut b = Brain::new(2, Logic::V2StaleGreedy, site.clone(), Params::default(), 0.0);
+        let mut b = Brain::new(
+            2,
+            Logic::V2StaleGreedy,
+            site.clone(),
+            Params::default(),
+            0.0,
+        );
         b.phase = Phase::Transit;
         let mut mail = out;
         for _ in 0..50 {
@@ -1683,14 +2071,23 @@ mod tests {
         // Handed back on a pad: it charges.
         let mut c = Brain::new(3, Logic::V2StaleGreedy, site, Params::default(), 0.0);
         c.take_manual();
-        c.release_manual(&OwnState { landed: Some(0), ..state });
+        c.release_manual(&OwnState {
+            landed: Some(0),
+            ..state
+        });
         assert_eq!(c.phase(), Phase::Charging);
     }
 
     #[test]
     fn standby_sends_a_drone_home_and_keeps_it_on_the_pad_until_cleared() {
         let site = tiny_site();
-        let mut a = Brain::new(1, Logic::V2StaleGreedy, site.clone(), Params::default(), 0.0);
+        let mut a = Brain::new(
+            1,
+            Logic::V2StaleGreedy,
+            site.clone(),
+            Params::default(),
+            0.0,
+        );
         a.phase = Phase::Transit;
         let air = own(100.0, 100.0, 0.9);
         let mut now = 0.0;
@@ -1706,7 +2103,12 @@ mod tests {
         assert_eq!(a.phase(), Phase::Handover);
         assert!(a.claim().is_none() && a.return_forecast().is_some());
         // Down on a pad it charges and does NOT take off, however full the battery is.
-        let pad = OwnState { pos: [15.0, 15.0, 0.0], battery: 1.0, landed: Some(0), wind: [0.0, 0.0] };
+        let pad = OwnState {
+            pos: [15.0, 15.0, 0.0],
+            battery: 1.0,
+            landed: Some(0),
+            wind: [0.0, 0.0],
+        };
         a.phase = Phase::Land;
         for _ in 0..50 {
             now += 0.1;
@@ -1730,8 +2132,19 @@ mod tests {
     fn a_stand_down_during_take_off_ends_on_the_pad_in_charging_whatever_the_height() {
         for z in [0.5_f64, 3.0, 20.0, 55.0] {
             let site = tiny_site();
-            let mut a = Brain::new(1, Logic::V2StaleGreedy, site.clone(), Params::default(), 0.0);
-            let pad = OwnState { pos: [15.0, 15.0, 0.0], battery: 1.0, landed: Some(0), wind: [0.0, 0.0] };
+            let mut a = Brain::new(
+                1,
+                Logic::V2StaleGreedy,
+                site.clone(),
+                Params::default(),
+                0.0,
+            );
+            let pad = OwnState {
+                pos: [15.0, 15.0, 0.0],
+                battery: 1.0,
+                landed: Some(0),
+                wind: [0.0, 0.0],
+            };
             let mut now = 0.0;
             for _ in 0..5 {
                 now += 0.1;
@@ -1739,7 +2152,12 @@ mod tests {
             }
             assert_eq!(a.phase(), Phase::Takeoff, "z {z}");
             // Climbing, just off the pad: PX4 says it is in the air.
-            let up = OwnState { pos: [15.0, 15.0, z], battery: 1.0, landed: None, wind: [0.0, 0.0] };
+            let up = OwnState {
+                pos: [15.0, 15.0, z],
+                battery: 1.0,
+                landed: None,
+                wind: [0.0, 0.0],
+            };
             a.step(now + 0.1, &up, &[]);
             a.set_standby(true);
             let mut cmds = vec![];
@@ -1748,7 +2166,11 @@ mod tests {
                 cmds.push(a.step(now, &up, &[]).0);
             }
             assert!(matches!(a.phase(), Phase::Land), "z {z}: {:?}", a.phase());
-            assert!(matches!(cmds.last(), Some(Command::Land { .. })), "z {z}: {:?}", cmds.last());
+            assert!(
+                matches!(cmds.last(), Some(Command::Land { .. })),
+                "z {z}: {:?}",
+                cmds.last()
+            );
             // It touches down: Charging, no take-off while the stand-down lasts.
             for _ in 0..200 {
                 now += 0.1;
@@ -1765,15 +2187,33 @@ mod tests {
     #[test]
     fn a_pad_charges_up_to_charge_to_and_the_drone_leaves_then() {
         let site = tiny_site();
-        let p = Params { charge_to: 0.5, ..Params::default() };
+        let p = Params {
+            charge_to: 0.5,
+            ..Params::default()
+        };
         let mut b = Body::on_pad(site.hub(0), 0.0);
         b.battery = 0.2;
-        assert!(!b.step(&site, &p, &Command::Idle, [0.0, 0.0], 29.0, 30.0).charged);
-        assert!(b.step(&site, &p, &Command::Idle, [0.0, 0.0], 2.0, 30.0).charged);
+        assert!(
+            !b.step(&site, &p, &Command::Idle, [0.0, 0.0], 29.0, 30.0)
+                .charged
+        );
+        assert!(
+            b.step(&site, &p, &Command::Idle, [0.0, 0.0], 2.0, 30.0)
+                .charged
+        );
         assert_eq!(b.battery, 0.5, "topped up to charge_to, not to full");
         let mut brain = Brain::new(1, Logic::V2StaleGreedy, site, p, 0.0);
-        let pad = OwnState { pos: [15.0, 15.0, 0.0], battery: 0.5, landed: Some(0), wind: [0.0, 0.0] };
+        let pad = OwnState {
+            pos: [15.0, 15.0, 0.0],
+            battery: 0.5,
+            landed: Some(0),
+            wind: [0.0, 0.0],
+        };
         brain.step(1.0, &pad, &[]);
-        assert_eq!(brain.phase(), Phase::Takeoff, "charge_to reached: off it goes");
+        assert_eq!(
+            brain.phase(),
+            Phase::Takeoff,
+            "charge_to reached: off it goes"
+        );
     }
 }

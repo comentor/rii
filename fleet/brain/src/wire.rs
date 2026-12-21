@@ -122,14 +122,30 @@ fn within(v: f64, limit: f64) -> bool {
 fn sane(e: &Envelope) -> bool {
     let battery = |b: f64| b.is_finite() && (-1.0..=2.0).contains(&b);
     if let Some(m) = &e.msg {
-        let sector = m.sector.as_ref().is_none_or(|c| within(c.since, MAX_TIME_S) && within(c.cost, MAX_SPAN) && battery(c.battery));
-        let pad = m.pad.as_ref().is_none_or(|c| within(c.since, MAX_TIME_S) && battery(c.battery));
-        if !(within(m.t, MAX_TIME_S) && m.pos.iter().all(|v| within(*v, MAX_POS_M)) && battery(m.battery) && sector && pad && m.leave_by.is_none_or(|l| within(l, MAX_TIME_S))) {
+        let sector = m.sector.as_ref().is_none_or(|c| {
+            within(c.since, MAX_TIME_S) && within(c.cost, MAX_SPAN) && battery(c.battery)
+        });
+        let pad = m
+            .pad
+            .as_ref()
+            .is_none_or(|c| within(c.since, MAX_TIME_S) && battery(c.battery));
+        if !(within(m.t, MAX_TIME_S)
+            && m.pos.iter().all(|v| within(*v, MAX_POS_M))
+            && battery(m.battery)
+            && sector
+            && pad
+            && m.leave_by.is_none_or(|l| within(l, MAX_TIME_S)))
+        {
             return false;
         }
     }
     if let Some(h) = &e.hub {
-        if !(within(h.t, MAX_TIME_S) && within(h.charge_s, MAX_SPAN) && h.pads.iter().all(|p| p.since.is_none_or(|s| within(s, MAX_TIME_S)))) {
+        if !(within(h.t, MAX_TIME_S)
+            && within(h.charge_s, MAX_SPAN)
+            && h.pads
+                .iter()
+                .all(|p| p.since.is_none_or(|s| within(s, MAX_TIME_S))))
+        {
             return false;
         }
     }
@@ -149,14 +165,23 @@ pub struct Inbound {
 
 impl Inbound {
     pub fn new(me: &str, my_boot: u64, epoch: f64, scale: f64) -> Inbound {
-        Inbound { me: me.into(), my_boot, epoch, scale, tracks: BTreeMap::new(), dropped: Dropped::default() }
+        Inbound {
+            me: me.into(),
+            my_boot,
+            epoch,
+            scale,
+            tracks: BTreeMap::new(),
+            dropped: Dropped::default(),
+        }
     }
 
     /// The envelope on this process's clock, or None if it is to be dropped. A drone's
     /// `msg.seq` is renumbered per sender so that it only grows, also across the sender's restarts
     /// (the brain takes a message only if its seq is above the last one it took).
     pub fn accept(&mut self, e: Envelope) -> Option<Envelope> {
-        let wall_us = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros() as u64);
+        let wall_us = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_micros() as u64);
         self.accept_at(e, wall_us)
     }
 
@@ -193,7 +218,10 @@ impl Inbound {
             self.dropped.foreign += 1;
             return None;
         }
-        if e.boot > wall_us.saturating_add(BOOT_AHEAD_US) || !within(e.epoch - self.epoch, MAX_EPOCH_SKEW_S) || !sane(&e) {
+        if e.boot > wall_us.saturating_add(BOOT_AHEAD_US)
+            || !within(e.epoch - self.epoch, MAX_EPOCH_SKEW_S)
+            || !sane(&e)
+        {
             self.dropped.invalid += 1;
             return None;
         }
@@ -202,7 +230,12 @@ impl Inbound {
             return None;
         }
         let seq = e.seq;
-        let tr = self.tracks.entry(e.device.clone()).or_insert(Track { boot: 0, seq: 0, out_seq: 0, epoch: None });
+        let tr = self.tracks.entry(e.device.clone()).or_insert(Track {
+            boot: 0,
+            seq: 0,
+            out_seq: 0,
+            epoch: None,
+        });
         let newer = e.boot > tr.boot || (e.boot == tr.boot && seq > tr.seq);
         if !newer {
             self.dropped.stale += 1;
@@ -282,8 +315,19 @@ mod tests {
                 pos: [1.0, 2.0, 3.0],
                 battery: 0.5,
                 surveying: true,
-                sector: Some(SectorClaim { sector: 2, owned: true, since: t - 5.0, cost: 1.0, battery: 0.9 }),
-                pad: Some(PadClaim { hub: 0, landed: false, since: t - 50.0, battery: 0.9 }),
+                sector: Some(SectorClaim {
+                    sector: 2,
+                    owned: true,
+                    since: t - 5.0,
+                    cost: 1.0,
+                    battery: 0.9,
+                }),
+                pad: Some(PadClaim {
+                    hub: 0,
+                    landed: false,
+                    since: t - 50.0,
+                    battery: 0.9,
+                }),
                 leave_by: Some(t + 100.0),
             }),
             hub: None,
@@ -305,13 +349,37 @@ mod tests {
     #[test]
     fn order_is_kept_per_sender_and_across_its_restarts() {
         let mut a = Inbound::new("d1", 1, 0.0, 10.0);
-        assert_eq!(a.accept(env("d2", 5, 7, 0.0, 1.0)).unwrap().msg.unwrap().seq, 1);
+        assert_eq!(
+            a.accept(env("d2", 5, 7, 0.0, 1.0))
+                .unwrap()
+                .msg
+                .unwrap()
+                .seq,
+            1
+        );
         assert!(a.accept(env("d2", 5, 7, 0.0, 1.0)).is_none(), "a duplicate");
         assert!(a.accept(env("d2", 5, 6, 0.0, 0.5)).is_none(), "reordered");
-        assert_eq!(a.accept(env("d2", 5, 8, 0.0, 1.5)).unwrap().msg.unwrap().seq, 2);
+        assert_eq!(
+            a.accept(env("d2", 5, 8, 0.0, 1.5))
+                .unwrap()
+                .msg
+                .unwrap()
+                .seq,
+            2
+        );
         // d2 restarts: its seq starts again at 1, the brain still sees a growing seq.
-        assert_eq!(a.accept(env("d2", 6, 1, 0.0, 9.0)).unwrap().msg.unwrap().seq, 3);
-        assert!(a.accept(env("d2", 5, 9, 0.0, 2.0)).is_none(), "late mail of the old boot");
+        assert_eq!(
+            a.accept(env("d2", 6, 1, 0.0, 9.0))
+                .unwrap()
+                .msg
+                .unwrap()
+                .seq,
+            3
+        );
+        assert!(
+            a.accept(env("d2", 5, 9, 0.0, 2.0)).is_none(),
+            "late mail of the old boot"
+        );
         assert_eq!(a.dropped.stale, 3);
     }
 
@@ -324,9 +392,23 @@ mod tests {
         let mut e = env("d2", 5, 1, 0.0, 1.0);
         e.proto = PROTO + 1;
         assert!(a.accept(e).is_none());
-        assert!(a.accept(env("d1", 1, 1, 0.0, 1.0)).is_none(), "our own echo");
-        assert!(a.accept(env("d1", 2, 1, 0.0, 1.0)).is_none(), "another process with our name");
-        assert_eq!(a.dropped, Dropped { proto: 1, scale: 1, same_name: 1, ..Default::default() });
+        assert!(
+            a.accept(env("d1", 1, 1, 0.0, 1.0)).is_none(),
+            "our own echo"
+        );
+        assert!(
+            a.accept(env("d1", 2, 1, 0.0, 1.0)).is_none(),
+            "another process with our name"
+        );
+        assert_eq!(
+            a.dropped,
+            Dropped {
+                proto: 1,
+                scale: 1,
+                same_name: 1,
+                ..Default::default()
+            }
+        );
     }
 
     #[test]
@@ -334,7 +416,13 @@ mod tests {
         let e = env("d2", 5, 1, 0.0, 1.0);
         let j = serde_json::to_string(&e).unwrap();
         assert!(j.starts_with("{\"proto\":1,\"device\":\"d2\""), "{j}");
-        assert!(serde_json::from_str::<serde_json::Value>(&j).unwrap().get("hub").is_none(), "no hub part in a drone's envelope");
+        assert!(
+            serde_json::from_str::<serde_json::Value>(&j)
+                .unwrap()
+                .get("hub")
+                .is_none(),
+            "no hub part in a drone's envelope"
+        );
         assert_eq!(serde_json::from_str::<Envelope>(&j).unwrap(), e);
         // Unknown fields are ignored.
         let more = j.replacen("{\"proto\":1,", "{\"proto\":1,\"later\":42,", 1);
@@ -351,7 +439,19 @@ mod tests {
     }
 
     fn hub_env(device: &str, boot: u64, seq: u64) -> Envelope {
-        Envelope { device: device.into(), boot, seq, msg: None, hub: Some(HubMsg { hub: 0, t: 1.0, charge_s: 90.0, pads: vec![] }), ..env("d2", 5, 1, 0.0, 1.0) }
+        Envelope {
+            device: device.into(),
+            boot,
+            seq,
+            msg: None,
+            hub: Some(HubMsg {
+                hub: 0,
+                t: 1.0,
+                charge_s: 90.0,
+                pads: vec![],
+            }),
+            ..env("d2", 5, 1, 0.0, 1.0)
+        }
     }
 
     #[test]
@@ -362,8 +462,18 @@ mod tests {
         e.msg.as_mut().unwrap().from = 3;
         assert!(a.accept(e).is_none());
         // A hub part from a drone's name, and a drone message from a hub's name.
-        assert!(a.accept(Envelope { device: "d2".into(), ..hub_env("hub-beach", 5, 1) }).is_none());
-        assert!(a.accept(Envelope { device: "hub-beach".into(), ..env("d2", 5, 1, 0.0, 1.0) }).is_none());
+        assert!(a
+            .accept(Envelope {
+                device: "d2".into(),
+                ..hub_env("hub-beach", 5, 1)
+            })
+            .is_none());
+        assert!(a
+            .accept(Envelope {
+                device: "hub-beach".into(),
+                ..env("d2", 5, 1, 0.0, 1.0)
+            })
+            .is_none());
         assert_eq!(a.dropped.foreign, 3);
         // The honest ones go through, and the dropped ones did not use up a sequence number.
         assert!(a.accept(env("d2", 5, 1, 0.0, 1.0)).is_some());
@@ -380,9 +490,15 @@ mod tests {
             Box::new(|e: &mut Envelope| e.msg.as_mut().unwrap().pos[1] = 1e308),
             Box::new(|e: &mut Envelope| e.msg.as_mut().unwrap().battery = 7.0),
             Box::new(|e: &mut Envelope| e.msg.as_mut().unwrap().leave_by = Some(f64::INFINITY)),
-            Box::new(|e: &mut Envelope| e.msg.as_mut().unwrap().sector.as_mut().unwrap().since = -1e300),
-            Box::new(|e: &mut Envelope| e.msg.as_mut().unwrap().sector.as_mut().unwrap().cost = f64::NAN),
-            Box::new(|e: &mut Envelope| e.msg.as_mut().unwrap().pad.as_mut().unwrap().battery = f64::NEG_INFINITY),
+            Box::new(|e: &mut Envelope| {
+                e.msg.as_mut().unwrap().sector.as_mut().unwrap().since = -1e300
+            }),
+            Box::new(|e: &mut Envelope| {
+                e.msg.as_mut().unwrap().sector.as_mut().unwrap().cost = f64::NAN
+            }),
+            Box::new(|e: &mut Envelope| {
+                e.msg.as_mut().unwrap().pad.as_mut().unwrap().battery = f64::NEG_INFINITY
+            }),
             // An epoch of 1e300 would turn every time of the message into infinity.
             Box::new(|e: &mut Envelope| e.epoch = 1e300),
             Box::new(|e: &mut Envelope| e.epoch = f64::NAN),
@@ -403,7 +519,10 @@ mod tests {
         h.hub.as_mut().unwrap().t = 1e300;
         assert!(a.accept(h).is_none());
         // None of them used up the sequence numbers of d2: the first honest message is taken whatever came before.
-        assert_eq!(a.accept(env("d2", 5, 1, 0.0, 1.0)).unwrap().msg.unwrap().t, 1.0);
+        assert_eq!(
+            a.accept(env("d2", 5, 1, 0.0, 1.0)).unwrap().msg.unwrap().t,
+            1.0
+        );
         assert_eq!(a.dropped.stale, 0);
     }
 
@@ -411,11 +530,25 @@ mod tests {
     fn a_boot_from_the_future_cannot_lock_the_real_sender_out() {
         let mut a = Inbound::new("d1", 1, 0.0, 10.0);
         let now_us = 1_763_590_000_000_000u64;
-        assert!(a.accept_at(env("d2", u64::MAX, 1, 0.0, 1.0), now_us).is_none(), "a boot at the end of time");
-        assert!(a.accept_at(env("d2", now_us + 3_600_000_000, 1, 0.0, 1.0), now_us).is_none(), "an hour ahead");
-        assert!(a.accept_at(env("d2", now_us - 5_000_000, 1, 0.0, 1.0), now_us).is_some(), "the real one, started 5 s ago");
+        assert!(
+            a.accept_at(env("d2", u64::MAX, 1, 0.0, 1.0), now_us)
+                .is_none(),
+            "a boot at the end of time"
+        );
+        assert!(
+            a.accept_at(env("d2", now_us + 3_600_000_000, 1, 0.0, 1.0), now_us)
+                .is_none(),
+            "an hour ahead"
+        );
+        assert!(
+            a.accept_at(env("d2", now_us - 5_000_000, 1, 0.0, 1.0), now_us)
+                .is_some(),
+            "the real one, started 5 s ago"
+        );
         // A few seconds of difference between two machines' clocks is allowed.
-        assert!(a.accept_at(env("d3", now_us + 5_000_000, 1, 0.0, 1.0), now_us).is_some());
+        assert!(a
+            .accept_at(env("d3", now_us + 5_000_000, 1, 0.0, 1.0), now_us)
+            .is_some());
         assert_eq!(a.dropped.invalid, 2);
     }
 
@@ -423,8 +556,14 @@ mod tests {
     fn a_running_process_does_not_change_its_epoch() {
         let mut a = Inbound::new("d1", 1, 0.0, 10.0);
         assert!(a.accept(env("d2", 5, 1, 100.0, 1.0)).is_some());
-        assert!(a.accept(env("d2", 5, 2, 100.4, 1.0)).is_some(), "rounding is allowed");
-        assert!(a.accept(env("d2", 5, 3, 5000.0, 1.0)).is_none(), "an epoch that moved within one boot");
+        assert!(
+            a.accept(env("d2", 5, 2, 100.4, 1.0)).is_some(),
+            "rounding is allowed"
+        );
+        assert!(
+            a.accept(env("d2", 5, 3, 5000.0, 1.0)).is_none(),
+            "an epoch that moved within one boot"
+        );
         assert_eq!(a.dropped.invalid, 1);
         // A restart is a new boot and may come with any epoch.
         assert!(a.accept(env("d2", 6, 1, 5000.0, 1.0)).is_some());
@@ -437,7 +576,10 @@ mod tests {
             assert!(a.accept(hub_env(&format!("hub-{i}"), 5, 1)).is_some());
         }
         assert!(a.accept(hub_env("hub-one-too-many", 5, 1)).is_none());
-        assert!(a.accept(hub_env("hub-0", 5, 2)).is_some(), "a known sender goes on");
+        assert!(
+            a.accept(hub_env("hub-0", 5, 2)).is_some(),
+            "a known sender goes on"
+        );
         assert_eq!(a.dropped.invalid, 1);
     }
 }

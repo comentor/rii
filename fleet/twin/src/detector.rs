@@ -63,8 +63,13 @@ impl Detector {
             return Err(format!("schema is '{}', expected '{SCHEMA}'", d.schema));
         }
         for (light, p) in [("day", d.day), ("evening", d.evening)] {
-            if !(0.0..=1.0).contains(&p.p_detect) || p.false_per_km < 0.0 || !p.false_per_km.is_finite() {
-                return Err(format!("[{light}]: p_detect must be 0..1 and false_per_km ≥ 0"));
+            if !(0.0..=1.0).contains(&p.p_detect)
+                || p.false_per_km < 0.0
+                || !p.false_per_km.is_finite()
+            {
+                return Err(format!(
+                    "[{light}]: p_detect must be 0..1 and false_per_km ≥ 0"
+                ));
             }
         }
         Ok(d)

@@ -5,11 +5,14 @@ mod gate;
 pub mod params;
 use anyhow::{anyhow, bail, Context, Result};
 use rii_proto::trust::{self, KeyPair, Signed};
-use rii_proto::{evaluate, pack, read_project, twin_numbers, Bound, Check, Desired, DeviceState, Gate, Health, Kind, Preflight, Report, Scenario, Verdict};
+use rii_proto::{
+    evaluate, pack, read_project, twin_numbers, Bound, Check, Desired, DeviceState, Gate, Health,
+    Kind, Preflight, Report, Scenario, Verdict,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Deserialize, Clone, Debug)]
@@ -53,7 +56,12 @@ pub struct MayBeWritten {
 
 impl std::fmt::Display for MayBeWritten {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} (the record may be on: {})", self.message, self.hubs.join(", "))
+        write!(
+            f,
+            "{} (the record may be on: {})",
+            self.message,
+            self.hubs.join(", ")
+        )
     }
 }
 
@@ -70,7 +78,12 @@ fn maybe_written(hubs: Vec<String>, message: String) -> anyhow::Error {
 
 /// The hubs that took the record, or may have: the ones that said yes, the ones that did not answer in time, and `also`.
 fn may_hold(taken: &[String], unsure: &[String], also: Option<&str>) -> Vec<String> {
-    taken.iter().chain(unsure).cloned().chain(also.map(String::from)).collect()
+    taken
+        .iter()
+        .chain(unsure)
+        .cloned()
+        .chain(also.map(String::from))
+        .collect()
 }
 
 /// The devices of a registry as the CLI uses them: a trailing `/` of an address is dropped (it would make
@@ -86,7 +99,10 @@ fn clean_devices(mut devices: Vec<Device>) -> Result<Vec<Device>> {
     let mut seen = std::collections::BTreeSet::new();
     for d in &devices {
         if !seen.insert(d.name.as_str()) {
-            bail!("device name '{}' is used twice: every device needs a name of its own", d.name);
+            bail!(
+                "device name '{}' is used twice: every device needs a name of its own",
+                d.name
+            );
         }
     }
     Ok(devices)
@@ -100,9 +116,17 @@ pub fn enroll_text(text: &str, device: &str, pubkey: &str) -> Result<String> {
     }
     let mut lines: Vec<String> = text.lines().map(String::from).collect();
     let name_line = format!("name = \"{device}\"");
-    let Some(at) = lines.iter().position(|l| l.trim() == name_line) else { bail!("no device '{device}' in the fleet file") };
+    let Some(at) = lines.iter().position(|l| l.trim() == name_line) else {
+        bail!("no device '{device}' in the fleet file")
+    };
     // The device's block ends at the next table header.
-    let end = lines.iter().enumerate().skip(at + 1).find(|(_, l)| l.trim_start().starts_with('[')).map(|(i, _)| i).unwrap_or(lines.len());
+    let end = lines
+        .iter()
+        .enumerate()
+        .skip(at + 1)
+        .find(|(_, l)| l.trim_start().starts_with('['))
+        .map(|(i, _)| i)
+        .unwrap_or(lines.len());
     match (at + 1..end).find(|&i| lines[i].trim_start().starts_with("pubkey")) {
         Some(i) => lines[i] = format!("pubkey = \"{pubkey}\""),
         None => lines.insert(at + 1, format!("pubkey = \"{pubkey}\"")),
@@ -130,14 +154,27 @@ pub struct Fleet {
 }
 
 fn now() -> f64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
 }
 
 impl Fleet {
     /// `tls`: this caller's certificate (`operator` for the CLI). Every request this fleet makes goes through the one client it builds.
     pub fn new(dir: PathBuf, devices: Vec<Device>, tls: rii_tls::Tls) -> Result<Fleet> {
         let http = tls.http(Duration::from_secs(3))?;
-        Ok(Fleet { dir, devices, presence_window: 30, http, fleet_name: trust::DEFAULT_FLEET.into(), operator: None, operator_keys: vec![], record_ttl: 3600.0, pins: Default::default() })
+        Ok(Fleet {
+            dir,
+            devices,
+            presence_window: 30,
+            http,
+            fleet_name: trust::DEFAULT_FLEET.into(),
+            operator: None,
+            operator_keys: vec![],
+            record_ttl: 3600.0,
+            pins: Default::default(),
+        })
     }
 
     /// With the operator's key: this rii may sign. Its public key is trusted for reading records too.
@@ -168,7 +205,8 @@ impl Fleet {
     /// what records are read under. A path that is set and cannot be read is an error, not a rii that silently only looks.
     pub fn with_trust_from_env(mut self, key_env: &str) -> Result<Fleet> {
         if let Ok(path) = std::env::var(key_env) {
-            let key = KeyPair::load(Path::new(&path)).with_context(|| format!("the operator key named by {key_env}"))?;
+            let key = KeyPair::load(Path::new(&path))
+                .with_context(|| format!("the operator key named by {key_env}"))?;
             self = self.with_operator(key);
         }
         if let Ok(path) = std::env::var("RII_OPERATOR_KEYS") {
@@ -204,60 +242,130 @@ impl Fleet {
         self.operator.as_deref().ok_or_else(|| anyhow!("this needs the operator's key: make one with `rii keygen` and set RII_OPERATOR_KEY to its path"))
     }
     /// The request, signed by the operator for this device: a hub or the network cannot send it, whatever certificate it holds.
-    fn signed(&self, d: &Device, r: reqwest::RequestBuilder, body: &[u8]) -> Result<reqwest::RequestBuilder> {
-        let req = r.try_clone().ok_or_else(|| anyhow!("a request with a body that cannot be repeated"))?.build()?;
-        let query: Vec<(String, String)> = req.url().query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
-        let q: Vec<(&str, &str)> = query.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-        let c = trust::Command::new(&self.fleet_name, &d.name, req.method().as_str(), req.url().path(), &q, body, now());
+    fn signed(
+        &self,
+        d: &Device,
+        r: reqwest::RequestBuilder,
+        body: &[u8],
+    ) -> Result<reqwest::RequestBuilder> {
+        let req = r
+            .try_clone()
+            .ok_or_else(|| anyhow!("a request with a body that cannot be repeated"))?
+            .build()?;
+        let query: Vec<(String, String)> = req
+            .url()
+            .query_pairs()
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        let q: Vec<(&str, &str)> = query
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        let c = trust::Command::new(
+            &self.fleet_name,
+            &d.name,
+            req.method().as_str(),
+            req.url().path(),
+            &q,
+            body,
+            now(),
+        );
         Ok(r.header(trust::COMMAND_HEADER, c.sign_header(self.operator()?)))
     }
 
     pub fn load(path: &Path) -> Result<Fleet> {
-        let text = std::fs::read_to_string(path).with_context(|| format!("cannot read the fleet registry {}", path.display()))?;
-        let f: FleetFile = toml::from_str(&text).with_context(|| format!("{} is not a valid fleet registry", path.display()))?;
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("cannot read the fleet registry {}", path.display()))?;
+        let f: FleetFile = toml::from_str(&text)
+            .with_context(|| format!("{} is not a valid fleet registry", path.display()))?;
         let devices = clean_devices(f.device).with_context(|| format!("{}", path.display()))?;
-        let tls = rii_tls::Tls::from_env(f.tls_dir_env.as_deref().unwrap_or("RII_TLS"), rii_tls::OPERATOR)?;
-        let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")).to_path_buf();
-        let mut fleet = Fleet::new(dir, devices, tls)?.with_fleet_name(f.fleet.as_deref().unwrap_or(trust::DEFAULT_FLEET)).with_trust_from_env(f.operator_key_env.as_deref().unwrap_or("RII_OPERATOR_KEY"))?;
+        let tls = rii_tls::Tls::from_env(
+            f.tls_dir_env.as_deref().unwrap_or("RII_TLS"),
+            rii_tls::OPERATOR,
+        )?;
+        let dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."))
+            .to_path_buf();
+        let mut fleet = Fleet::new(dir, devices, tls)?
+            .with_fleet_name(f.fleet.as_deref().unwrap_or(trust::DEFAULT_FLEET))
+            .with_trust_from_env(f.operator_key_env.as_deref().unwrap_or("RII_OPERATOR_KEY"))?;
         fleet.presence_window = f.presence_window_seconds.unwrap_or(30);
         fleet.record_ttl = f.record_ttl_seconds.map(|t| t as f64).unwrap_or(3600.0);
         Ok(fleet)
     }
 
     pub fn device(&self, name: &str) -> Result<&Device> {
-        self.devices.iter().find(|d| d.name == name).ok_or_else(|| anyhow!("no device '{name}' in the fleet (have: {})", self.devices.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(", ")))
+        self.devices.iter().find(|d| d.name == name).ok_or_else(|| {
+            anyhow!(
+                "no device '{name}' in the fleet (have: {})",
+                self.devices
+                    .iter()
+                    .map(|d| d.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })
     }
 
     pub fn drones(&self) -> Vec<&Device> {
-        let mut v: Vec<&Device> = self.devices.iter().filter(|d| d.kind == Kind::Drone).collect();
+        let mut v: Vec<&Device> = self
+            .devices
+            .iter()
+            .filter(|d| d.kind == Kind::Drone)
+            .collect();
         v.sort_by_key(|d| d.index);
         v
     }
 
     async fn done(&self, d: &Device, r: reqwest::RequestBuilder) -> Result<reqwest::Response> {
-        let resp = r.send().await.with_context(|| format!("{}: no answer from {}", d.name, d.url))?;
+        let resp = r
+            .send()
+            .await
+            .with_context(|| format!("{}: no answer from {}", d.name, d.url))?;
         if !resp.status().is_success() {
             let code = resp.status();
-            bail!("{}: {} — {}", d.name, code, resp.text().await.unwrap_or_default());
+            bail!(
+                "{}: {} — {}",
+                d.name,
+                code,
+                resp.text().await.unwrap_or_default()
+            );
         }
         Ok(resp)
     }
 
     pub async fn state(&self, d: &Device) -> Result<DeviceState> {
-        let r = self.http.get(format!("{}/state", d.url)).timeout(Duration::from_secs(5));
+        let r = self
+            .http
+            .get(format!("{}/state", d.url))
+            .timeout(Duration::from_secs(5));
         Ok(self.done(d, r).await?.json().await?)
     }
 
     /// What the device is and runs (`GET /system`): host, hardware, drivers, packages, process.
     /// `packages: false` leaves the package lists out (a smaller answer).
-    pub async fn system(&self, d: &Device, packages: bool) -> Result<rii_proto::system::SystemReport> {
-        let r = self.http.get(format!("{}/system?packages={packages}", d.url)).timeout(Duration::from_secs(20));
+    pub async fn system(
+        &self,
+        d: &Device,
+        packages: bool,
+    ) -> Result<rii_proto::system::SystemReport> {
+        let r = self
+            .http
+            .get(format!("{}/system?packages={packages}", d.url))
+            .timeout(Duration::from_secs(20));
         Ok(self.done(d, r).await?.json().await?)
     }
 
     /// The last health report, or None when the payload has not written one.
     pub async fn health(&self, d: &Device) -> Result<Option<Health>> {
-        let r = self.http.get(format!("{}/health", d.url)).timeout(Duration::from_secs(5)).send().await?;
+        let r = self
+            .http
+            .get(format!("{}/health", d.url))
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await?;
         if r.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
         }
@@ -273,65 +381,132 @@ impl Fleet {
 
     /// `post` with a query string. The values are encoded for the address, whatever is in them: a model
     /// called `yolo+v2.onnx` or `a&b` reaches the agent as the name it has, never as a different one.
-    pub async fn post_q(&self, d: &Device, path: &str, query: &[(&str, &str)]) -> Result<DeviceState> {
-        let r = self.http.post(format!("{}{path}", d.url)).query(query).timeout(Duration::from_secs(120));
+    pub async fn post_q(
+        &self,
+        d: &Device,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> Result<DeviceState> {
+        let r = self
+            .http
+            .post(format!("{}{path}", d.url))
+            .query(query)
+            .timeout(Duration::from_secs(120));
         Ok(self.done(d, self.signed(d, r, &[])?).await?.json().await?)
     }
 
     /// Sends a code release. `start = false` only stores it on the device (a hub's cache).
-    pub async fn send_release(&self, d: &Device, bytes: &[u8], id: &str, start: bool) -> Result<DeviceState> {
+    pub async fn send_release(
+        &self,
+        d: &Device,
+        bytes: &[u8],
+        id: &str,
+        start: bool,
+    ) -> Result<DeviceState> {
         // What is sent is what the id is pinned to from now on: this rii will not name another archive by it.
         self.pin(id, &rii_proto::sha256_hex(bytes))?;
-        let r = self.http.post(format!("{}/runs", d.url)).query(&[("hash", id), ("start", if start { "true" } else { "false" })]).body(bytes.to_vec()).timeout(Duration::from_secs(900));
-        Ok(self.done(d, self.signed(d, r, bytes)?).await?.json().await?)
+        let r = self
+            .http
+            .post(format!("{}/runs", d.url))
+            .query(&[
+                ("hash", id),
+                ("start", if start { "true" } else { "false" }),
+            ])
+            .body(bytes.to_vec())
+            .timeout(Duration::from_secs(900));
+        Ok(self
+            .done(d, self.signed(d, r, bytes)?)
+            .await?
+            .json()
+            .await?)
     }
 
     /// One file of a model to one device: stored there (`start` false) or, for the manifest, made current.
-    async fn post_model_file(&self, d: &Device, bytes: &[u8], name: &str, start: bool) -> Result<DeviceState> {
-        let mut r = self.http.post(format!("{}/models", d.url)).query(&[("name", name)]).body(bytes.to_vec()).timeout(Duration::from_secs(900));
+    async fn post_model_file(
+        &self,
+        d: &Device,
+        bytes: &[u8],
+        name: &str,
+        start: bool,
+    ) -> Result<DeviceState> {
+        let mut r = self
+            .http
+            .post(format!("{}/models", d.url))
+            .query(&[("name", name)])
+            .body(bytes.to_vec())
+            .timeout(Duration::from_secs(900));
         if !start {
             r = r.query(&[("start", "false")]);
         }
-        Ok(self.done(d, self.signed(d, r, bytes)?).await?.json().await?)
+        Ok(self
+            .done(d, self.signed(d, r, bytes)?)
+            .await?
+            .json()
+            .await?)
     }
 
     /// A model to one device itself (no hub): its files first, stored; then its manifest, which the device checks against the files
     /// and, when its payload can run the network, makes current.
-    pub async fn send_model(&self, d: &Device, b: &rii_proto::model::Bundle) -> Result<DeviceState> {
+    pub async fn send_model(
+        &self,
+        d: &Device,
+        b: &rii_proto::model::Bundle,
+    ) -> Result<DeviceState> {
         self.pin_model(b)?;
         for (f, bytes) in &b.files {
             self.post_model_file(d, bytes, &f.name, false).await?;
         }
-        self.post_model_file(d, &b.manifest_bytes, &b.manifest.wire_name(), true).await
+        self.post_model_file(d, &b.manifest_bytes, &b.manifest.wire_name(), true)
+            .await
     }
 
     /// A hub only keeps a model for the drones (it does not make it current): the manifest and each file, byte for byte.
-    pub async fn cache_model(&self, d: &Device, b: &rii_proto::model::Bundle) -> Result<DeviceState> {
+    pub async fn cache_model(
+        &self,
+        d: &Device,
+        b: &rii_proto::model::Bundle,
+    ) -> Result<DeviceState> {
         self.pin_model(b)?;
         for (f, bytes) in &b.files {
             self.post_model_file(d, bytes, &f.name, false).await?;
         }
-        self.post_model_file(d, &b.manifest_bytes, &b.manifest.wire_name(), false).await
+        self.post_model_file(d, &b.manifest_bytes, &b.manifest.wire_name(), false)
+            .await
     }
 
     /// The small command: install this artifact, fetching its bytes from the hubs. No bytes go to `d`.
     pub async fn install(&self, d: &Device, is_model: bool, id: &str) -> Result<DeviceState> {
         let what = if is_model { "model" } else { "release" };
         let sha = self.pinned(id).ok_or_else(|| anyhow!("{} {id}: this rii does not know its whole SHA-256, so it will not ask a device to install it", what))?;
-        let r = self.http.post(format!("{}/install", d.url)).query(&[(what, id), ("sha256", sha.as_str())]).timeout(Duration::from_secs(900));
+        let r = self
+            .http
+            .post(format!("{}/install", d.url))
+            .query(&[(what, id), ("sha256", sha.as_str())])
+            .timeout(Duration::from_secs(900));
         Ok(self.done(d, self.signed(d, r, &[])?).await?.json().await?)
     }
 
     pub async fn put_scenario(&self, d: &Device, s: &Scenario) -> Result<()> {
         let body = serde_json::to_vec(s)?;
-        let r = self.http.put(format!("{}/scenario", d.url)).header("content-type", "application/json").body(body.clone()).timeout(Duration::from_secs(5));
+        let r = self
+            .http
+            .put(format!("{}/scenario", d.url))
+            .header("content-type", "application/json")
+            .body(body.clone())
+            .timeout(Duration::from_secs(5));
         self.done(d, self.signed(d, r, &body)?).await.map(|_| ())
     }
 
     /// Prints the device's log; with `follow` it stays on the live stream.
     pub async fn logs(&self, d: &Device, follow: bool, tail: usize) -> Result<()> {
         use futures_util::StreamExt;
-        let r = self.done(d, self.http.get(format!("{}/logs?follow={follow}&tail={tail}", d.url))).await?;
+        let r = self
+            .done(
+                d,
+                self.http
+                    .get(format!("{}/logs?follow={follow}&tail={tail}", d.url)),
+            )
+            .await?;
         let mut stream = r.bytes_stream();
         let mut buf = String::new();
         while let Some(chunk) = stream.next().await {
@@ -348,30 +523,57 @@ impl Fleet {
 
     /// The public key a device says is its own (`GET /identity`). Proof of nothing on a network that is not trusted.
     pub async fn identity(&self, d: &Device) -> Result<String> {
-        let r = self.http.get(format!("{}/identity", d.url)).timeout(Duration::from_secs(5));
+        let r = self
+            .http
+            .get(format!("{}/identity", d.url))
+            .timeout(Duration::from_secs(5));
         let v: serde_json::Value = self.done(d, r).await?.json().await?;
-        v.get("pubkey").and_then(|k| k.as_str()).map(String::from).ok_or_else(|| anyhow!("{}: no key in its answer", d.name))
+        v.get("pubkey")
+            .and_then(|k| k.as_str())
+            .map(String::from)
+            .ok_or_else(|| anyhow!("{}: no key in its answer", d.name))
     }
 
     pub fn hubs(&self) -> Vec<&Device> {
-        self.devices.iter().filter(|d| d.kind == Kind::Hub).collect()
+        self.devices
+            .iter()
+            .filter(|d| d.kind == Kind::Hub)
+            .collect()
     }
 
     /// `GET path` on a hub: None for a 404 (the hub has no such record).
-    async fn hub_get<T: serde::de::DeserializeOwned>(&self, hub: &Device, path: &str) -> Result<Option<T>> {
-        let r = self.http.get(format!("{}{path}", hub.url)).timeout(Duration::from_secs(5)).send().await.with_context(|| format!("{}: no answer from {}", hub.name, hub.url))?;
+    async fn hub_get<T: serde::de::DeserializeOwned>(
+        &self,
+        hub: &Device,
+        path: &str,
+    ) -> Result<Option<T>> {
+        let r = self
+            .http
+            .get(format!("{}{path}", hub.url))
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+            .with_context(|| format!("{}: no answer from {}", hub.name, hub.url))?;
         if r.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
         }
         if !r.status().is_success() {
-            bail!("{}: {} — {}", hub.name, r.status(), r.text().await.unwrap_or_default());
+            bail!(
+                "{}: {} — {}",
+                hub.name,
+                r.status(),
+                r.text().await.unwrap_or_default()
+            );
         }
         Ok(Some(r.json().await?))
     }
 
     /// The desired record in an envelope, when an operator key this rii trusts signed it for the device it names.
     fn read_desired(&self, env: &Signed) -> Result<Desired, String> {
-        let device = serde_json::from_str::<serde_json::Value>(&env.payload).ok().and_then(|v| v.get("device").and_then(|d| d.as_str().map(String::from))).ok_or("not a desired record")?;
+        let device = serde_json::from_str::<serde_json::Value>(&env.payload)
+            .ok()
+            .and_then(|v| v.get("device").and_then(|d| d.as_str().map(String::from)))
+            .ok_or("not a desired record")?;
         trust::open_desired(env, &self.operator_keys, &device, &self.fleet_name)
     }
 
@@ -387,7 +589,10 @@ impl Fleet {
         let mut answers: Vec<(&Device, Option<(Signed, Desired)>)> = Vec::new();
         let mut silent = Vec::new();
         for hub in self.hubs() {
-            match self.hub_get::<Signed>(hub, &format!("/desired/{device}")).await {
+            match self
+                .hub_get::<Signed>(hub, &format!("/desired/{device}"))
+                .await
+            {
                 Ok(Some(env)) => match self.read_desired(&env) {
                     Ok(d) if d.device == device => answers.push((hub, Some((env, d)))),
                     // A record this rii cannot trust is not a record: the hub counts as having none.
@@ -397,11 +602,20 @@ impl Fleet {
                 Err(_) => silent.push(hub.name.clone()),
             }
         }
-        let winner = answers.iter().filter_map(|(_, d)| d.clone()).reduce(|a, b| if b.1.wins_over(&a.1) { b } else { a });
+        let winner = answers
+            .iter()
+            .filter_map(|(_, d)| d.clone())
+            .reduce(|a, b| if b.1.wins_over(&a.1) { b } else { a });
         if let Some((env, w)) = &winner {
             for (hub, d) in &answers {
                 if d.as_ref().is_none_or(|(_, d)| w.wins_over(d)) {
-                    let _ = self.http.put(format!("{}/desired/{device}", hub.url)).json(env).timeout(Duration::from_secs(5)).send().await;
+                    let _ = self
+                        .http
+                        .put(format!("{}/desired/{device}", hub.url))
+                        .json(env)
+                        .timeout(Duration::from_secs(5))
+                        .send()
+                        .await;
                 }
             }
         }
@@ -428,9 +642,18 @@ impl Fleet {
         let (cur, _) = self.desired_of(&d.device).await;
         // A record of a later protocol is not written over by a CLI that cannot read it.
         if let Some(c) = &cur {
-            c.check_proto().map_err(|e| anyhow!("{}: a hub holds a record that this rii cannot read: {e}", d.device))?;
+            c.check_proto().map_err(|e| {
+                anyhow!(
+                    "{}: a hub holds a record that this rii cannot read: {e}",
+                    d.device
+                )
+            })?;
         }
-        let reported = self.report_of(&d.device).await.map(|r| r.seen_generation.max(r.generation)).unwrap_or(0);
+        let reported = self
+            .report_of(&d.device)
+            .await
+            .map(|r| r.seen_generation.max(r.generation))
+            .unwrap_or(0);
         d.generation = cur.map(|c| c.generation).unwrap_or(0).max(reported) + 1;
         d.set_at = now();
         d.expires_at = d.set_at + self.record_ttl;
@@ -448,7 +671,13 @@ impl Fleet {
         // Hubs that did not answer in time: they may have stored the record and lost the answer.
         let mut unsure: Vec<String> = Vec::new();
         for hub in self.hubs() {
-            let r = self.http.put(format!("{}/desired/{}", hub.url, d.device)).json(&env).timeout(Duration::from_secs(5)).send().await;
+            let r = self
+                .http
+                .put(format!("{}/desired/{}", hub.url, d.device))
+                .json(&env)
+                .timeout(Duration::from_secs(5))
+                .send()
+                .await;
             match r {
                 Ok(r) if r.status().is_success() => {
                     let won: Desired = match r.json::<Signed>().await.map_err(|e| e.without_url().to_string()).and_then(|e| self.read_desired(&e)) {
@@ -482,7 +711,11 @@ impl Fleet {
                 Ok(r) => {
                     let status = r.status();
                     let said = r.text().await.unwrap_or_default();
-                    failed.push(if said.trim().is_empty() { format!("{}: {status}", hub.name) } else { format!("{}: {status} — {}", hub.name, said.trim()) });
+                    failed.push(if said.trim().is_empty() {
+                        format!("{}: {status}", hub.name)
+                    } else {
+                        format!("{}: {status} — {}", hub.name, said.trim())
+                    });
                 }
                 Err(e) => {
                     // A refused connection reached nobody; anything else (a timeout, a cut answer) may have reached the hub.
@@ -494,7 +727,11 @@ impl Fleet {
             }
         }
         if taken.is_empty() {
-            let said = format!("{}: no hub took the desired state ({})", d.device, failed.join("; "));
+            let said = format!(
+                "{}: no hub took the desired state ({})",
+                d.device,
+                failed.join("; ")
+            );
             if unsure.is_empty() {
                 bail!("{said}; nothing was changed");
             }
@@ -505,8 +742,15 @@ impl Fleet {
 
     /// The report in an envelope, when the key enrolled for the device signed it.
     fn read_report(&self, env: &Signed) -> Result<Report, String> {
-        let device = serde_json::from_str::<serde_json::Value>(&env.payload).ok().and_then(|v| v.get("device").and_then(|d| d.as_str().map(String::from))).ok_or("not a report")?;
-        let enrolled = self.devices.iter().find(|x| x.name == device).and_then(|x| x.pubkey.clone());
+        let device = serde_json::from_str::<serde_json::Value>(&env.payload)
+            .ok()
+            .and_then(|v| v.get("device").and_then(|d| d.as_str().map(String::from)))
+            .ok_or("not a report")?;
+        let enrolled = self
+            .devices
+            .iter()
+            .find(|x| x.name == device)
+            .and_then(|x| x.pubkey.clone());
         trust::open_report(env, &device, enrolled.as_deref())
     }
 
@@ -515,8 +759,17 @@ impl Fleet {
     pub async fn report_of(&self, device: &str) -> Option<Report> {
         let mut best: Option<Report> = None;
         for hub in self.hubs() {
-            if let Ok(Some(env)) = self.hub_get::<Signed>(hub, &format!("/reports/{device}")).await {
-                if let Ok(r) = self.read_report(&env).and_then(|r| if r.device == device { Ok(r) } else { Err("another device's".into()) }) {
+            if let Ok(Some(env)) = self
+                .hub_get::<Signed>(hub, &format!("/reports/{device}"))
+                .await
+            {
+                if let Ok(r) = self.read_report(&env).and_then(|r| {
+                    if r.device == device {
+                        Ok(r)
+                    } else {
+                        Err("another device's".into())
+                    }
+                }) {
                     if best.as_ref().is_none_or(|b| r.at > b.at) {
                         best = Some(r);
                     }
@@ -560,7 +813,8 @@ impl Fleet {
 
     /// Every device's newest desired record and report, read from the hubs only; what is not signed by the right key is left out.
     pub async fn pull_view(&self) -> (BTreeMap<String, Desired>, BTreeMap<String, Report>) {
-        let (mut desired, mut reports): (BTreeMap<String, Desired>, BTreeMap<String, Report>) = Default::default();
+        let (mut desired, mut reports): (BTreeMap<String, Desired>, BTreeMap<String, Report>) =
+            Default::default();
         for hub in self.hubs() {
             let held = self.hub_holds(hub).await;
             for d in held.desired {
@@ -586,7 +840,14 @@ impl Fleet {
         for d in &self.devices {
             if d.kind == Kind::Hub {
                 let s = self.state(d).await.ok();
-                rows.push(PullRow { device: d.clone(), presence: if s.is_some() { "Online" } else { "Offline" }, hub_state: s, desired: None, report: None, age: None });
+                rows.push(PullRow {
+                    device: d.clone(),
+                    presence: if s.is_some() { "Online" } else { "Offline" },
+                    hub_state: s,
+                    desired: None,
+                    report: None,
+                    age: None,
+                });
                 continue;
             }
             let report = reports.get(&d.name).cloned();
@@ -596,7 +857,14 @@ impl Fleet {
                 Some(a) if a <= self.presence_window as f64 => "Stale",
                 _ => "Offline",
             };
-            rows.push(PullRow { device: d.clone(), presence, hub_state: None, desired: desired.get(&d.name).cloned(), report, age });
+            rows.push(PullRow {
+                device: d.clone(),
+                presence,
+                hub_state: None,
+                desired: desired.get(&d.name).cloned(),
+                report,
+                age,
+            });
         }
         rows
     }
@@ -604,7 +872,10 @@ impl Fleet {
     /// Online = answers now · Stale = silent, but seen within the presence window · Offline.
     pub async fn status(&self) -> Vec<(Device, &'static str, Option<DeviceState>)> {
         let seen_path = self.dir.join(".rii-seen.json");
-        let mut seen: BTreeMap<String, f64> = std::fs::read_to_string(&seen_path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let mut seen: BTreeMap<String, f64> = std::fs::read_to_string(&seen_path)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
         let mut rows = Vec::new();
         for d in &self.devices {
             match self.state(d).await {
@@ -613,7 +884,9 @@ impl Fleet {
                     rows.push((d.clone(), "Online", Some(s)));
                 }
                 Err(_) => {
-                    let fresh = seen.get(&d.name).is_some_and(|t| now() - t <= self.presence_window as f64);
+                    let fresh = seen
+                        .get(&d.name)
+                        .is_some_and(|t| now() - t <= self.presence_window as f64);
                     rows.push((d.clone(), if fresh { "Stale" } else { "Offline" }, None));
                 }
             }
@@ -722,7 +995,6 @@ pub struct Record {
     pub dock_timeout_seconds: Option<u64>,
 }
 
-
 /// One drone as the hubs show it at the end of a rollout.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct DeviceRow {
@@ -783,10 +1055,22 @@ pub fn list_rollouts(fleet: &Fleet) -> Result<Rollouts> {
     };
     let mut out = Rollouts::default();
     for e in entries {
-        let path = e.with_context(|| format!("cannot list the rollouts folder {}", dir.display()))?.path();
-        let Some(n) = path.file_stem().and_then(|s| s.to_str()).and_then(|s| s.parse::<u32>().ok()).filter(|_| path.extension().is_some_and(|x| x == "json")) else { continue };
+        let path = e
+            .with_context(|| format!("cannot list the rollouts folder {}", dir.display()))?
+            .path();
+        let Some(n) = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .and_then(|s| s.parse::<u32>().ok())
+            .filter(|_| path.extension().is_some_and(|x| x == "json"))
+        else {
+            continue;
+        };
         out.top = out.top.max(n);
-        match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<Record>(&t).map_err(|e| e.to_string())) {
+        match std::fs::read_to_string(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|t| serde_json::from_str::<Record>(&t).map_err(|e| e.to_string()))
+        {
             Ok(r) => out.records.push(r),
             Err(why) => out.unreadable.push(Unreadable { n, file: path, why }),
         }
@@ -803,7 +1087,11 @@ pub fn find_twin(given: Option<&Path>) -> PathBuf {
     if let Ok(t) = std::env::var("RII_TWIN") {
         return t.into();
     }
-    std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("twin"))).filter(|p| p.exists()).unwrap_or_else(|| "twin".into())
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("twin")))
+        .filter(|p| p.exists())
+        .unwrap_or_else(|| "twin".into())
 }
 
 struct Run<'a> {
@@ -832,9 +1120,17 @@ impl Run<'_> {
     fn step(&mut self, device: &str, kind: &str, what: impl Into<String>) {
         let what = what.into();
         if !self.quiet {
-            println!("{:<10} {what}", if device.is_empty() { "·" } else { device });
+            println!(
+                "{:<10} {what}",
+                if device.is_empty() { "·" } else { device }
+            );
         }
-        self.rec.steps.push(Step { at: now(), device: device.into(), what, kind: kind.into() });
+        self.rec.steps.push(Step {
+            at: now(),
+            device: device.into(),
+            what,
+            kind: kind.into(),
+        });
         let mut live = self.rec.clone();
         live.verdict = "running".into();
         let _ = self.write(&live);
@@ -905,14 +1201,29 @@ pub fn read_release(dir: &std::path::Path) -> Result<rii_proto::Manifest> {
     let mut m = read_project(dir)?;
     if let (Some(pf), Some(rel)) = (m.preflight.as_mut(), m.policy.as_deref()) {
         // A detector model named in the policy is a path from the policy file's folder.
-        if let Some(b) = pf.boats.as_mut().filter(|b| Path::new(&b.model).is_relative()) {
-            b.model = dir.join(rel).parent().unwrap_or(dir).join(&b.model).display().to_string();
+        if let Some(b) = pf
+            .boats
+            .as_mut()
+            .filter(|b| Path::new(&b.model).is_relative())
+        {
+            b.model = dir
+                .join(rel)
+                .parent()
+                .unwrap_or(dir)
+                .join(&b.model)
+                .display()
+                .to_string();
         }
     }
     let path = dir.join("brain.toml");
-    let Ok(text) = std::fs::read_to_string(&path) else { return Ok(m) };
-    let brain: toml::Value = toml::from_str(&text).with_context(|| format!("{} is not valid TOML", path.display()))?;
-    let Some(logic) = brain.get("logic").and_then(|v| v.as_str()) else { return Ok(m) };
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Ok(m);
+    };
+    let brain: toml::Value =
+        toml::from_str(&text).with_context(|| format!("{} is not valid TOML", path.display()))?;
+    let Some(logic) = brain.get("logic").and_then(|v| v.as_str()) else {
+        return Ok(m);
+    };
     if let Some(pf) = m.preflight.as_mut() {
         if let Some(c) = pf.candidate.as_deref().filter(|c| *c != logic) {
             bail!("{}: [tool.rii.preflight] candidate = \"{c}\", but {} says logic = \"{logic}\": the pre-flight must fly the logic the drones run; remove `candidate` (it is taken from brain.toml) or make them equal", dir.join("pixi.toml").display(), path.display());
@@ -941,31 +1252,112 @@ pub fn seed_range(seeds: &[u32]) -> String {
 /// `canary`, the baseline on the rest, in the pre-flight's wind), and — with `[preflight.stress]` —
 /// the whole fleet on the candidate under a steady wind from every stress compass point, every drone
 /// judged. None when the project names no candidate logic (a model's or a perception project).
-pub fn preflight_scenes(pf: &Preflight, wind: [f64; 2], gust: f64, seeds: &[u32], canary: usize, fleet_size: usize) -> Option<Vec<Scene>> {
-    let (swind, sgust) = pf.weather.as_ref().map(|w| (w.wind, w.gust)).unwrap_or((wind, gust));
+pub fn preflight_scenes(
+    pf: &Preflight,
+    wind: [f64; 2],
+    gust: f64,
+    seeds: &[u32],
+    canary: usize,
+    fleet_size: usize,
+) -> Option<Vec<Scene>> {
+    let (swind, sgust) = pf
+        .weather
+        .as_ref()
+        .map(|w| (w.wind, w.gust))
+        .unwrap_or((wind, gust));
     let candidate = pf.candidate.clone()?;
     let baseline = pf.baseline.clone().unwrap_or_else(|| candidate.clone());
-    let layout: Vec<&str> = (1..=fleet_size).map(|i| if i == canary { candidate.as_str() } else { baseline.as_str() }).collect();
+    let layout: Vec<&str> = (1..=fleet_size)
+        .map(|i| {
+            if i == canary {
+                candidate.as_str()
+            } else {
+                baseline.as_str()
+            }
+        })
+        .collect();
     let all = vec![candidate.as_str(); fleet_size].join(",");
     let mut v = Vec::new();
     for &seed in seeds {
-        v.push(Scene { seed, label: "canary layout".into(), stress: false, fleet: layout.join(","), wind, gust, judged: vec![canary], world: World::default(), own: BTreeMap::new() });
+        v.push(Scene {
+            seed,
+            label: "canary layout".into(),
+            stress: false,
+            fleet: layout.join(","),
+            wind,
+            gust,
+            judged: vec![canary],
+            world: World::default(),
+            own: BTreeMap::new(),
+        });
         if let Some(st) = &pf.stress {
             for (label, w) in st.winds() {
-                v.push(Scene { seed, label, stress: true, fleet: all.clone(), wind: w, gust: st.gust(), judged: (1..=fleet_size).collect(), world: World::default(), own: BTreeMap::new() });
+                v.push(Scene {
+                    seed,
+                    label,
+                    stress: true,
+                    fleet: all.clone(),
+                    wind: w,
+                    gust: st.gust(),
+                    judged: (1..=fleet_size).collect(),
+                    world: World::default(),
+                    own: BTreeMap::new(),
+                });
             }
         }
-        let every = |label: &str, world: World, judged: Vec<usize>, own: &BTreeMap<String, Bound>| Scene { seed, label: label.into(), stress: false, fleet: all.clone(), wind: swind, gust: sgust, judged, world, own: own.clone() };
+        let every =
+            |label: &str, world: World, judged: Vec<usize>, own: &BTreeMap<String, Bound>| Scene {
+                seed,
+                label: label.into(),
+                stress: false,
+                fleet: all.clone(),
+                wind: swind,
+                gust: sgust,
+                judged,
+                world,
+                own: own.clone(),
+            };
         if let Some(m) = &pf.mail {
-            v.push(every(&format!("lost mail {} %, delay {}-{} s", m.loss * 100.0, m.delay[0], m.delay[1]), World { mail: Some((m.loss, m.delay)), ..World::default() }, (1..=fleet_size).collect(), &m.bounds));
+            v.push(every(
+                &format!(
+                    "lost mail {} %, delay {}-{} s",
+                    m.loss * 100.0,
+                    m.delay[0],
+                    m.delay[1]
+                ),
+                World {
+                    mail: Some((m.loss, m.delay)),
+                    ..World::default()
+                },
+                (1..=fleet_size).collect(),
+                &m.bounds,
+            ));
         }
         if let Some(k) = &pf.kill {
-            let judged = (1..=fleet_size).filter(|&d| d != k.drone as usize).collect();
-            v.push(every(&format!("drone {} silenced at {} s", k.drone, k.at_s), World { kill: Some((k.drone, k.at_s)), ..World::default() }, judged, &k.bounds));
+            let judged = (1..=fleet_size)
+                .filter(|&d| d != k.drone as usize)
+                .collect();
+            v.push(every(
+                &format!("drone {} silenced at {} s", k.drone, k.at_s),
+                World {
+                    kill: Some((k.drone, k.at_s)),
+                    ..World::default()
+                },
+                judged,
+                &k.bounds,
+            ));
         }
         if let Some(b) = &pf.boats {
             let light = b.light.clone().unwrap_or_else(|| "evening".into());
-            v.push(every(&format!("{} boats, {light} light", b.count), World { boats: Some((b.count, PathBuf::from(&b.model), light)), ..World::default() }, (1..=fleet_size).collect(), &b.bounds));
+            v.push(every(
+                &format!("{} boats, {light} light", b.count),
+                World {
+                    boats: Some((b.count, PathBuf::from(&b.model), light)),
+                    ..World::default()
+                },
+                (1..=fleet_size).collect(),
+                &b.bounds,
+            ));
         }
     }
     Some(v)
@@ -974,12 +1366,21 @@ pub fn preflight_scenes(pf: &Preflight, wind: [f64; 2], gust: f64, seeds: &[u32]
 /// The worst value of every bounded number: the highest under a `max`, the lowest under a `min`. A
 /// number bounded on both sides gives the value that is the closest to its bound (the one that broke
 /// it, when one did).
-fn worst_of<'a>(maps: impl Iterator<Item = &'a BTreeMap<String, Option<f64>>> + Clone, bounds: &BTreeMap<String, Bound>) -> BTreeMap<String, Option<f64>> {
+fn worst_of<'a>(
+    maps: impl Iterator<Item = &'a BTreeMap<String, Option<f64>>> + Clone,
+    bounds: &BTreeMap<String, Bound>,
+) -> BTreeMap<String, Option<f64>> {
     bounds
         .iter()
         .map(|(k, b)| {
-            let vals: Vec<f64> = maps.clone().filter_map(|m| m.get(k).copied().flatten()).collect();
-            let (hi, lo) = (vals.iter().copied().reduce(f64::max), vals.iter().copied().reduce(f64::min));
+            let vals: Vec<f64> = maps
+                .clone()
+                .filter_map(|m| m.get(k).copied().flatten())
+                .collect();
+            let (hi, lo) = (
+                vals.iter().copied().reduce(f64::max),
+                vals.iter().copied().reduce(f64::min),
+            );
             let w = match (b.min, b.max) {
                 (Some(min), Some(max)) => match (lo, hi) {
                     (Some(lo), Some(hi)) => Some(if max - hi <= lo - min { hi } else { lo }),
@@ -994,20 +1395,32 @@ fn worst_of<'a>(maps: impl Iterator<Item = &'a BTreeMap<String, Option<f64>>> + 
 }
 
 /// Flies every scene in the twin, several at a time, and holds the judged drones to the bounds.
-pub fn fly_scenes(twin: &Path, site: &Path, minutes: f64, scenes: &[Scene], bounds: &BTreeMap<String, Bound>, required: &[String]) -> Result<Vec<SceneResult>> {
+pub fn fly_scenes(
+    twin: &Path,
+    site: &Path,
+    minutes: f64,
+    scenes: &[Scene],
+    bounds: &BTreeMap<String, Bound>,
+    required: &[String],
+) -> Result<Vec<SceneResult>> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
     // One folder per call and worker: two calls in one process (tests, or a UI that starts two) must not remove each other's.
     static CALLS: AtomicUsize = AtomicUsize::new(0);
     let call = CALLS.fetch_add(1, Ordering::SeqCst);
     let next = AtomicUsize::new(0);
-    let results: Mutex<Vec<Option<Result<SceneResult>>>> = Mutex::new((0..scenes.len()).map(|_| None).collect());
-    let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 8);
+    let results: Mutex<Vec<Option<Result<SceneResult>>>> =
+        Mutex::new((0..scenes.len()).map(|_| None).collect());
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(1, 8);
     std::thread::scope(|s| {
         for w in 0..workers {
             let (next, results) = (&next, &results);
             s.spawn(move || {
-                let out = std::env::temp_dir().join(format!("rii-preflight-{}-{call}-{w}", std::process::id()));
+                let out = std::env::temp_dir()
+                    .join(format!("rii-preflight-{}-{call}-{w}", std::process::id()));
                 loop {
                     let i = next.fetch_add(1, Ordering::SeqCst);
                     let Some(sc) = scenes.get(i) else { break };
@@ -1018,63 +1431,138 @@ pub fn fly_scenes(twin: &Path, site: &Path, minutes: f64, scenes: &[Scene], boun
             });
         }
     });
-    results.into_inner().unwrap().into_iter().map(|r| r.unwrap_or_else(|| Err(anyhow!("a pre-flight run did not finish")))).collect()
+    results
+        .into_inner()
+        .unwrap()
+        .into_iter()
+        .map(|r| r.unwrap_or_else(|| Err(anyhow!("a pre-flight run did not finish"))))
+        .collect()
 }
 
-fn fly_one(twin: &Path, site: &Path, minutes: f64, sc: &Scene, bounds: &BTreeMap<String, Bound>, required: &[String], out: &Path) -> Result<SceneResult> {
+fn fly_one(
+    twin: &Path,
+    site: &Path,
+    minutes: f64,
+    sc: &Scene,
+    bounds: &BTreeMap<String, Bound>,
+    required: &[String],
+    out: &Path,
+) -> Result<SceneResult> {
     let mut o = std::process::Command::new(twin);
     o.arg("--site")
         .arg(site)
         .args(["--fleet", &sc.fleet, "--no-trace", "--out"])
         .arg(out)
-        .args(["--wind", &format!("{},{}", sc.wind[0], sc.wind[1]), "--gust", &sc.gust.to_string()])
-        .args(["--seed", &sc.seed.to_string(), "--minutes", &minutes.to_string()]);
+        .args([
+            "--wind",
+            &format!("{},{}", sc.wind[0], sc.wind[1]),
+            "--gust",
+            &sc.gust.to_string(),
+        ])
+        .args([
+            "--seed",
+            &sc.seed.to_string(),
+            "--minutes",
+            &minutes.to_string(),
+        ]);
     let mut cmd = o;
     if let Some((loss, d)) = sc.world.mail {
-        cmd.args(["--loss", &loss.to_string(), "--delay", &format!("{},{}", d[0], d[1])]);
+        cmd.args([
+            "--loss",
+            &loss.to_string(),
+            "--delay",
+            &format!("{},{}", d[0], d[1]),
+        ]);
     }
     if let Some((id, at)) = sc.world.kill {
         cmd.args(["--kill", &format!("{id}@{at}")]);
     }
     if let Some((n, model, light)) = &sc.world.boats {
-        cmd.arg("--detector").arg(model).args(["--light", light, "--boats", &n.to_string()]);
+        cmd.arg("--detector")
+            .arg(model)
+            .args(["--light", light, "--boats", &n.to_string()]);
     }
     let o = cmd
         .output()
         .with_context(|| format!("cannot run the twin '{}' (set RII_TWIN)", twin.display()))?;
     if !o.status.success() {
-        bail!("the twin failed ({}, seed {}): {}", sc.label, sc.seed, String::from_utf8_lossy(&o.stderr).trim());
+        bail!(
+            "the twin failed ({}, seed {}): {}",
+            sc.label,
+            sc.seed,
+            String::from_utf8_lossy(&o.stderr).trim()
+        );
     }
-    let summary: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(out.join("summary.json"))?)?;
+    let summary: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(out.join("summary.json"))?)?;
     // The scene's own bounds replace the `[health]` ones of the same name.
     let merged: BTreeMap<String, Bound>;
     let bounds = if sc.own.keys().any(|k| bounds.contains_key(k)) {
-        merged = bounds.iter().map(|(k, b)| (k.clone(), sc.own.get(k).unwrap_or(b).clone())).collect();
+        merged = bounds
+            .iter()
+            .map(|(k, b)| (k.clone(), sc.own.get(k).unwrap_or(b).clone()))
+            .collect();
         &merged
     } else {
         bounds
     };
-    let per_drone: Vec<(usize, BTreeMap<String, Option<f64>>)> = sc.judged.iter().map(|&d| (d, twin_numbers(&summary, d))).collect();
-    let mut red = per_drone.iter().find_map(|(d, n)| evaluate(n, bounds, required).red.map(|r| format!("drone {d}: {r}")));
+    let per_drone: Vec<(usize, BTreeMap<String, Option<f64>>)> = sc
+        .judged
+        .iter()
+        .map(|&d| (d, twin_numbers(&summary, d)))
+        .collect();
+    let mut red = per_drone.iter().find_map(|(d, n)| {
+        evaluate(n, bounds, required)
+            .red
+            .map(|r| format!("drone {d}: {r}"))
+    });
     let mut numbers = worst_of(per_drone.iter().map(|(_, n)| n), bounds);
     // The numbers of the scene as a whole.
     if let Some((_, at)) = sc.world.kill {
         let left = minutes * 60.0 - at;
-        numbers.insert("retake_s".into(), Some(summary["killed_sector_retaken_after_s"].as_f64().unwrap_or(left)));
+        numbers.insert(
+            "retake_s".into(),
+            Some(
+                summary["killed_sector_retaken_after_s"]
+                    .as_f64()
+                    .unwrap_or(left),
+            ),
+        );
     }
     if sc.world.boats.is_some() {
         let d = &summary["detector"];
-        numbers.insert("boats_found".into(), d["detected"].as_f64().zip(d["boats"].as_f64()).map(|(f, n)| if n > 0.0 { f / n } else { 1.0 }));
+        numbers.insert(
+            "boats_found".into(),
+            d["detected"]
+                .as_f64()
+                .zip(d["boats"].as_f64())
+                .map(|(f, n)| if n > 0.0 { f / n } else { 1.0 }),
+        );
     }
     if red.is_none() {
         for (k, b) in sc.own.iter().filter(|(k, _)| !bounds.contains_key(*k)) {
             let v = numbers.get(k).copied().flatten();
-            if v.is_none() || v.is_some_and(|v| b.max.is_some_and(|m| v > m) || b.min.is_some_and(|m| v < m)) {
-                red = Some(format!("{k} = {}, bound {}", v.map(|v| format!("{v:.3}")).unwrap_or_else(|| "missing".into()), match (b.min, b.max) { (Some(m), _) => format!("min {m}"), (_, Some(m)) => format!("max {m}"), _ => "none".into() }));
+            if v.is_none()
+                || v.is_some_and(|v| b.max.is_some_and(|m| v > m) || b.min.is_some_and(|m| v < m))
+            {
+                red = Some(format!(
+                    "{k} = {}, bound {}",
+                    v.map(|v| format!("{v:.3}"))
+                        .unwrap_or_else(|| "missing".into()),
+                    match (b.min, b.max) {
+                        (Some(m), _) => format!("min {m}"),
+                        (_, Some(m)) => format!("max {m}"),
+                        _ => "none".into(),
+                    }
+                ));
             }
         }
     }
-    Ok(SceneResult { scene: sc.clone(), numbers, red })
+    Ok(SceneResult {
+        scene: sc.clone(),
+        numbers,
+        red,
+    })
 }
 
 /// "1-20", "1,4,7" or "5" → the seeds.
@@ -1095,54 +1583,137 @@ pub fn parse_seeds(s: &str) -> Result<Vec<u32>> {
 /// The pre-flight of a code rollout: every scene on seeds 1..=N; one red run stops the rollout.
 /// The twin runs are blocking work (child processes, and threads that wait for them), so they go to a
 /// thread of their own: whatever else runs on the same runtime keeps going while the twin flies.
-async fn preflight(run: &mut Run<'_>, opts: &RolloutOpts, m: &rii_proto::Manifest, scenario: &Scenario, canary: usize, fleet_size: usize) -> Result<bool> {
+async fn preflight(
+    run: &mut Run<'_>,
+    opts: &RolloutOpts,
+    m: &rii_proto::Manifest,
+    scenario: &Scenario,
+    canary: usize,
+    fleet_size: usize,
+) -> Result<bool> {
     let Some(pf) = &m.preflight else {
         run.rec.preflight = "not run: the project has no [tool.rii.preflight]".into();
-        run.step("", "preflight.skipped", "pre-flight: skipped, the project has no [tool.rii.preflight]");
+        run.step(
+            "",
+            "preflight.skipped",
+            "pre-flight: skipped, the project has no [tool.rii.preflight]",
+        );
         return Ok(true);
     };
     let seeds = preflight_seeds(pf);
-    let Some(scenes) = preflight_scenes(pf, scenario.wind, scenario.gust, &seeds, canary, fleet_size) else {
+    let Some(scenes) =
+        preflight_scenes(pf, scenario.wind, scenario.gust, &seeds, canary, fleet_size)
+    else {
         run.rec.preflight = "not run: [tool.rii.preflight] names no candidate logic".into();
-        run.step("", "preflight.skipped", "pre-flight: not run, the project names no candidate logic for the twin (not a brain)");
+        run.step(
+            "",
+            "preflight.skipped",
+            "pre-flight: not run, the project names no candidate logic for the twin (not a brain)",
+        );
         return Ok(true);
     };
-    let stress = scenes.iter().filter(|s| s.stress && s.seed == seeds[0]).count();
+    let stress = scenes
+        .iter()
+        .filter(|s| s.stress && s.seed == seeds[0])
+        .count();
     run.rec.preflight_seeds = seed_range(&seeds);
-    let held = if pf.first_seed.is_some() { "held out: no bound was chosen on them" } else { "the default range: not held out" };
-    run.step("", "preflight.start", format!("pre-flight in the twin, seeds {} ({held}), {} runs:", run.rec.preflight_seeds, scenes.len()));
-    run.say("", format!("  canary layout  fleet {} (the candidate flies as drone {canary}), wind {:?} gust {}", scenes[0].fleet, scenario.wind, scenario.gust));
+    let held = if pf.first_seed.is_some() {
+        "held out: no bound was chosen on them"
+    } else {
+        "the default range: not held out"
+    };
+    run.step(
+        "",
+        "preflight.start",
+        format!(
+            "pre-flight in the twin, seeds {} ({held}), {} runs:",
+            run.rec.preflight_seeds,
+            scenes.len()
+        ),
+    );
+    run.say(
+        "",
+        format!(
+            "  canary layout  fleet {} (the candidate flies as drone {canary}), wind {:?} gust {}",
+            scenes[0].fleet, scenario.wind, scenario.gust
+        ),
+    );
     if let Some(st) = &pf.stress {
         run.say("", format!("  stress         the whole fleet on {} under a steady {} m/s from {stress} compass points, gust {}, every drone judged", pf.candidate.as_deref().unwrap_or("?"), st.speed.unwrap_or(5.0), st.gust()));
     }
-    let scenes_own: BTreeMap<String, Bound> = scenes.iter().flat_map(|s| s.own.clone()).filter(|(k, _)| !m.health.contains_key(k)).collect();
-    let (twin, site, minutes) = (find_twin(opts.twin.as_deref()), opts.site.clone(), scenario.minutes);
-    for sc in scenes.iter().filter(|s| s.seed == seeds[0] && !s.stress && s.label != "canary layout") {
+    let scenes_own: BTreeMap<String, Bound> = scenes
+        .iter()
+        .flat_map(|s| s.own.clone())
+        .filter(|(k, _)| !m.health.contains_key(k))
+        .collect();
+    let (twin, site, minutes) = (
+        find_twin(opts.twin.as_deref()),
+        opts.site.clone(),
+        scenario.minutes,
+    );
+    for sc in scenes
+        .iter()
+        .filter(|s| s.seed == seeds[0] && !s.stress && s.label != "canary layout")
+    {
         run.say("", format!("  scene          {}", sc.label));
     }
     let (bounds, required) = (m.health.clone(), m.require.clone());
-    let results = tokio::task::spawn_blocking(move || fly_scenes(&twin, &site, minutes, &scenes, &bounds, &required))
-        .await
-        .context("the pre-flight task did not finish")??;
+    let results = tokio::task::spawn_blocking(move || {
+        fly_scenes(&twin, &site, minutes, &scenes, &bounds, &required)
+    })
+    .await
+    .context("the pre-flight task did not finish")??;
     // A number a scene bounds on its own is judged there; the health table's worst is over the other scenes.
-    let judged_by_health: Vec<BTreeMap<String, Option<f64>>> = results.iter().map(|r| r.numbers.iter().filter(|(k, _)| !r.scene.own.contains_key(*k)).map(|(k, v)| (k.clone(), *v)).collect()).collect();
+    let judged_by_health: Vec<BTreeMap<String, Option<f64>>> = results
+        .iter()
+        .map(|r| {
+            r.numbers
+                .iter()
+                .filter(|(k, _)| !r.scene.own.contains_key(*k))
+                .map(|(k, v)| (k.clone(), *v))
+                .collect()
+        })
+        .collect();
     let worst = worst_of(judged_by_health.iter(), &m.health);
     run.rec.preflight_checks = rii_proto::check_required(&worst, &m.health, &m.require);
     for (k, b) in scenes_own.iter() {
-        let vals = results.iter().filter_map(|r| r.numbers.get(k).copied().flatten());
-        let w = if b.max.is_some() { vals.reduce(f64::max) } else { vals.reduce(f64::min) };
+        let vals = results
+            .iter()
+            .filter_map(|r| r.numbers.get(k).copied().flatten());
+        let w = if b.max.is_some() {
+            vals.reduce(f64::max)
+        } else {
+            vals.reduce(f64::min)
+        };
         if let Some(w) = w {
             run.rec.preflight_scene_numbers.insert(k.clone(), w);
         }
     }
     let red: Vec<&SceneResult> = results.iter().filter(|r| r.red.is_some()).collect();
     if let Some(first) = red.first() {
-        let line = format!("seed {}, {}, {}", first.scene.seed, first.scene.label, first.red.as_deref().unwrap_or(""));
+        let line = format!(
+            "seed {}, {}, {}",
+            first.scene.seed,
+            first.scene.label,
+            first.red.as_deref().unwrap_or("")
+        );
         run.rec.preflight = "red".into();
         run.rec.reason = Some(format!("pre-flight in the twin, {line}"));
-        run.step("", "preflight.red", format!("pre-flight RED on {} of {} runs — first: {line}", red.len(), results.len()));
+        run.step(
+            "",
+            "preflight.red",
+            format!(
+                "pre-flight RED on {} of {} runs — first: {line}",
+                red.len(),
+                results.len()
+            ),
+        );
         for seed in &seeds {
-            let labels: Vec<&str> = red.iter().filter(|r| r.scene.seed == *seed).map(|r| r.scene.label.as_str()).collect();
+            let labels: Vec<&str> = red
+                .iter()
+                .filter(|r| r.scene.seed == *seed)
+                .map(|r| r.scene.label.as_str())
+                .collect();
             if !labels.is_empty() {
                 run.say("", format!("  seed {seed}, red: {}", labels.join(" · ")));
             }
@@ -1150,15 +1721,40 @@ async fn preflight(run: &mut Run<'_>, opts: &RolloutOpts, m: &rii_proto::Manifes
         return Ok(false);
     }
     run.rec.preflight = "green".into();
-    let mut shown: Vec<String> = run.rec.preflight_checks.iter().filter(|c| c.value.is_some()).map(|c| format!("{} {}", c.name, c.value.unwrap())).collect();
-    shown.extend(run.rec.preflight_scene_numbers.iter().map(|(k, v)| format!("{k} {v:.3}")));
-    run.step("", "preflight.green", format!("pre-flight green on all {} runs; worst: {}", results.len(), shown.join(" · ")));
+    let mut shown: Vec<String> = run
+        .rec
+        .preflight_checks
+        .iter()
+        .filter(|c| c.value.is_some())
+        .map(|c| format!("{} {}", c.name, c.value.unwrap()))
+        .collect();
+    shown.extend(
+        run.rec
+            .preflight_scene_numbers
+            .iter()
+            .map(|(k, v)| format!("{k} {v:.3}")),
+    );
+    run.step(
+        "",
+        "preflight.green",
+        format!(
+            "pre-flight green on all {} runs; worst: {}",
+            results.len(),
+            shown.join(" · ")
+        ),
+    );
     Ok(true)
 }
 
 /// Holds a drone's health report to the project's bounds and says what it found in the record: the red
 /// checks, the libraries, the payload's note, and a `health.green` or `health.red` step. Some(why) = red.
-fn judge(run: &mut Run<'_>, d: &Device, wi: usize, report: Result<Health, String>, cfg: &rii_proto::Manifest) -> Option<String> {
+fn judge(
+    run: &mut Run<'_>,
+    d: &Device,
+    wi: usize,
+    report: Result<Health, String>,
+    cfg: &rii_proto::Manifest,
+) -> Option<String> {
     let (checks, red) = match &report {
         Ok(h) => {
             let e = evaluate(&h.numbers, &cfg.health, &cfg.require);
@@ -1171,7 +1767,17 @@ fn judge(run: &mut Run<'_>, d: &Device, wi: usize, report: Result<Health, String
     }
     if let Ok(h) = &report {
         if let Some(libs) = Health::libs_line(&h.versions) {
-            run.step(&d.name, "health.libs", format!("the payload runs on {libs}{}", h.env_prefix.as_deref().map(|p| format!(" ({p})")).unwrap_or_default()));
+            run.step(
+                &d.name,
+                "health.libs",
+                format!(
+                    "the payload runs on {libs}{}",
+                    h.env_prefix
+                        .as_deref()
+                        .map(|p| format!(" ({p})"))
+                        .unwrap_or_default()
+                ),
+            );
         }
         if let Some(note) = h.note_brief() {
             run.step(&d.name, "health.note", format!("the payload says: {note}"));
@@ -1180,22 +1786,46 @@ fn judge(run: &mut Run<'_>, d: &Device, wi: usize, report: Result<Health, String
     for c in checks.iter().filter(|c| c.verdict == Verdict::Red) {
         run.say(&d.name, c.line());
     }
-    let skipped: Vec<&str> = checks.iter().filter(|c| c.verdict == Verdict::Skipped).map(|c| c.name.as_str()).collect();
+    let skipped: Vec<&str> = checks
+        .iter()
+        .filter(|c| c.verdict == Verdict::Skipped)
+        .map(|c| c.name.as_str())
+        .collect();
     if !skipped.is_empty() {
-        run.say(&d.name, format!("skipped (the report has no such number): {}", skipped.join(", ")));
+        run.say(
+            &d.name,
+            format!(
+                "skipped (the report has no such number): {}",
+                skipped.join(", ")
+            ),
+        );
     }
     if let Some(why) = red {
         run.step(&d.name, "health.red", format!("health RED — {why}"));
         return Some(why);
     }
-    let greens: Vec<String> = checks.iter().filter(|c| c.verdict == Verdict::Green).map(|c| format!("{} {}", c.name, c.value.map(|v| v.to_string()).unwrap_or_default())).collect();
+    let greens: Vec<String> = checks
+        .iter()
+        .filter(|c| c.verdict == Verdict::Green)
+        .map(|c| {
+            format!(
+                "{} {}",
+                c.name,
+                c.value.map(|v| v.to_string()).unwrap_or_default()
+            )
+        })
+        .collect();
     run.step(
         &d.name,
         "health.green",
         format!(
             "health green after sortie {}{}: {}",
             report.as_ref().map(|h| h.sortie).unwrap_or(0),
-            if report.as_ref().is_ok_and(|h| h.stub) { " (numbers from the stub)" } else { "" },
+            if report.as_ref().is_ok_and(|h| h.stub) {
+                " (numbers from the stub)"
+            } else {
+                ""
+            },
             greens.join(" · ")
         ),
     );
@@ -1221,17 +1851,30 @@ async fn wait_docked(fleet: &Fleet, d: &Device, timeout: u64) -> Result<DeviceSt
 }
 
 /// Waits for a health report written under the new artifact.
-async fn wait_health(fleet: &Fleet, d: &Device, is_model: bool, id: &str, timeout: u64) -> Result<Health> {
+async fn wait_health(
+    fleet: &Fleet,
+    d: &Device,
+    is_model: bool,
+    id: &str,
+    timeout: u64,
+) -> Result<Health> {
     let until = Instant::now() + Duration::from_secs(timeout);
     loop {
         if let Some(h) = fleet.health(d).await? {
-            let on = if is_model { h.model.as_deref() } else { h.release.as_deref() };
+            let on = if is_model {
+                h.model.as_deref()
+            } else {
+                h.release.as_deref()
+            };
             if on == Some(id) {
                 return Ok(h);
             }
         }
         if Instant::now() > until {
-            bail!("{} sent no health report under {id} within {timeout} s", d.name);
+            bail!(
+                "{} sent no health report under {id} within {timeout} s",
+                d.name
+            );
         }
         tokio::time::sleep(Duration::from_millis(300)).await;
     }
@@ -1240,8 +1883,15 @@ async fn wait_health(fleet: &Fleet, d: &Device, is_model: bool, id: &str, timeou
 /// The sizes of the waves: what the operator asked for (`--waves`), else the manifest's, else a canary
 /// of one. Drones that the sizes do not cover form a last wave. A size of 0 is refused: dropping it
 /// quietly turned `--waves 0` into ONE wave over the whole fleet, the canary gone without a word.
-pub fn plan_waves(asked: Option<&[usize]>, manifest: Option<&[usize]>, drones: usize) -> Result<Vec<usize>> {
-    let mut waves = asked.or(manifest).map(<[usize]>::to_vec).unwrap_or_else(|| vec![1]);
+pub fn plan_waves(
+    asked: Option<&[usize]>,
+    manifest: Option<&[usize]>,
+    drones: usize,
+) -> Result<Vec<usize>> {
+    let mut waves = asked
+        .or(manifest)
+        .map(<[usize]>::to_vec)
+        .unwrap_or_else(|| vec![1]);
     if waves.is_empty() {
         bail!("no waves: name the size of at least the first one, e.g. --waves 1,3 (the canary, then the rest)");
     }
@@ -1263,7 +1913,12 @@ pub async fn rollout(fleet: &Fleet, opts: &RolloutOpts) -> Result<Record> {
     let n = list_rollouts(fleet)?.next_n();
     let rec = Record {
         n,
-        kind: if opts.model.is_some() { "model" } else { "code" }.into(),
+        kind: if opts.model.is_some() {
+            "model"
+        } else {
+            "code"
+        }
+        .into(),
         artifact: String::new(),
         project: opts.payload.display().to_string(),
         started: now(),
@@ -1283,7 +1938,16 @@ pub async fn rollout(fleet: &Fleet, opts: &RolloutOpts) -> Result<Record> {
         install_timeout_seconds: None,
         dock_timeout_seconds: None,
     };
-    let mut run = Run { fleet, rec, quiet: opts.quiet, direct: opts.direct, requires: None, held: vec![], facts: BTreeMap::new(), model: None };
+    let mut run = Run {
+        fleet,
+        rec,
+        quiet: opts.quiet,
+        direct: opts.direct,
+        requires: None,
+        held: vec![],
+        facts: BTreeMap::new(),
+        model: None,
+    };
     let ended = rollout_run(&mut run, opts).await;
     match ended {
         Ok(()) => Ok(run.rec),
@@ -1294,7 +1958,9 @@ pub async fn rollout(fleet: &Fleet, opts: &RolloutOpts) -> Result<Record> {
                 run.rec.reason = Some(format!("{e:#}"));
                 run.step("", "rollout.failed", format!("FAILED — {e:#}"));
                 if let Err(w) = run.save() {
-                    return Err(anyhow!("{e:#} (and the record rollouts/{n}.json could not be written: {w:#})"));
+                    return Err(anyhow!(
+                        "{e:#} (and the record rollouts/{n}.json could not be written: {w:#})"
+                    ));
                 }
             }
             Err(e)
@@ -1316,7 +1982,10 @@ async fn rollout_run(run: &mut Run<'_>, opts: &RolloutOpts) -> Result<()> {
     // A model is judged on what it does to the detector. The project's `require` lists what a code rollout must
     // report, and a code rollout flies no detector, so it does not name false_alarms: for a model rollout the number
     // is required too wherever the project bounds it. A canary that says nothing about false alarms is not green.
-    if is_model && cfg.health.contains_key("false_alarms") && !cfg.require.iter().any(|n| n == "false_alarms") {
+    if is_model
+        && cfg.health.contains_key("false_alarms")
+        && !cfg.require.iter().any(|n| n == "false_alarms")
+    {
         cfg.require.push("false_alarms".into());
     }
     let (bytes, id) = match &opts.model {
@@ -1344,8 +2013,24 @@ async fn rollout_run(run: &mut Run<'_>, opts: &RolloutOpts) -> Result<()> {
     run.rec.dock_timeout_seconds = cfg.dock_timeout_seconds;
     // What the release needs of a device (code only: a model does not change the environment). A
     // project that cannot be read for it is an error before anything happens.
-    run.requires = if is_model { None } else { Some(rii_proto::facts::requirements(&opts.payload, &cfg.requires.clone().unwrap_or_default(), cfg.environment.as_deref())?) }.filter(|(r, _)| !r.is_empty());
-    run.step("", "rollout.start", format!("rollout {n}: {} {id}, waves {waves:?}", if is_model { "model" } else { "code" }));
+    run.requires = if is_model {
+        None
+    } else {
+        Some(rii_proto::facts::requirements(
+            &opts.payload,
+            &cfg.requires.clone().unwrap_or_default(),
+            cfg.environment.as_deref(),
+        )?)
+    }
+    .filter(|(r, _)| !r.is_empty());
+    run.step(
+        "",
+        "rollout.start",
+        format!(
+            "rollout {n}: {} {id}, waves {waves:?}",
+            if is_model { "model" } else { "code" }
+        ),
+    );
 
     let pf = cfg.preflight.clone().unwrap_or_default();
     let mut scenario = Scenario {
@@ -1356,28 +2041,67 @@ async fn rollout_run(run: &mut Run<'_>, opts: &RolloutOpts) -> Result<()> {
         peers: String::new(),
         // Only a model rollout flies boats. A code rollout keeps the world of its pre-flight (no
         // boats), so the canary judges the code alone: one thing changes per rollout.
-        light: if is_model { opts.light.clone().or(pf.light).unwrap_or_else(|| "day".into()) } else { String::new() },
+        light: if is_model {
+            opts.light
+                .clone()
+                .or(pf.light)
+                .unwrap_or_else(|| "day".into())
+        } else {
+            String::new()
+        },
     };
 
     if is_model {
-        run.rec.preflight = "not run: a model goes straight to the canary, which flies it in the twin".into();
-        run.step("", "preflight.skipped", format!("pre-flight: none for a model; the canary flies it in the twin ({} light)", scenario.light));
+        run.rec.preflight =
+            "not run: a model goes straight to the canary, which flies it in the twin".into();
+        run.step(
+            "",
+            "preflight.skipped",
+            format!(
+                "pre-flight: none for a model; the canary flies it in the twin ({} light)",
+                scenario.light
+            ),
+        );
     } else if opts.skip_preflight {
         run.rec.preflight = "not run: --skip-preflight".into();
         run.step("", "preflight.skipped", "pre-flight: skipped on request");
     } else {
         // The candidate flies in the place of the drone that will be the canary.
-        let canary = if opts.direct { drones[0] } else { expected_canary(fleet, &drones, &id).await };
+        let canary = if opts.direct {
+            drones[0]
+        } else {
+            expected_canary(fleet, &drones, &id).await
+        };
         // An error here is returned and recorded as `failed` by `rollout`: the record does not stay `running`.
-        if !preflight(run, opts, &cfg, &scenario, canary.index.max(1) as usize, drones.len()).await? {
+        if !preflight(
+            run,
+            opts,
+            &cfg,
+            &scenario,
+            canary.index.max(1) as usize,
+            drones.len(),
+        )
+        .await?
+        {
             run.rec.verdict = "red-preflight".into();
-            run.step("", "rollout.not_started", "the rollout did not start; no device was touched");
+            run.step(
+                "",
+                "rollout.not_started",
+                "the rollout did not start; no device was touched",
+            );
             run.save()?;
             return Ok(());
         }
     }
 
-    let plan = Plan { drones: &drones, cfg: &cfg, waves: &waves, is_model, bytes: &bytes, id: &id };
+    let plan = Plan {
+        drones: &drones,
+        cfg: &cfg,
+        waves: &waves,
+        is_model,
+        bytes: &bytes,
+        id: &id,
+    };
     let outcome = waves_loop(run, &plan, &mut scenario).await;
     if let Err(e) = outcome {
         run.rec.verdict = "failed".into();
@@ -1391,10 +2115,21 @@ async fn rollout_run(run: &mut Run<'_>, opts: &RolloutOpts) -> Result<()> {
 }
 
 /// The artifact to one drone: the install command (it fetches from its hub), or with --direct the bytes.
-async fn deliver(run: &Run<'_>, d: &Device, is_model: bool, bytes: &[u8], id: &str) -> Result<DeviceState> {
+async fn deliver(
+    run: &Run<'_>,
+    d: &Device,
+    is_model: bool,
+    bytes: &[u8],
+    id: &str,
+) -> Result<DeviceState> {
     if run.direct {
         if is_model {
-            run.fleet.send_model(d, run.model.as_ref().expect("a model rollout has its model")).await
+            run.fleet
+                .send_model(
+                    d,
+                    run.model.as_ref().expect("a model rollout has its model"),
+                )
+                .await
         } else {
             run.fleet.send_release(d, bytes, id, true).await
         }
@@ -1406,8 +2141,19 @@ async fn deliver(run: &Run<'_>, d: &Device, is_model: bool, bytes: &[u8], id: &s
 /// Where the drone got the artifact from, when it fetched it: a step of the record.
 fn note_fetch(run: &mut Run<'_>, d: &Device, s: &DeviceState) {
     if let Some(f) = &s.last_fetch {
-        let skipped = if f.skipped.is_empty() { String::new() } else { format!(" — skipped: {}", f.skipped.join("; ")) };
-        run.step(&d.name, "release.fetch", format!("fetched {} from {} ({} bytes, {} ms){skipped}", f.artifact, f.hub, f.bytes, f.ms));
+        let skipped = if f.skipped.is_empty() {
+            String::new()
+        } else {
+            format!(" — skipped: {}", f.skipped.join("; "))
+        };
+        run.step(
+            &d.name,
+            "release.fetch",
+            format!(
+                "fetched {} from {} ({} bytes, {} ms){skipped}",
+                f.artifact, f.hub, f.bytes, f.ms
+            ),
+        );
     }
 }
 
@@ -1433,7 +2179,11 @@ async fn waves_loop(run: &mut Run<'_>, plan: &Plan<'_, '_>, scenario: &mut Scena
     let Plan { cfg, is_model, .. } = *plan;
     let sortie_timeout = cfg.sortie_timeout_seconds.unwrap_or(90);
     let mut touched: Vec<Touched> = Vec::new();
-    let done = if run.direct { waves_inner(run, plan, scenario, &mut touched).await } else { waves_pull(run, plan, scenario, &mut touched).await };
+    let done = if run.direct {
+        waves_inner(run, plan, scenario, &mut touched).await
+    } else {
+        waves_pull(run, plan, scenario, &mut touched).await
+    };
     let Err(e) = done else { return Ok(()) };
     // An error (a lost connection, a timeout, a refusal) in the middle of the waves must not leave a
     // mixed fleet behind: every drone the rollout may have changed goes back to what it ran before.
@@ -1441,9 +2191,25 @@ async fn waves_loop(run: &mut Run<'_>, plan: &Plan<'_, '_>, scenario: &mut Scena
         return Err(e);
     }
     let why = format!("{e:#}");
-    run.step("", "rollout.error", format!("error in the middle of the rollout — {}; rolling back the {} drone(s) already touched", why.lines().next().unwrap_or(""), touched.len()));
-    let problems = if run.direct { roll_back(run, &touched, is_model, sortie_timeout).await } else { roll_back_pull(run, &touched, is_model, cfg, scenario).await };
-    finish_rolled_back(run, &format!("error: {}", why.lines().next().unwrap_or("")), &problems);
+    run.step(
+        "",
+        "rollout.error",
+        format!(
+            "error in the middle of the rollout — {}; rolling back the {} drone(s) already touched",
+            why.lines().next().unwrap_or(""),
+            touched.len()
+        ),
+    );
+    let problems = if run.direct {
+        roll_back(run, &touched, is_model, sortie_timeout).await
+    } else {
+        roll_back_pull(run, &touched, is_model, cfg, scenario).await
+    };
+    finish_rolled_back(
+        run,
+        &format!("error: {}", why.lines().next().unwrap_or("")),
+        &problems,
+    );
     Ok(())
 }
 
@@ -1456,8 +2222,18 @@ fn finish_rolled_back(run: &mut Run<'_>, reason: &str, problems: &[String]) {
         run.step("", "rollout.stopped", "stopped; the rest was not touched");
     } else {
         run.rec.verdict = "failed".into();
-        run.rec.reason = Some(format!("{reason} — ROLLBACK INCOMPLETE: {}", problems.join("; ")));
-        run.step("", "rollout.failed", format!("FAILED — the rollback is incomplete, the fleet may be mixed: {}", problems.join("; ")));
+        run.rec.reason = Some(format!(
+            "{reason} — ROLLBACK INCOMPLETE: {}",
+            problems.join("; ")
+        ));
+        run.step(
+            "",
+            "rollout.failed",
+            format!(
+                "FAILED — the rollback is incomplete, the fleet may be mixed: {}",
+                problems.join("; ")
+            ),
+        );
     }
 }
 
@@ -1465,20 +2241,55 @@ fn finish_rolled_back(run: &mut Run<'_>, reason: &str, problems: &[String]) {
 /// a copy, and every drone is sent the bytes itself.
 async fn store_artifact(run: &mut Run<'_>, is_model: bool, bytes: &[u8], id: &str) -> Result<()> {
     let fleet = run.fleet;
-    let hubs: Vec<&Device> = fleet.devices.iter().filter(|d| d.kind == Kind::Hub).collect();
+    let hubs: Vec<&Device> = fleet
+        .devices
+        .iter()
+        .filter(|d| d.kind == Kind::Hub)
+        .collect();
     if hubs.is_empty() && !run.direct {
         bail!("the fleet has no hubs for the drones to fetch from; add a hub to the fleet file or roll out with --direct");
     }
     let mut stored = 0;
     for hub in hubs {
-        let r = if is_model { fleet.cache_model(hub, run.model.as_ref().expect("a model rollout has its model")).await } else { fleet.send_release(hub, bytes, id, false).await };
+        let r = if is_model {
+            fleet
+                .cache_model(
+                    hub,
+                    run.model.as_ref().expect("a model rollout has its model"),
+                )
+                .await
+        } else {
+            fleet.send_release(hub, bytes, id, false).await
+        };
         match r {
             Ok(s) => {
                 stored += 1;
-                let held = s.cache.map(|c| format!(" (it holds {} release(s), {} model(s), {} bytes)", c.releases, c.models, c.bytes)).unwrap_or_default();
-                run.step(&hub.name, "hub.cached", format!("{} stored in the hub's cache{held}", if is_model { "model" } else { "release" }));
+                let held = s
+                    .cache
+                    .map(|c| {
+                        format!(
+                            " (it holds {} release(s), {} model(s), {} bytes)",
+                            c.releases, c.models, c.bytes
+                        )
+                    })
+                    .unwrap_or_default();
+                run.step(
+                    &hub.name,
+                    "hub.cached",
+                    format!(
+                        "{} stored in the hub's cache{held}",
+                        if is_model { "model" } else { "release" }
+                    ),
+                );
             }
-            Err(e) => run.step(&hub.name, "hub.failed", format!("could not store the {} ({e:#}); going on without this hub", if is_model { "model" } else { "release" })),
+            Err(e) => run.step(
+                &hub.name,
+                "hub.failed",
+                format!(
+                    "could not store the {} ({e:#}); going on without this hub",
+                    if is_model { "model" } else { "release" }
+                ),
+            ),
         }
     }
     if stored == 0 && !run.direct {
@@ -1487,12 +2298,28 @@ async fn store_artifact(run: &mut Run<'_>, is_model: bool, bytes: &[u8], id: &st
     Ok(())
 }
 
-async fn waves_inner<'a>(run: &mut Run<'_>, plan: &Plan<'_, 'a>, scenario: &mut Scenario, updated: &mut Vec<Touched<'a>>) -> Result<()> {
-    let Plan { drones, cfg, waves, is_model, bytes, id } = *plan;
+async fn waves_inner<'a>(
+    run: &mut Run<'_>,
+    plan: &Plan<'_, 'a>,
+    scenario: &mut Scenario,
+    updated: &mut Vec<Touched<'a>>,
+) -> Result<()> {
+    let Plan {
+        drones,
+        cfg,
+        waves,
+        is_model,
+        bytes,
+        id,
+    } = *plan;
     let fleet = run.fleet;
     let dock_timeout = cfg.dock_timeout_seconds.unwrap_or(60);
     let sortie_timeout = cfg.sortie_timeout_seconds.unwrap_or(90);
-    let baseline = cfg.preflight.as_ref().and_then(|p| p.baseline.clone()).unwrap_or_default();
+    let baseline = cfg
+        .preflight
+        .as_ref()
+        .and_then(|p| p.baseline.clone())
+        .unwrap_or_default();
 
     // The compatibility gate, as on the pull path: before the artifact is stored or any drone is touched.
     let eligible = match gate::apply(run, drones).await {
@@ -1503,7 +2330,11 @@ async fn waves_inner<'a>(run: &mut Run<'_>, plan: &Plan<'_, 'a>, scenario: &mut 
     let mut has_old = false;
     for d in drones {
         if let Ok(st) = run.fleet.state(d).await {
-            has_old |= if is_model { st.model.is_some() } else { st.release.is_some() };
+            has_old |= if is_model {
+                st.model.is_some()
+            } else {
+                st.release.is_some()
+            };
         }
     }
     let resolved = resolve_relative(run, cfg, drones, is_model, id, has_old).await?;
@@ -1519,13 +2350,29 @@ async fn waves_inner<'a>(run: &mut Run<'_>, plan: &Plan<'_, 'a>, scenario: &mut 
         if wave.is_empty() {
             break;
         }
-        run.step("", "wave.start", format!("wave {} of {}: {}", wi + 1, waves.len(), wave.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(", ")));
+        run.step(
+            "",
+            "wave.start",
+            format!(
+                "wave {} of {}: {}",
+                wi + 1,
+                waves.len(),
+                wave.iter()
+                    .map(|d| d.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        );
         if wi == 0 {
             run.rec.canary = wave.first().map(|d| d.name.clone());
         }
         for d in &wave {
             let before = wait_docked(fleet, d, dock_timeout).await?;
-            let t = Touched { d, release: before.release.clone(), model: before.model.clone() };
+            let t = Touched {
+                d,
+                release: before.release.clone(),
+                model: before.model.clone(),
+            };
             if is_model {
                 // The weather and the light the model is judged in; the peers fly what they fly.
                 scenario.peers = String::new();
@@ -1535,38 +2382,69 @@ async fn waves_inner<'a>(run: &mut Run<'_>, plan: &Plan<'_, 'a>, scenario: &mut 
                 match deliver(run, d, true, bytes, id).await {
                     Ok(s) => {
                         note_fetch(run, d, &s);
-                        run.step(&d.name, "device.updated", format!("on the pad → model {id}"));
+                        run.step(
+                            &d.name,
+                            "device.updated",
+                            format!("on the pad → model {id}"),
+                        );
                     }
                     Err(e) => {
                         // The drone's ground checks (the model's manifest, its files, its compatibility with the payload) said no.
                         let why = format!("the update was refused: {e:#}");
-                        run.step(&d.name, "device.refused", format!("update RED — {}", why.lines().next().unwrap_or("")));
+                        run.step(
+                            &d.name,
+                            "device.refused",
+                            format!("update RED — {}", why.lines().next().unwrap_or("")),
+                        );
                         let problems = roll_back(run, updated, is_model, sortie_timeout).await;
-                        finish_rolled_back(run, &format!("{} (wave {}): {}", d.name, wi + 1, refusal_reason(&why)), &problems);
+                        finish_rolled_back(
+                            run,
+                            &format!("{} (wave {}): {}", d.name, wi + 1, refusal_reason(&why)),
+                            &problems,
+                        );
                         return Ok(());
                     }
                 }
             } else {
                 // The stub needs to know what its peers fly: the baseline while it is the canary.
-                scenario.peers = if wi == 0 { baseline.clone() } else { String::new() };
+                scenario.peers = if wi == 0 {
+                    baseline.clone()
+                } else {
+                    String::new()
+                };
                 fleet.put_scenario(d, scenario).await?;
                 updated.push(t);
                 match deliver(run, d, false, bytes, id).await {
                     Ok(s) => {
                         note_fetch(run, d, &s);
-                        run.step(&d.name, "device.updated", format!("on the pad → release {id} started (environment: {})", s.env.unwrap_or_default()));
+                        run.step(
+                            &d.name,
+                            "device.updated",
+                            format!(
+                                "on the pad → release {id} started (environment: {})",
+                                s.env.unwrap_or_default()
+                            ),
+                        );
                     }
                     Err(e) => {
                         // A refused update is as red as a bad sortie. The agent keeps the old payload
                         // running when the environment is refused; if it switched anyway, it goes back
                         // too (rolling back a drone that never left is a no-op).
                         let why = format!("the update was refused: {e:#}");
-                        run.step(&d.name, "device.refused", format!("update RED — {}", why.lines().next().unwrap_or("")));
+                        run.step(
+                            &d.name,
+                            "device.refused",
+                            format!("update RED — {}", why.lines().next().unwrap_or("")),
+                        );
                         for l in why.lines().skip(1) {
                             run.say(&d.name, format!("  {l}"));
                         }
                         let problems = roll_back(run, updated, is_model, sortie_timeout).await;
-                        finish_rolled_back(run, &format!("{} (wave {}): {}", d.name, wi + 1, refusal_reason(&why)), &problems);
+                        finish_rolled_back(
+                            run,
+                            &format!("{} (wave {}): {}", d.name, wi + 1, refusal_reason(&why)),
+                            &problems,
+                        );
                         return Ok(());
                     }
                 }
@@ -1574,10 +2452,16 @@ async fn waves_inner<'a>(run: &mut Run<'_>, plan: &Plan<'_, 'a>, scenario: &mut 
         }
         // One sortie of every drone of the wave under the new artifact, then its numbers.
         for d in &wave {
-            let report = wait_health(fleet, d, is_model, id, sortie_timeout).await.map_err(|e| format!("{e:#}"));
+            let report = wait_health(fleet, d, is_model, id, sortie_timeout)
+                .await
+                .map_err(|e| format!("{e:#}"));
             if let Some(why) = judge(run, d, wi, report, cfg) {
                 let problems = roll_back(run, updated, is_model, sortie_timeout).await;
-                finish_rolled_back(run, &format!("{} (wave {}): {why}", d.name, wi + 1), &problems);
+                finish_rolled_back(
+                    run,
+                    &format!("{} (wave {}): {why}", d.name, wi + 1),
+                    &problems,
+                );
                 return Ok(());
             }
         }
@@ -1590,12 +2474,25 @@ async fn waves_inner<'a>(run: &mut Run<'_>, plan: &Plan<'_, 'a>, scenario: &mut 
     }
     if run.held.is_empty() {
         run.rec.verdict = "green".into();
-        run.step("", "rollout.green", "rollout green: the whole fleet is on the new artifact");
+        run.step(
+            "",
+            "rollout.green",
+            "rollout green: the whole fleet is on the new artifact",
+        );
     } else {
-        let held = run.held.iter().map(|(d, w)| format!("{d}: {w}")).collect::<Vec<_>>().join(" | ");
+        let held = run
+            .held
+            .iter()
+            .map(|(d, w)| format!("{d}: {w}"))
+            .collect::<Vec<_>>()
+            .join(" | ");
         run.rec.verdict = "partial".into();
         run.rec.reason = Some(format!("every drone that may run it is green; HELD, will not be updated until the device or the release changes: {held}"));
-        run.step("", "rollout.partial", format!("rollout PARTIAL: HELD: {held}"));
+        run.step(
+            "",
+            "rollout.partial",
+            format!("rollout PARTIAL: HELD: {held}"),
+        );
     }
     Ok(())
 }
@@ -1604,7 +2501,9 @@ async fn waves_inner<'a>(run: &mut Run<'_>, plan: &Plan<'_, 'a>, scenario: &mut 
 
 /// The longest a drone may report `installing`: its own limit on `pixi`, and a margin for the fetch.
 fn install_limit(cfg: &rii_proto::Manifest) -> u64 {
-    cfg.install_timeout_seconds.unwrap_or(rii_proto::INSTALL_TIMEOUT_SECONDS).saturating_add(60)
+    cfg.install_timeout_seconds
+        .unwrap_or(rii_proto::INSTALL_TIMEOUT_SECONDS)
+        .saturating_add(60)
 }
 
 /// The first line of a drone's refusal, for the verdict's reason. A refusal on compatibility says so in the words that tell it from a red
@@ -1649,8 +2548,19 @@ struct Waits {
 /// looks for. A device can call the generation converged while `ok` still fails (it is on the release, but
 /// its payload does not run, so there is no health report): the timeout then says that `awaited` was not
 /// seen, not that the device "did not converge".
-async fn wait_reached(fleet: &Fleet, d: &Device, generation: u64, waits: Waits, awaited: &str, ok: impl Fn(&Report) -> bool) -> Reached {
-    let Waits { timeout, dock_wait, install_limit } = waits;
+async fn wait_reached(
+    fleet: &Fleet,
+    d: &Device,
+    generation: u64,
+    waits: Waits,
+    awaited: &str,
+    ok: impl Fn(&Report) -> bool,
+) -> Reached {
+    let Waits {
+        timeout,
+        dock_wait,
+        install_limit,
+    } = waits;
     let t0 = Instant::now();
     let mut docked_and_fresh = false;
     // The device said "converged" for this generation, and `ok` did not hold for that report.
@@ -1665,7 +2575,11 @@ async fn wait_reached(fleet: &Fleet, d: &Device, generation: u64, waits: Waits, 
             docked_and_fresh |= fresh && (r.docked || !r.running);
             busy = fresh && r.state == "installing";
             let health = match &r.health {
-                Some(h) => format!("health report from release {}, model {}", h.release.as_deref().unwrap_or("—"), h.model.as_deref().unwrap_or("none")),
+                Some(h) => format!(
+                    "health report from release {}, model {}",
+                    h.release.as_deref().unwrap_or("—"),
+                    h.model.as_deref().unwrap_or("none")
+                ),
                 None => "no health report from what it runs".to_string(),
             };
             last = format!(
@@ -1682,7 +2596,9 @@ async fn wait_reached(fleet: &Fleet, d: &Device, generation: u64, waits: Waits, 
             if r.generation >= generation {
                 match r.state.as_str() {
                     "refused" => return Reached::Refused(r.reason.unwrap_or_default()),
-                    "self-rollback" => return Reached::SelfRolledBack(r.reason.unwrap_or_default()),
+                    "self-rollback" => {
+                        return Reached::SelfRolledBack(r.reason.unwrap_or_default())
+                    }
                     "held" => return Reached::Held(r.reason.unwrap_or_default()),
                     "converged" if ok(&r) => return Reached::Done(Box::new(r)),
                     _ => {}
@@ -1696,7 +2612,10 @@ async fn wait_reached(fleet: &Fleet, d: &Device, generation: u64, waits: Waits, 
         }
         let waited = t0.elapsed().saturating_sub(installing);
         if installing >= Duration::from_secs(install_limit) {
-            return Reached::TimedOut(format!("{} was still installing after {install_limit} s — {last}", d.name));
+            return Reached::TimedOut(format!(
+                "{} was still installing after {install_limit} s — {last}",
+                d.name
+            ));
         }
         if !docked_and_fresh && waited >= Duration::from_secs(dock_wait) {
             return Reached::Deferred(format!("it did not dock within {dock_wait} s ({last})"));
@@ -1705,7 +2624,10 @@ async fn wait_reached(fleet: &Fleet, d: &Device, generation: u64, waits: Waits, 
             return Reached::TimedOut(if converged_without {
                 format!("{} reports generation {generation} as converged, but {awaited} was not seen within {timeout} s — {last}", d.name)
             } else {
-                format!("{} did not converge on generation {generation} within {timeout} s — {last}", d.name)
+                format!(
+                    "{} did not converge on generation {generation} within {timeout} s — {last}",
+                    d.name
+                )
             });
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
@@ -1720,22 +2642,55 @@ async fn baseline_of(fleet: &Fleet, d: &Device) -> Result<(Option<String>, Optio
     loop {
         let (des, _) = fleet.desired_of(&d.name).await;
         let rep = fleet.report_of(&d.name).await;
-        let release = des.as_ref().and_then(|x| x.release.clone()).or_else(|| rep.as_ref().and_then(|r| r.release.clone()));
+        let release = des
+            .as_ref()
+            .and_then(|x| x.release.clone())
+            .or_else(|| rep.as_ref().and_then(|r| r.release.clone()));
         if release.is_some() {
-            let model = des.as_ref().and_then(|x| x.model.clone()).or_else(|| rep.as_ref().and_then(|r| r.model.clone()));
+            let model = des
+                .as_ref()
+                .and_then(|x| x.model.clone())
+                .or_else(|| rep.as_ref().and_then(|r| r.model.clone()));
             // The way back is written with the whole hash of what the drone runs: from the operator's record or the
             // device's own report. An id that the rollout's own artifact shares with another archive stops it here.
-            let sha_of = |id: &Option<String>, d_id: Option<&String>, d_sha: Option<&String>, r_id: Option<&String>, r_sha: Option<&String>| -> Option<String> {
+            let sha_of = |id: &Option<String>,
+                          d_id: Option<&String>,
+                          d_sha: Option<&String>,
+                          r_id: Option<&String>,
+                          r_sha: Option<&String>|
+             -> Option<String> {
                 let id = id.as_ref()?;
-                if d_id == Some(id) { d_sha.cloned() } else if r_id == Some(id) { r_sha.cloned() } else { None }
+                if d_id == Some(id) {
+                    d_sha.cloned()
+                } else if r_id == Some(id) {
+                    r_sha.cloned()
+                } else {
+                    None
+                }
             };
-            let rs = sha_of(&release, des.as_ref().and_then(|x| x.release.as_ref()), des.as_ref().and_then(|x| x.release_sha256.as_ref()), rep.as_ref().and_then(|r| r.release.as_ref()), rep.as_ref().and_then(|r| r.release_sha256.as_ref()));
+            let rs = sha_of(
+                &release,
+                des.as_ref().and_then(|x| x.release.as_ref()),
+                des.as_ref().and_then(|x| x.release_sha256.as_ref()),
+                rep.as_ref().and_then(|r| r.release.as_ref()),
+                rep.as_ref().and_then(|r| r.release_sha256.as_ref()),
+            );
             if let (Some(id), Some(sha)) = (&release, rs) {
-                fleet.pin(id, &sha).with_context(|| format!("{}: the release it runs", d.name))?;
+                fleet
+                    .pin(id, &sha)
+                    .with_context(|| format!("{}: the release it runs", d.name))?;
             }
-            let ms = sha_of(&model, des.as_ref().and_then(|x| x.model.as_ref()), des.as_ref().and_then(|x| x.model_sha256.as_ref()), rep.as_ref().and_then(|r| r.model.as_ref()), rep.as_ref().and_then(|r| r.model_sha256.as_ref()));
+            let ms = sha_of(
+                &model,
+                des.as_ref().and_then(|x| x.model.as_ref()),
+                des.as_ref().and_then(|x| x.model_sha256.as_ref()),
+                rep.as_ref().and_then(|r| r.model.as_ref()),
+                rep.as_ref().and_then(|r| r.model_sha256.as_ref()),
+            );
             if let (Some(id), Some(sha)) = (&model, ms) {
-                fleet.pin(id, &sha).with_context(|| format!("{}: the model it runs", d.name))?;
+                fleet
+                    .pin(id, &sha)
+                    .with_context(|| format!("{}: the model it runs", d.name))?;
             }
             return Ok((release, model));
         }
@@ -1755,14 +2710,31 @@ async fn baseline_of(fleet: &Fleet, d: &Device) -> Result<(Option<String>, Optio
 /// agent says "already on the desired release and model" and keeps the payload running, so the health it reports is
 /// from a sortie flown before this rollout's scenario. A model rollout reads that health as the new model's, and a
 /// number the old scenario did not fly (false alarms, in a code rollout's world with no boats) is missing from it.
-async fn already_runs(fleet: &Fleet, d: &Device, is_model: bool, id: &str, before: &(Option<String>, Option<String>)) -> bool {
-    let Some(r) = fleet.report_of(&d.name).await else { return false };
+async fn already_runs(
+    fleet: &Fleet,
+    d: &Device,
+    is_model: bool,
+    id: &str,
+    before: &(Option<String>, Option<String>),
+) -> bool {
+    let Some(r) = fleet.report_of(&d.name).await else {
+        return false;
+    };
     let fresh = now() - r.at <= fleet.presence_window as f64;
     let artifact = if is_model { &before.1 } else { &before.0 };
     // The whole hash too: another archive with the same 16 characters is not the same release.
-    let sha = if is_model { &r.model_sha256 } else { &r.release_sha256 };
+    let sha = if is_model {
+        &r.model_sha256
+    } else {
+        &r.release_sha256
+    };
     let same = fleet.pinned(id).is_none_or(|p| sha.as_ref() == Some(&p));
-    fresh && matches!(r.state.as_str(), "converged" | "idle") && r.release == before.0 && r.model == before.1 && artifact.as_deref() == Some(id) && same
+    fresh
+        && matches!(r.state.as_str(), "converged" | "idle")
+        && r.release == before.0
+        && r.model == before.1
+        && artifact.as_deref() == Some(id)
+        && same
 }
 
 /// The canary of a code rollout through the hubs, before anything is written: the first drone that does not
@@ -1771,8 +2743,12 @@ async fn expected_canary<'a>(fleet: &Fleet, drones: &[&'a Device], id: &str) -> 
     let (desired, reports) = fleet.pull_view().await;
     for d in drones {
         let (des, rep) = (desired.get(&d.name), reports.get(&d.name));
-        let release = des.and_then(|x| x.release.clone()).or_else(|| rep.and_then(|r| r.release.clone()));
-        let model = des.and_then(|x| x.model.clone()).or_else(|| rep.and_then(|r| r.model.clone()));
+        let release = des
+            .and_then(|x| x.release.clone())
+            .or_else(|| rep.and_then(|r| r.release.clone()));
+        let model = des
+            .and_then(|x| x.model.clone())
+            .or_else(|| rep.and_then(|r| r.model.clone()));
         if !already_runs(fleet, d, false, id, &(release, model)).await {
             return d;
         }
@@ -1793,7 +2769,14 @@ fn measures_latency(cfg: &rii_proto::Manifest) -> bool {
 /// stricter of it and the bound's own `max` is what the canary and the drones' own gate are held to. With no reading
 /// (the old release does not report the number, as when the fleet ran a brain before the first perception release)
 /// there is nothing to be relative to: only the bound's own `max` applies, and the record says so.
-async fn resolve_relative(run: &mut Run<'_>, cfg: &rii_proto::Manifest, old: &[&Device], is_model: bool, id: &str, has_old: bool) -> Result<rii_proto::Manifest> {
+async fn resolve_relative(
+    run: &mut Run<'_>,
+    cfg: &rii_proto::Manifest,
+    old: &[&Device],
+    is_model: bool,
+    id: &str,
+    has_old: bool,
+) -> Result<rii_proto::Manifest> {
     let mut out = cfg.clone();
     if cfg.relative.iter().all(|(n, _)| !cfg.require.contains(n)) {
         return Ok(out);
@@ -1838,22 +2821,51 @@ async fn resolve_relative(run: &mut Run<'_>, cfg: &rii_proto::Manifest, old: &[&
     if seen.is_empty() && !old.is_empty() {
         bail!("no baseline for the relative bound: the drones run an old release, but none of {} reported its health within {} s, so the relative limit could not be made; nothing was changed", old.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(", "), WAIT.as_secs());
     }
-    let left_out: Vec<&str> = old.iter().filter(|d| !seen.iter().any(|(n, _)| *n == d.name)).map(|d| d.name.as_str()).collect();
+    let left_out: Vec<&str> = old
+        .iter()
+        .filter(|d| !seen.iter().any(|(n, _)| *n == d.name))
+        .map(|d| d.name.as_str())
+        .collect();
     if !left_out.is_empty() {
-        run.step("", "health.relative", format!("left out of the baseline (no health within {} s): {}", WAIT.as_secs(), left_out.join(", ")));
+        run.step(
+            "",
+            "health.relative",
+            format!(
+                "left out of the baseline (no health within {} s): {}",
+                WAIT.as_secs(),
+                left_out.join(", ")
+            ),
+        );
     }
     for (name, rel) in cfg.relative.iter().filter(|(n, _)| cfg.require.contains(n)) {
         let mut v: Vec<(String, f64)> = seen
             .iter()
-            .filter(|(_, h)| if is_model { h.model.as_deref() != Some(id) } else { h.release.as_deref() != Some(id) })
-            .filter_map(|(d, h)| h.numbers.get(name).copied().flatten().filter(|x| x.is_finite() && *x > 0.0 && *x >= rel.min_baseline.unwrap_or(0.0)).map(|x| (d.clone(), x)))
+            .filter(|(_, h)| {
+                if is_model {
+                    h.model.as_deref() != Some(id)
+                } else {
+                    h.release.as_deref() != Some(id)
+                }
+            })
+            .filter_map(|(d, h)| {
+                h.numbers
+                    .get(name)
+                    .copied()
+                    .flatten()
+                    .filter(|x| x.is_finite() && *x > 0.0 && *x >= rel.min_baseline.unwrap_or(0.0))
+                    .map(|x| (d.clone(), x))
+            })
             .collect();
         if v.is_empty() {
             run.step("", "health.relative", format!("{name}: no baseline: the relative bound was not applied (no drone on the old release reports it{}); only the bound's own max applies", rel.min_baseline.map(|m| format!(" at {m} or more")).unwrap_or_default()));
             continue;
         }
         v.sort_by(|a, b| a.1.total_cmp(&b.1));
-        let median = if v.len() % 2 == 1 { v[v.len() / 2].1 } else { (v[v.len() / 2 - 1].1 + v[v.len() / 2].1) / 2.0 };
+        let median = if v.len() % 2 == 1 {
+            v[v.len() / 2].1
+        } else {
+            (v[v.len() / 2 - 1].1 + v[v.len() / 2].1) / 2.0
+        };
         let limit = rel.max_ratio * median;
         let b = out.health.entry(name.clone()).or_default();
         b.max = Some(b.max.map_or(limit, |m| m.min(limit)));
@@ -1871,10 +2883,18 @@ async fn snapshot(run: &mut Run<'_>, drones: &[&Device]) {
     let until = Instant::now() + Duration::from_secs(10);
     let (desired, reports) = loop {
         let view = run.fleet.pull_view().await;
-        let behind = drones.iter().any(|d| match (view.0.get(&d.name), view.1.get(&d.name)) {
-            (Some(des), Some(rep)) => rep.docked && (rep.generation < des.generation || rep.state == "pending" || rep.state == "installing" || rep.state == "settling"),
-            _ => false,
-        });
+        let behind = drones
+            .iter()
+            .any(|d| match (view.0.get(&d.name), view.1.get(&d.name)) {
+                (Some(des), Some(rep)) => {
+                    rep.docked
+                        && (rep.generation < des.generation
+                            || rep.state == "pending"
+                            || rep.state == "installing"
+                            || rep.state == "settling")
+                }
+                _ => false,
+            });
         if !behind || Instant::now() > until {
             break view;
         }
@@ -1891,11 +2911,17 @@ async fn snapshot(run: &mut Run<'_>, drones: &[&Device]) {
                 desired_model: des.and_then(|x| x.model.clone()),
                 actual_release: rep.and_then(|r| r.release.clone()),
                 actual_model: rep.and_then(|r| r.model.clone()),
-                state: rep.map(|r| r.state.clone()).unwrap_or_else(|| "no report".into()),
+                state: rep
+                    .map(|r| r.state.clone())
+                    .unwrap_or_else(|| "no report".into()),
                 reason: rep.and_then(|r| r.reason.clone()),
                 last_seen: rep.map(|r| r.at).unwrap_or(0.0),
                 fetched_from: rep.and_then(|r| r.fetched.as_ref().map(|f| f.hub.clone())),
-                held: run.held.iter().find(|(n, _)| *n == d.name).map(|(_, why)| why.clone()),
+                held: run
+                    .held
+                    .iter()
+                    .find(|(n, _)| *n == d.name)
+                    .map(|(_, why)| why.clone()),
             }
         })
         .collect();
@@ -1903,15 +2929,45 @@ async fn snapshot(run: &mut Run<'_>, drones: &[&Device]) {
 
 /// Writes one drone's desired state to the hubs and notes it in the record.
 #[allow(clippy::too_many_arguments)] // one field of a `Desired` per argument; every call site names them all, a struct would only repeat `Desired`
-async fn write_one(run: &mut Run<'_>, d: &Device, release: Option<String>, model: Option<String>, wave: usize, scenario: Option<Scenario>, gate: Option<Gate>, requires: Option<rii_proto::Requires>, note: String) -> Result<Desired> {
-    let want = Desired { device: d.name.clone(), release, model, rollout: run.rec.n, wave: wave as u32, scenario, gate, requires, note, ..Default::default() };
+async fn write_one(
+    run: &mut Run<'_>,
+    d: &Device,
+    release: Option<String>,
+    model: Option<String>,
+    wave: usize,
+    scenario: Option<Scenario>,
+    gate: Option<Gate>,
+    requires: Option<rii_proto::Requires>,
+    note: String,
+) -> Result<Desired> {
+    let want = Desired {
+        device: d.name.clone(),
+        release,
+        model,
+        rollout: run.rec.n,
+        wave: wave as u32,
+        scenario,
+        gate,
+        requires,
+        note,
+        ..Default::default()
+    };
     let (rec, failed) = run.fleet.write_desired(want).await?;
     let hubs = run.fleet.hubs().len() - failed.len();
-    let lag = if failed.is_empty() { String::new() } else { format!(" — NOT written to: {}", failed.join("; ")) };
+    let lag = if failed.is_empty() {
+        String::new()
+    } else {
+        format!(" — NOT written to: {}", failed.join("; "))
+    };
     run.step(
         &d.name,
         "release.desired",
-        format!("desired generation {} written to {hubs} hub(s): release {}, model {}{lag}", rec.generation, rec.release.as_deref().unwrap_or("—"), rec.model.as_deref().unwrap_or("—")),
+        format!(
+            "desired generation {} written to {hubs} hub(s): release {}, model {}{lag}",
+            rec.generation,
+            rec.release.as_deref().unwrap_or("—"),
+            rec.model.as_deref().unwrap_or("—")
+        ),
     );
     Ok(rec)
 }
@@ -1919,12 +2975,28 @@ async fn write_one(run: &mut Run<'_>, d: &Device, release: Option<String>, model
 /// The waves, with the desired state on the hubs instead of commands to the drones: for each drone of
 /// a wave write its desired record, then watch its report on the hubs and hold it to the gate. The CLI
 /// opens no connection to a drone. A drone that is away is deferred, not failed (see `wait_reached`).
-async fn waves_pull<'a>(run: &mut Run<'_>, plan: &Plan<'_, 'a>, scenario: &mut Scenario, touched: &mut Vec<Touched<'a>>) -> Result<()> {
-    let Plan { drones: all_drones, cfg, waves, is_model, bytes, id } = *plan;
+async fn waves_pull<'a>(
+    run: &mut Run<'_>,
+    plan: &Plan<'_, 'a>,
+    scenario: &mut Scenario,
+    touched: &mut Vec<Touched<'a>>,
+) -> Result<()> {
+    let Plan {
+        drones: all_drones,
+        cfg,
+        waves,
+        is_model,
+        bytes,
+        id,
+    } = *plan;
     let fleet = run.fleet;
     let dock_wait = cfg.dock_timeout_seconds.unwrap_or(60);
     let sortie_timeout = cfg.sortie_timeout_seconds.unwrap_or(90);
-    let baseline = cfg.preflight.as_ref().and_then(|p| p.baseline.clone()).unwrap_or_default();
+    let baseline = cfg
+        .preflight
+        .as_ref()
+        .and_then(|p| p.baseline.clone())
+        .unwrap_or_default();
     // The drone judges itself too: if no report of the new payload comes within twice the sortie timeout
     // (the CLI gives up at one), it goes back by itself, even if nobody is watching any more.
     let serial = measures_latency(cfg);
@@ -1957,10 +3029,20 @@ async fn waves_pull<'a>(run: &mut Run<'_>, plan: &Plan<'_, 'a>, scenario: &mut S
     }
     let nothing_to_do = todo.is_empty() && !drones.is_empty();
     let drones: &[&'a Device] = &todo;
-    let has_old = drones.iter().any(|d| if is_model { before[&d.name].1.is_some() } else { before[&d.name].0.is_some() });
+    let has_old = drones.iter().any(|d| {
+        if is_model {
+            before[&d.name].1.is_some()
+        } else {
+            before[&d.name].0.is_some()
+        }
+    });
     let resolved = resolve_relative(run, cfg, drones, is_model, id, has_old).await?;
     let cfg = &resolved;
-    let gate = Gate { bounds: cfg.health.clone(), require: cfg.require.clone(), settle_seconds: Some(sortie_timeout.saturating_mul(2)) };
+    let gate = Gate {
+        bounds: cfg.health.clone(),
+        require: cfg.require.clone(),
+        settle_seconds: Some(sortie_timeout.saturating_mul(2)),
+    };
     let mut deferred: Vec<String> = Vec::new();
     let mut queue = drones.iter().copied();
     for (wi, size) in waves.iter().enumerate() {
@@ -1968,7 +3050,24 @@ async fn waves_pull<'a>(run: &mut Run<'_>, plan: &Plan<'_, 'a>, scenario: &mut S
         if wave.is_empty() {
             break;
         }
-        run.step("", "wave.start", format!("wave {} of {}: {}{}", wi + 1, waves.len(), wave.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(", "), if serial { " (one device at a time: its health is a timing)" } else { "" }));
+        run.step(
+            "",
+            "wave.start",
+            format!(
+                "wave {} of {}: {}{}",
+                wi + 1,
+                waves.len(),
+                wave.iter()
+                    .map(|d| d.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                if serial {
+                    " (one device at a time: its health is a timing)"
+                } else {
+                    ""
+                }
+            ),
+        );
         if wi == 0 {
             run.rec.canary = wave.first().map(|d| d.name.clone());
         }
@@ -1978,47 +3077,143 @@ async fn waves_pull<'a>(run: &mut Run<'_>, plan: &Plan<'_, 'a>, scenario: &mut S
         for (k, d) in wave.iter().enumerate() {
             let (rel0, mod0) = before[&d.name].clone();
             // The stub needs to know what its peers fly (the baseline, while it is the canary) and the light.
-            scenario.peers = if is_model || wi != 0 { String::new() } else { baseline.clone() };
+            scenario.peers = if is_model || wi != 0 {
+                String::new()
+            } else {
+                baseline.clone()
+            };
             // From the moment the record is written the drone may change; it is in `touched` from then on. That
             // includes a write that failed after one hub kept the record: the drones that read that hub act on it.
-            let written = write_one(run, d, if is_model { rel0.clone() } else { Some(id.to_string()) }, if is_model { Some(id.to_string()) } else { mod0.clone() }, wi + 1, Some(scenario.clone()), Some(gate.clone()), run.requires.as_ref().map(|r| r.0.for_facts(run.facts.get(&d.name))), format!("rollout {}: {kind} {id}", run.rec.n)).await;
+            let written = write_one(
+                run,
+                d,
+                if is_model {
+                    rel0.clone()
+                } else {
+                    Some(id.to_string())
+                },
+                if is_model {
+                    Some(id.to_string())
+                } else {
+                    mod0.clone()
+                },
+                wi + 1,
+                Some(scenario.clone()),
+                Some(gate.clone()),
+                run.requires
+                    .as_ref()
+                    .map(|r| r.0.for_facts(run.facts.get(&d.name))),
+                format!("rollout {}: {kind} {id}", run.rec.n),
+            )
+            .await;
             let rec = match written {
                 Ok(rec) => rec,
                 Err(e) => {
                     if let Some(m) = e.downcast_ref::<MayBeWritten>() {
                         run.step(&d.name, "release.desired_partial", format!("the desired state may be on {} although the write failed; the drone is counted as touched and goes back", m.hubs.join(", ")));
-                        touched.push(Touched { d, release: rel0, model: mod0 });
+                        touched.push(Touched {
+                            d,
+                            release: rel0,
+                            model: mod0,
+                        });
                     }
                     return Err(e);
                 }
             };
-            touched.push(Touched { d, release: rel0, model: mod0 });
+            touched.push(Touched {
+                d,
+                release: rel0,
+                model: mod0,
+            });
             pending.push((d, rec));
             if serial || k + 1 == wave.len() {
                 for (d, rec) in std::mem::take(&mut pending) {
                     let want = id.to_string();
-                    let awaited = if is_model { format!("a health report under model {want}") } else { format!("a health report from release {want}") };
-                    let reached = wait_reached(fleet, d, rec.generation, Waits { timeout: sortie_timeout, dock_wait, install_limit }, &awaited, |r| r.health.as_ref().is_some_and(|h| if is_model { h.model.as_deref() == Some(want.as_str()) } else { h.release.as_deref() == Some(want.as_str()) })).await;
+                    let awaited = if is_model {
+                        format!("a health report under model {want}")
+                    } else {
+                        format!("a health report from release {want}")
+                    };
+                    let reached = wait_reached(
+                        fleet,
+                        d,
+                        rec.generation,
+                        Waits {
+                            timeout: sortie_timeout,
+                            dock_wait,
+                            install_limit,
+                        },
+                        &awaited,
+                        |r| {
+                            r.health.as_ref().is_some_and(|h| {
+                                if is_model {
+                                    h.model.as_deref() == Some(want.as_str())
+                                } else {
+                                    h.release.as_deref() == Some(want.as_str())
+                                }
+                            })
+                        },
+                    )
+                    .await;
                     let report = match reached {
                         Reached::Done(r) => {
                             if let Some(f) = &r.fetched {
-                                let skipped = if f.skipped.is_empty() { String::new() } else { format!(" — skipped: {}", f.skipped.join("; ")) };
-                                run.step(&d.name, "release.fetch", format!("fetched {} from {} ({} bytes, {} ms){skipped}", f.artifact, f.hub, f.bytes, f.ms));
+                                let skipped = if f.skipped.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(" — skipped: {}", f.skipped.join("; "))
+                                };
+                                run.step(
+                                    &d.name,
+                                    "release.fetch",
+                                    format!(
+                                        "fetched {} from {} ({} bytes, {} ms){skipped}",
+                                        f.artifact, f.hub, f.bytes, f.ms
+                                    ),
+                                );
                             }
-                            run.step(&d.name, "device.updated", format!("reconciled on the pad → {kind} {id} (generation {})", rec.generation));
+                            run.step(
+                                &d.name,
+                                "device.updated",
+                                format!(
+                                    "reconciled on the pad → {kind} {id} (generation {})",
+                                    rec.generation
+                                ),
+                            );
                             Ok(r.health.clone().unwrap_or_default())
                         }
                         Reached::Refused(why) => {
-                            run.step(&d.name, "device.refused", format!("update RED — the drone refused it: {}", why.lines().next().unwrap_or("")));
+                            run.step(
+                                &d.name,
+                                "device.refused",
+                                format!(
+                                    "update RED — the drone refused it: {}",
+                                    why.lines().next().unwrap_or("")
+                                ),
+                            );
                             for l in why.lines().skip(1) {
                                 run.say(&d.name, format!("  {l}"));
                             }
-                            let problems = roll_back_pull(run, touched, is_model, cfg, scenario).await;
-                            finish_rolled_back(run, &format!("{} (wave {}): the update was refused: {}", d.name, wi + 1, refusal_reason(&why)), &problems);
+                            let problems =
+                                roll_back_pull(run, touched, is_model, cfg, scenario).await;
+                            finish_rolled_back(
+                                run,
+                                &format!(
+                                    "{} (wave {}): the update was refused: {}",
+                                    d.name,
+                                    wi + 1,
+                                    refusal_reason(&why)
+                                ),
+                                &problems,
+                            );
                             return Ok(());
                         }
                         Reached::SelfRolledBack(why) => {
-                            run.step(&d.name, "rollback.self", format!("the drone judged itself and went back on its own: {why}"));
+                            run.step(
+                                &d.name,
+                                "rollback.self",
+                                format!("the drone judged itself and went back on its own: {why}"),
+                            );
                             Err(why)
                         }
                         Reached::TimedOut(why) => Err(why),
@@ -2034,7 +3229,10 @@ async fn waves_pull<'a>(run: &mut Run<'_>, plan: &Plan<'_, 'a>, scenario: &mut S
                         Reached::Deferred(why) => {
                             if wi == 0 && run.rec.canary.as_deref() == Some(d.name.as_str()) {
                                 // The canary is the gate: with no report from it there is nothing to judge.
-                                bail!("the canary {} is not on the pad and gave no report: {why}", d.name);
+                                bail!(
+                                    "the canary {} is not on the pad and gave no report: {why}",
+                                    d.name
+                                );
                             }
                             run.step(&d.name, "device.deferred", format!("not gated: {why}; the desired state (generation {}) waits for it on the hubs", rec.generation));
                             deferred.push(d.name.clone());
@@ -2043,7 +3241,11 @@ async fn waves_pull<'a>(run: &mut Run<'_>, plan: &Plan<'_, 'a>, scenario: &mut S
                     };
                     if let Some(why) = judge(run, d, wi, report, cfg) {
                         let problems = roll_back_pull(run, touched, is_model, cfg, scenario).await;
-                        finish_rolled_back(run, &format!("{} (wave {}): {why}", d.name, wi + 1), &problems);
+                        finish_rolled_back(
+                            run,
+                            &format!("{} (wave {}): {why}", d.name, wi + 1),
+                            &problems,
+                        );
                         return Ok(());
                     }
                 }
@@ -2055,9 +3257,21 @@ async fn waves_pull<'a>(run: &mut Run<'_>, plan: &Plan<'_, 'a>, scenario: &mut S
         scenario.peers = String::new();
         for d in drones {
             let (cur, _) = fleet.desired_of(&d.name).await;
-            let cur = cur.ok_or_else(|| anyhow!("{}: its desired state is gone from the hubs", d.name))?;
+            let cur =
+                cur.ok_or_else(|| anyhow!("{}: its desired state is gone from the hubs", d.name))?;
             // `requires` goes along: a drone that was deferred or held still gets the on-device compatibility check.
-            write_one(run, d, cur.release, cur.model, cur.wave as usize, Some(scenario.clone()), cur.gate, cur.requires, format!("rollout {}: scenario reset", run.rec.n)).await?;
+            write_one(
+                run,
+                d,
+                cur.release,
+                cur.model,
+                cur.wave as usize,
+                Some(scenario.clone()),
+                cur.gate,
+                cur.requires,
+                format!("rollout {}: scenario reset", run.rec.n),
+            )
+            .await?;
         }
     }
     if deferred.is_empty() && run.held.is_empty() {
@@ -2067,19 +3281,40 @@ async fn waves_pull<'a>(run: &mut Run<'_>, plan: &Plan<'_, 'a>, scenario: &mut S
             run.step("", "rollout.green", format!("rollout green: {why}"));
             run.rec.reason = Some(why);
         } else {
-            run.step("", "rollout.green", "rollout green: the whole fleet is on the new artifact");
+            run.step(
+                "",
+                "rollout.green",
+                "rollout green: the whole fleet is on the new artifact",
+            );
         }
     } else {
         run.rec.verdict = "partial".into();
         let mut parts = vec![];
         if !deferred.is_empty() {
-            parts.push(format!("not gated, converging when they dock: {}", deferred.join(", ")));
+            parts.push(format!(
+                "not gated, converging when they dock: {}",
+                deferred.join(", ")
+            ));
         }
         if !run.held.is_empty() {
-            parts.push(format!("HELD, will not converge until the device or the release changes: {}", run.held.iter().map(|(d, w)| format!("{d}: {w}")).collect::<Vec<_>>().join(" | ")));
+            parts.push(format!(
+                "HELD, will not converge until the device or the release changes: {}",
+                run.held
+                    .iter()
+                    .map(|(d, w)| format!("{d}: {w}"))
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+            ));
         }
-        run.rec.reason = Some(format!("every drone that could be reached and may run it is green; {}", parts.join("; ")));
-        run.step("", "rollout.partial", format!("rollout PARTIAL: {}", parts.join("; ")));
+        run.rec.reason = Some(format!(
+            "every drone that could be reached and may run it is green; {}",
+            parts.join("; ")
+        ));
+        run.step(
+            "",
+            "rollout.partial",
+            format!("rollout PARTIAL: {}", parts.join("; ")),
+        );
     }
     Ok(())
 }
@@ -2087,7 +3322,13 @@ async fn waves_pull<'a>(run: &mut Run<'_>, plan: &Plan<'_, 'a>, scenario: &mut S
 /// The way back through the hubs: every touched drone's previous release and model written as a new
 /// desired state (a higher generation), then each drone watched until it reports it. Returns what is
 /// NOT clean; a drone that is away is not a problem, its hubs hold the rollback and it gets it on docking.
-async fn roll_back_pull(run: &mut Run<'_>, touched: &[Touched<'_>], is_model: bool, cfg: &rii_proto::Manifest, scenario: &Scenario) -> Vec<String> {
+async fn roll_back_pull(
+    run: &mut Run<'_>,
+    touched: &[Touched<'_>],
+    is_model: bool,
+    cfg: &rii_proto::Manifest,
+    scenario: &Scenario,
+) -> Vec<String> {
     let fleet = run.fleet;
     let timeout = cfg.sortie_timeout_seconds.unwrap_or(90);
     let dock_wait = cfg.dock_timeout_seconds.unwrap_or(60).min(timeout);
@@ -2098,24 +3339,64 @@ async fn roll_back_pull(run: &mut Run<'_>, touched: &[Touched<'_>], is_model: bo
     for t in touched {
         let want = if is_model { &t.model } else { &t.release };
         // "No model" is a valid previous state of a device: it is asked for by name (NO_MODEL).
-        let model_back = if is_model && t.model.is_none() { Some(rii_proto::NO_MODEL.to_string()) } else { t.model.clone() };
-        let Some(want) = want.clone().or_else(|| model_back.clone().filter(|_| is_model)) else {
-            let m = format!("{}: it had no release before, so there is nothing to go back to", t.d.name);
-            run.step(&t.d.name, "rollback.failed", format!("ROLLBACK FAILED — {m}"));
+        let model_back = if is_model && t.model.is_none() {
+            Some(rii_proto::NO_MODEL.to_string())
+        } else {
+            t.model.clone()
+        };
+        let Some(want) = want
+            .clone()
+            .or_else(|| model_back.clone().filter(|_| is_model))
+        else {
+            let m = format!(
+                "{}: it had no release before, so there is nothing to go back to",
+                t.d.name
+            );
+            run.step(
+                &t.d.name,
+                "rollback.failed",
+                format!("ROLLBACK FAILED — {m}"),
+            );
             problems.push(m);
             continue;
         };
-        let sc = (!is_model).then(|| Scenario { peers: String::new(), ..scenario.clone() });
-        match write_one(run, t.d, t.release.clone(), model_back, 0, sc, None, None, format!("rollback of rollout {}", run.rec.n)).await {
+        let sc = (!is_model).then(|| Scenario {
+            peers: String::new(),
+            ..scenario.clone()
+        });
+        match write_one(
+            run,
+            t.d,
+            t.release.clone(),
+            model_back,
+            0,
+            sc,
+            None,
+            None,
+            format!("rollback of rollout {}", run.rec.n),
+        )
+        .await
+        {
             Ok(rec) => written.push((t.d, rec, want)),
             Err(e) => {
-                run.step(&t.d.name, "rollback.failed", format!("ROLLBACK FAILED — {e:#}"));
+                run.step(
+                    &t.d.name,
+                    "rollback.failed",
+                    format!("ROLLBACK FAILED — {e:#}"),
+                );
                 let first = e.to_string();
                 let first = first.lines().next().unwrap_or("");
                 problems.push(match e.downcast_ref::<MayBeWritten>() {
                     // Some hub has the way back: the drones that read it go back, the others when a hub carries it across.
-                    Some(m) => format!("{}: the rollback may be on {} only ({first})", t.d.name, m.hubs.join(", ")),
-                    None => format!("{}: the rollback could not be written to any hub ({first})", t.d.name),
+                    Some(m) => format!(
+                        "{}: the rollback may be on {} only ({first})",
+                        t.d.name,
+                        m.hubs.join(", ")
+                    ),
+                    None => format!(
+                        "{}: the rollback could not be written to any hub ({first})",
+                        t.d.name
+                    ),
                 });
             }
         }
@@ -2129,7 +3410,32 @@ async fn roll_back_pull(run: &mut Run<'_>, touched: &[Touched<'_>], is_model: bo
         } else {
             format!("a report with model {w}")
         };
-        let reached = wait_reached(fleet, d, rec.generation, Waits { timeout, dock_wait, install_limit }, &awaited, |r| if is_model { if w == rii_proto::NO_MODEL { r.model.is_none() } else { r.model.as_deref() == Some(w.as_str()) } } else { r.release.as_deref() == Some(w.as_str()) && r.health.as_ref().is_some_and(|h| h.release.as_deref() == Some(w.as_str())) }).await;
+        let reached = wait_reached(
+            fleet,
+            d,
+            rec.generation,
+            Waits {
+                timeout,
+                dock_wait,
+                install_limit,
+            },
+            &awaited,
+            |r| {
+                if is_model {
+                    if w == rii_proto::NO_MODEL {
+                        r.model.is_none()
+                    } else {
+                        r.model.as_deref() == Some(w.as_str())
+                    }
+                } else {
+                    r.release.as_deref() == Some(w.as_str())
+                        && r.health
+                            .as_ref()
+                            .is_some_and(|h| h.release.as_deref() == Some(w.as_str()))
+                }
+            },
+        )
+        .await;
         match reached {
             Reached::Done(r) => {
                 run.step(&d.name, "rollback.done", format!("rolled back → {want} (generation {})", rec.generation));
@@ -2157,7 +3463,12 @@ async fn roll_back_pull(run: &mut Run<'_>, touched: &[Touched<'_>], is_model: bo
 /// that is already there, so it is safe for a drone the update never reached. A code rollback
 /// restarts the old release, so its first report afterwards is awaited. Returns what is NOT clean,
 /// one sentence per drone with the state it was last seen in; empty means every drone was verified.
-async fn roll_back(run: &mut Run<'_>, touched: &[Touched<'_>], is_model: bool, timeout: u64) -> Vec<String> {
+async fn roll_back(
+    run: &mut Run<'_>,
+    touched: &[Touched<'_>],
+    is_model: bool,
+    timeout: u64,
+) -> Vec<String> {
     let fleet = run.fleet;
     let mut problems: Vec<String> = Vec::new();
     let mut back: Vec<(&Device, String)> = Vec::new();
@@ -2165,10 +3476,24 @@ async fn roll_back(run: &mut Run<'_>, touched: &[Touched<'_>], is_model: bool, t
         let u = t.d;
         let before = if is_model { &t.model } else { &t.release };
         let r = match before {
-            Some(to) if is_model => fleet.post_q(u, "/models/rollback", &[("to", to.as_str())]).await.map(|s| (s.model, Some(to.clone()))),
-            Some(to) => fleet.post_q(u, "/rollback", &[("to", to.as_str())]).await.map(|s| (s.release, Some(to.clone()))),
+            Some(to) if is_model => fleet
+                .post_q(u, "/models/rollback", &[("to", to.as_str())])
+                .await
+                .map(|s| (s.model, Some(to.clone()))),
+            Some(to) => fleet
+                .post_q(u, "/rollback", &[("to", to.as_str())])
+                .await
+                .map(|s| (s.release, Some(to.clone()))),
             // No model before: going back is running without one.
-            None if is_model => fleet.post_q(u, "/models/rollback", &[("to", rii_proto::NO_MODEL)]).await.map(|s| (s.model.or_else(|| Some(rii_proto::NO_MODEL.to_string())), Some(rii_proto::NO_MODEL.to_string()))),
+            None if is_model => fleet
+                .post_q(u, "/models/rollback", &[("to", rii_proto::NO_MODEL)])
+                .await
+                .map(|s| {
+                    (
+                        s.model.or_else(|| Some(rii_proto::NO_MODEL.to_string())),
+                        Some(rii_proto::NO_MODEL.to_string()),
+                    )
+                }),
             None => fleet.post(u, "/stop").await.map(|s| (s.release, None)),
         };
         match r {
@@ -2177,19 +3502,40 @@ async fn roll_back(run: &mut Run<'_>, touched: &[Touched<'_>], is_model: bool, t
                 back.push((u, want));
             }
             Ok((now_on, Some(want))) => {
-                let m = format!("{}: asked to go back to {want} but it reports {}", u.name, now_on.as_deref().unwrap_or("no release"));
+                let m = format!(
+                    "{}: asked to go back to {want} but it reports {}",
+                    u.name,
+                    now_on.as_deref().unwrap_or("no release")
+                );
                 run.step(&u.name, "rollback.failed", format!("ROLLBACK FAILED — {m}"));
                 problems.push(m);
             }
-            Ok((_, None)) => run.step(&u.name, "rollback.done", "it had no release before: stopped"),
+            Ok((_, None)) => run.step(
+                &u.name,
+                "rollback.done",
+                "it had no release before: stopped",
+            ),
             Err(e) => {
                 // Say where the drone is now, if it can be asked.
                 let seen = match fleet.state(u).await {
-                    Ok(s) => format!("last seen on release {}, model {}, {}", s.release.as_deref().unwrap_or("none"), s.model.as_deref().unwrap_or("none"), if s.running { "running" } else { "not running" }),
+                    Ok(s) => format!(
+                        "last seen on release {}, model {}, {}",
+                        s.release.as_deref().unwrap_or("none"),
+                        s.model.as_deref().unwrap_or("none"),
+                        if s.running { "running" } else { "not running" }
+                    ),
                     Err(_) => "state unknown, the device does not answer".to_string(),
                 };
-                run.step(&u.name, "rollback.failed", format!("ROLLBACK FAILED — {e:#}"));
-                problems.push(format!("{}: rollback failed ({}); {seen}", u.name, e.to_string().lines().next().unwrap_or("")));
+                run.step(
+                    &u.name,
+                    "rollback.failed",
+                    format!("ROLLBACK FAILED — {e:#}"),
+                );
+                problems.push(format!(
+                    "{}: rollback failed ({}); {seen}",
+                    u.name,
+                    e.to_string().lines().next().unwrap_or("")
+                ));
             }
         }
     }
@@ -2199,12 +3545,25 @@ async fn roll_back(run: &mut Run<'_>, touched: &[Touched<'_>], is_model: bool, t
     for (u, prev) in back {
         match wait_health(fleet, u, false, &prev, timeout).await {
             Ok(h) => {
-                let libs = Health::libs_line(&h.versions).map(|l| format!(", on {l}")).unwrap_or_default();
-                run.step(&u.name, "rollback.verified", format!("{prev} runs again and reports (sortie {}){libs}", h.sortie));
+                let libs = Health::libs_line(&h.versions)
+                    .map(|l| format!(", on {l}"))
+                    .unwrap_or_default();
+                run.step(
+                    &u.name,
+                    "rollback.verified",
+                    format!("{prev} runs again and reports (sortie {}){libs}", h.sortie),
+                );
             }
             Err(e) => {
-                run.step(&u.name, "rollback.unverified", format!("no report from {prev} after the rollback: {e:#}"));
-                problems.push(format!("{}: is on {prev} but sent no report after the rollback, so it is NOT verified", u.name));
+                run.step(
+                    &u.name,
+                    "rollback.unverified",
+                    format!("no report from {prev} after the rollback: {e:#}"),
+                );
+                problems.push(format!(
+                    "{}: is on {prev} but sent no report after the rollback, so it is NOT verified",
+                    u.name
+                ));
             }
         }
     }
@@ -2215,7 +3574,9 @@ async fn roll_back(run: &mut Run<'_>, touched: &[Touched<'_>], is_model: bool, t
 
 /// Listens on 127.0.0.1:`local` and pipes every connection to `remote` (host:port).
 pub async fn forward(local: u16, remote: String) -> Result<()> {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", local)).await.with_context(|| format!("cannot listen on 127.0.0.1:{local}"))?;
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", local))
+        .await
+        .with_context(|| format!("cannot listen on 127.0.0.1:{local}"))?;
     loop {
         let (mut inbound, _) = listener.accept().await?;
         let remote = remote.clone();
@@ -2263,75 +3624,198 @@ mod tests {
     #[test]
     fn a_rollout_record_that_cannot_be_read_is_listed_as_such_and_keeps_its_number() {
         let tmp = tempfile::TempDir::new().unwrap();
-        let fleet = Fleet::new(tmp.path().to_path_buf(), vec![], rii_tls::testing::tls("operator")).unwrap();
-        assert_eq!(list_rollouts(&fleet).unwrap().next_n(), 1, "no folder, no rollouts yet");
+        let fleet = Fleet::new(
+            tmp.path().to_path_buf(),
+            vec![],
+            rii_tls::testing::tls("operator"),
+        )
+        .unwrap();
+        assert_eq!(
+            list_rollouts(&fleet).unwrap().next_n(),
+            1,
+            "no folder, no rollouts yet"
+        );
         let dir = tmp.path().join("rollouts");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("1.json"), serde_json::to_string(&record(1)).unwrap()).unwrap();
+        std::fs::write(
+            dir.join("1.json"),
+            serde_json::to_string(&record(1)).unwrap(),
+        )
+        .unwrap();
         std::fs::write(dir.join("7.json"), "{\"n\": 7, \"steps\": [").unwrap(); // cut off in the middle
         std::fs::write(dir.join("8.json.part"), "half written").unwrap();
         std::fs::write(dir.join("notes.json"), "not a rollout").unwrap();
         let all = list_rollouts(&fleet).unwrap();
         assert_eq!(all.records.iter().map(|r| r.n).collect::<Vec<_>>(), [1]);
         assert_eq!(all.unreadable.len(), 1, "{:?}", all.unreadable);
-        assert_eq!((all.unreadable[0].n, all.unreadable[0].file.file_name().unwrap().to_str()), (7, Some("7.json")));
+        assert_eq!(
+            (
+                all.unreadable[0].n,
+                all.unreadable[0].file.file_name().unwrap().to_str()
+            ),
+            (7, Some("7.json"))
+        );
         assert!(!all.unreadable[0].why.is_empty());
-        assert_eq!(all.next_n(), 8, "the number of the unreadable record is taken, not given out again");
-        assert_eq!(std::fs::read_to_string(dir.join("7.json")).unwrap(), "{\"n\": 7, \"steps\": [", "the file is left as it is");
+        assert_eq!(
+            all.next_n(),
+            8,
+            "the number of the unreadable record is taken, not given out again"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("7.json")).unwrap(),
+            "{\"n\": 7, \"steps\": [",
+            "the file is left as it is"
+        );
     }
 
     #[test]
     fn a_rollouts_folder_that_cannot_be_listed_is_an_error_not_an_empty_history() {
         let tmp = tempfile::TempDir::new().unwrap();
-        let fleet = Fleet::new(tmp.path().to_path_buf(), vec![], rii_tls::testing::tls("operator")).unwrap();
-        std::fs::write(tmp.path().join("rollouts"), "a file where the folder should be").unwrap();
+        let fleet = Fleet::new(
+            tmp.path().to_path_buf(),
+            vec![],
+            rii_tls::testing::tls("operator"),
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.path().join("rollouts"),
+            "a file where the folder should be",
+        )
+        .unwrap();
         let e = list_rollouts(&fleet).unwrap_err().to_string();
         assert!(e.contains("cannot read the rollouts folder"), "{e}");
     }
 
     #[test]
     fn the_worst_value_of_a_number_bounded_on_both_sides_is_the_one_that_broke_a_bound() {
-        let both: BTreeMap<String, Bound> = [("x".to_string(), Bound { min: Some(0.18), max: Some(0.9) })].into();
-        let only_max: BTreeMap<String, Bound> = [("x".to_string(), Bound { min: None, max: Some(0.9) })].into();
-        let only_min: BTreeMap<String, Bound> = [("x".to_string(), Bound { min: Some(0.18), max: None })].into();
-        let drones = [nums(&[("x", Some(0.5))]), nums(&[("x", Some(0.1))]), nums(&[("x", None)]), nums(&[("x", Some(0.6))])];
+        let both: BTreeMap<String, Bound> = [(
+            "x".to_string(),
+            Bound {
+                min: Some(0.18),
+                max: Some(0.9),
+            },
+        )]
+        .into();
+        let only_max: BTreeMap<String, Bound> = [(
+            "x".to_string(),
+            Bound {
+                min: None,
+                max: Some(0.9),
+            },
+        )]
+        .into();
+        let only_min: BTreeMap<String, Bound> = [(
+            "x".to_string(),
+            Bound {
+                min: Some(0.18),
+                max: None,
+            },
+        )]
+        .into();
+        let drones = [
+            nums(&[("x", Some(0.5))]),
+            nums(&[("x", Some(0.1))]),
+            nums(&[("x", None)]),
+            nums(&[("x", Some(0.6))]),
+        ];
         // 0.1 is below the min: it is the number that makes the check red, and the one the record must show.
         assert_eq!(worst_of(drones.iter(), &both)["x"], Some(0.1));
         let high = [nums(&[("x", Some(0.5))]), nums(&[("x", Some(0.95))])];
-        assert_eq!(worst_of(high.iter(), &both)["x"], Some(0.95), "above the max");
-        assert_eq!(worst_of(drones.iter(), &only_max)["x"], Some(0.6), "under a max the highest is the worst");
-        assert_eq!(worst_of(drones.iter(), &only_min)["x"], Some(0.1), "under a min the lowest is");
+        assert_eq!(
+            worst_of(high.iter(), &both)["x"],
+            Some(0.95),
+            "above the max"
+        );
+        assert_eq!(
+            worst_of(drones.iter(), &only_max)["x"],
+            Some(0.6),
+            "under a max the highest is the worst"
+        );
+        assert_eq!(
+            worst_of(drones.iter(), &only_min)["x"],
+            Some(0.1),
+            "under a min the lowest is"
+        );
         // Nothing broken: the one nearest to its bound.
         let fine = [nums(&[("x", Some(0.2))]), nums(&[("x", Some(0.5))])];
         assert_eq!(worst_of(fine.iter(), &both)["x"], Some(0.2));
         let none = [nums(&[("x", None)])];
-        assert_eq!(worst_of(none.iter(), &both)["x"], None, "no number, no worst");
+        assert_eq!(
+            worst_of(none.iter(), &both)["x"],
+            None,
+            "no number, no worst"
+        );
     }
 
     #[test]
     fn a_wave_of_zero_drones_is_refused_not_dropped() {
-        assert_eq!(plan_waves(None, None, 4).unwrap(), vec![1, 3], "no sizes: a canary, then the rest");
-        assert_eq!(plan_waves(Some(&[1, 2]), Some(&[2, 2]), 4).unwrap(), vec![1, 2, 1], "the operator's sizes win; the rest form a last wave");
+        assert_eq!(
+            plan_waves(None, None, 4).unwrap(),
+            vec![1, 3],
+            "no sizes: a canary, then the rest"
+        );
+        assert_eq!(
+            plan_waves(Some(&[1, 2]), Some(&[2, 2]), 4).unwrap(),
+            vec![1, 2, 1],
+            "the operator's sizes win; the rest form a last wave"
+        );
         assert_eq!(plan_waves(None, Some(&[1, 3]), 4).unwrap(), vec![1, 3]);
-        assert_eq!(plan_waves(Some(&[5]), None, 4).unwrap(), vec![5], "more than the fleet is fine");
+        assert_eq!(
+            plan_waves(Some(&[5]), None, 4).unwrap(),
+            vec![5],
+            "more than the fleet is fine"
+        );
         for bad in [&[0usize][..], &[1, 0, 3], &[0, 4]] {
             let e = plan_waves(Some(bad), None, 4).unwrap_err().to_string();
             assert!(e.contains("0 drones is not a wave"), "{e}");
         }
-        assert!(plan_waves(None, Some(&[0]), 4).is_err(), "a manifest with a zero is refused the same way");
-        assert!(plan_waves(Some(&[]), None, 4).unwrap_err().to_string().contains("no waves"));
+        assert!(
+            plan_waves(None, Some(&[0]), 4).is_err(),
+            "a manifest with a zero is refused the same way"
+        );
+        assert!(plan_waves(Some(&[]), None, 4)
+            .unwrap_err()
+            .to_string()
+            .contains("no waves"));
     }
 
     fn dev(name: &str, url: &str) -> Device {
-        Device { name: name.into(), url: url.into(), kind: Kind::Drone, index: 1, pubkey: None }
+        Device {
+            name: name.into(),
+            url: url.into(),
+            kind: Kind::Drone,
+            index: 1,
+            pubkey: None,
+        }
     }
 
     #[test]
     fn a_registry_address_loses_its_trailing_slash_and_a_name_cannot_be_used_twice() {
-        let v = clean_devices(vec![dev("d1", "http://10.0.0.1:7000/"), dev("d2", " http://10.0.0.2:7000// "), dev("d3", "http://10.0.0.3:7000")]).unwrap();
-        assert_eq!(v.iter().map(|d| d.url.as_str()).collect::<Vec<_>>(), ["http://10.0.0.1:7000", "http://10.0.0.2:7000", "http://10.0.0.3:7000"]);
-        let e = clean_devices(vec![dev("d1", "http://a:1"), dev("d2", "http://b:1"), dev("d1", "http://c:1")]).unwrap_err().to_string();
+        let v = clean_devices(vec![
+            dev("d1", "http://10.0.0.1:7000/"),
+            dev("d2", " http://10.0.0.2:7000// "),
+            dev("d3", "http://10.0.0.3:7000"),
+        ])
+        .unwrap();
+        assert_eq!(
+            v.iter().map(|d| d.url.as_str()).collect::<Vec<_>>(),
+            [
+                "http://10.0.0.1:7000",
+                "http://10.0.0.2:7000",
+                "http://10.0.0.3:7000"
+            ]
+        );
+        let e = clean_devices(vec![
+            dev("d1", "http://a:1"),
+            dev("d2", "http://b:1"),
+            dev("d1", "http://c:1"),
+        ])
+        .unwrap_err()
+        .to_string();
         assert!(e.contains("'d1' is used twice"), "{e}");
-        assert!(clean_devices(vec![dev("d1", "  /")]).unwrap_err().to_string().contains("has no url"));
+        assert!(clean_devices(vec![dev("d1", "  /")])
+            .unwrap_err()
+            .to_string()
+            .contains("has no url"));
     }
 }

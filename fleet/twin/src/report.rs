@@ -39,15 +39,33 @@ fn value(c: &Check) -> String {
 pub fn health(summary: &Value, bounds: &BTreeMap<String, Bound>, color: bool) -> Report {
     let drones: Vec<(String, String)> = summary["drones"]
         .as_array()
-        .map(|a| a.iter().map(|d| (format!("d{}", d["id"]), d["logic"].as_str().unwrap_or("?").to_string())).collect())
+        .map(|a| {
+            a.iter()
+                .map(|d| {
+                    (
+                        format!("d{}", d["id"]),
+                        d["logic"].as_str().unwrap_or("?").to_string(),
+                    )
+                })
+                .collect()
+        })
         .unwrap_or_default();
-    let checks: Vec<Vec<Check>> = (1..=drones.len()).map(|i| check_health(&twin_numbers(summary, i), bounds)).collect();
+    let checks: Vec<Vec<Check>> = (1..=drones.len())
+        .map(|i| check_health(&twin_numbers(summary, i), bounds))
+        .collect();
     const W: usize = 9;
     let mut lines = vec![format!(
         "{:<20} {:<10} {}",
         "number",
         "bound",
-        drones.iter().map(|(id, logic)| format!("{:<W$}", format!("{id} {}", logic.split('-').next().unwrap_or("")))).collect::<Vec<_>>().join(" ")
+        drones
+            .iter()
+            .map(|(id, logic)| format!(
+                "{:<W$}",
+                format!("{id} {}", logic.split('-').next().unwrap_or(""))
+            ))
+            .collect::<Vec<_>>()
+            .join(" ")
     )];
     let (mut reds, mut skipped) = (vec![], vec![]);
     for (row, name) in bounds.keys().enumerate() {
@@ -57,15 +75,28 @@ pub fn health(summary: &Value, bounds: &BTreeMap<String, Bound>, color: bool) ->
         let shown: Vec<String> = if fleet_wide {
             vec![paint(format!("{:<W$}", value(first)), first.verdict, color) + " (whole fleet)"]
         } else {
-            cells.iter().map(|c| paint(format!("{:<W$}", value(c)), c.verdict, color)).collect()
+            cells
+                .iter()
+                .map(|c| paint(format!("{:<W$}", value(c)), c.verdict, color))
+                .collect()
         };
-        lines.push(format!("{name:<20} {:<10} {}", first.bound(), shown.join(" ")));
+        lines.push(format!(
+            "{name:<20} {:<10} {}",
+            first.bound(),
+            shown.join(" ")
+        ));
         for (k, c) in cells.iter().enumerate() {
             match c.verdict {
                 Verdict::Red => reds.push(if fleet_wide {
                     format!("{name} = {}, bound {}", value(c), c.bound())
                 } else {
-                    format!("{} ({}) {name} = {}, bound {}", drones[k].0, drones[k].1, value(c), c.bound())
+                    format!(
+                        "{} ({}) {name} = {}, bound {}",
+                        drones[k].0,
+                        drones[k].1,
+                        value(c),
+                        c.bound()
+                    )
                 }),
                 Verdict::Skipped if !skipped.contains(name) => skipped.push(name.clone()),
                 _ => {}
@@ -77,12 +108,24 @@ pub fn health(summary: &Value, bounds: &BTreeMap<String, Bound>, color: bool) ->
     }
     let healthy = reds.is_empty();
     let verdict = if healthy {
-        let tail = if skipped.is_empty() { String::new() } else { format!(" (no number: {})", skipped.join(", ")) };
+        let tail = if skipped.is_empty() {
+            String::new()
+        } else {
+            format!(" (no number: {})", skipped.join(", "))
+        };
         paint("healthy".into(), Verdict::Green, color) + &tail
     } else {
-        paint(format!("unhealthy: {}", reds.join("; ")), Verdict::Red, color)
+        paint(
+            format!("unhealthy: {}", reds.join("; ")),
+            Verdict::Red,
+            color,
+        )
     };
-    Report { lines, verdict, healthy }
+    Report {
+        lines,
+        verdict,
+        healthy,
+    }
 }
 
 #[cfg(test)]
@@ -91,9 +134,7 @@ mod tests {
     use serde_json::json;
 
     fn summary(err_d1: f64) -> Value {
-        let drone = |id: u32, logic: &str, err: f64| {
-            json!({"id": id, "logic": logic, "min_landing_battery": 0.21, "return_cost_error": {"returns": 2, "median": err, "max": err}, "detector": null})
-        };
+        let drone = |id: u32, logic: &str, err: f64| json!({"id": id, "logic": logic, "min_landing_battery": 0.21, "return_cost_error": {"returns": 2, "median": err, "max": err}, "detector": null});
         json!({
             "drones": [drone(1, "v3-bad", err_d1), drone(2, "v2-stale-greedy", 0.0)],
             "freshness_after_warmup": {"worst_sector_p95_age_s": 900.0},
@@ -103,10 +144,34 @@ mod tests {
 
     fn bounds() -> BTreeMap<String, Bound> {
         let mut b = BTreeMap::new();
-        b.insert("min_landing_charge".into(), Bound { min: Some(0.18), max: None });
-        b.insert("return_cost_error".into(), Bound { min: None, max: Some(0.03) });
-        b.insert("sector_age_p95".into(), Bound { min: None, max: Some(1800.0) });
-        b.insert("false_alarms".into(), Bound { min: None, max: Some(2.0) });
+        b.insert(
+            "min_landing_charge".into(),
+            Bound {
+                min: Some(0.18),
+                max: None,
+            },
+        );
+        b.insert(
+            "return_cost_error".into(),
+            Bound {
+                min: None,
+                max: Some(0.03),
+            },
+        );
+        b.insert(
+            "sector_age_p95".into(),
+            Bound {
+                min: None,
+                max: Some(1800.0),
+            },
+        );
+        b.insert(
+            "false_alarms".into(),
+            Bound {
+                min: None,
+                max: Some(2.0),
+            },
+        );
         b
     }
 
@@ -114,9 +179,18 @@ mod tests {
     fn a_red_number_makes_one_line_with_the_number_and_its_bound() {
         let r = health(&summary(0.052), &bounds(), false);
         assert!(!r.healthy);
-        assert_eq!(r.verdict, "unhealthy: d1 (v3-bad) return_cost_error = 0.052, bound ≤ 0.03");
-        assert!(r.lines.iter().any(|l| l.starts_with("return_cost_error") && l.contains("0.052")));
-        assert!(r.lines.iter().all(|l| !l.contains('\x1b')), "no colour when not asked");
+        assert_eq!(
+            r.verdict,
+            "unhealthy: d1 (v3-bad) return_cost_error = 0.052, bound ≤ 0.03"
+        );
+        assert!(r
+            .lines
+            .iter()
+            .any(|l| l.starts_with("return_cost_error") && l.contains("0.052")));
+        assert!(
+            r.lines.iter().all(|l| !l.contains('\x1b')),
+            "no colour when not asked"
+        );
     }
 
     #[test]
@@ -130,7 +204,11 @@ mod tests {
     fn colour_only_when_asked() {
         let r = health(&summary(0.052), &bounds(), true);
         assert!(r.verdict.starts_with(RED) && r.verdict.ends_with(RESET));
-        let row = r.lines.iter().find(|l| l.starts_with("min_landing_charge")).unwrap();
+        let row = r
+            .lines
+            .iter()
+            .find(|l| l.starts_with("min_landing_charge"))
+            .unwrap();
         assert!(row.contains(GREEN));
     }
 }
