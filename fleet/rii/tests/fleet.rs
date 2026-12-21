@@ -67,6 +67,15 @@ async fn fleet(tmp: &TempDir, drones: u32) -> (Fleet, PathBuf, String) {
     for d in fleet.drones() {
         fleet.send_release(d, &bytes, &id, true).await.unwrap();
     }
+    // A model is installed only where the payload has said what it runs on (its first health report): wait for that.
+    for d in fleet.drones() {
+        let mut waited = 0;
+        while fleet.state(d).await.unwrap().libs.is_empty() {
+            assert!(waited < 100, "{} did not report its versions", d.name);
+            waited += 1;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
     (fleet, good, id)
 }
 
