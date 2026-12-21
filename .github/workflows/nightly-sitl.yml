@@ -1,0 +1,91 @@
+name: Nightly SITL
+
+# Every night, and on demand: the real brain flies PX4 (SIH, PX4's own physics, no Gazebo) through a real rollout, with
+# the real rii-agent on every drone, without a person: release A by hand, B must be green, C (the brain exits at start)
+# must be rolled back. docs/brain.md, "The nightly flight on PX4 SIH". Not on every push to main: a flight takes
+# about half an hour, in real time.
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-sitl-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sitl:
+    name: PX4 SIH flight (linux-64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: prefix-dev/setup-pixi@9936258fee697aff89b3fed6ca1f80a382ef694e # v0.11.3
+        with:
+          pixi-version: v0.86.0
+          locked: true
+          cache: true
+          environments: default px4
+      - name: The tests of the SIH homes
+        run: pixi run python -m unittest discover -s sim/sih -p 'test_*.py'
+      # the PX4 build, keyed by the release tag and by the script that builds it: a later night restores it and builds nothing
+      - name: PX4 build (cache)
+        id: px4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: out/px4
+          key: px4-sitl-${{ runner.os }}-${{ hashFiles('sim/sih/PX4_TAG', 'scripts/sitl-px4-build.sh', 'pixi.lock') }}
+      # when the tag changes but the compiler does not, most objects still come from ccache
+      - name: ccache
+        if: steps.px4.outputs.cache-hit != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: out/ccache
+          key: px4-ccache-${{ runner.os }}-${{ hashFiles('sim/sih/PX4_TAG') }}
+          restore-keys: px4-ccache-${{ runner.os }}-
+      - name: Build PX4 for SITL
+        if: steps.px4.outputs.cache-hit != 'true'
+        run: |
+          start=$(date +%s)
+          pixi run -e px4 sitl-build
+          echo "::notice title=PX4 build::built in $(( $(date +%s) - start )) s (no cache)"
+      - name: Cached PX4 build
+        if: steps.px4.outputs.cache-hit == 'true'
+        run: echo "::notice title=PX4 build::restored from the cache, not built"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            fleet/target
+          key: cargo-sitl-${{ runner.os }}-${{ hashFiles('fleet/Cargo.lock', 'pixi.lock') }}
+          restore-keys: cargo-sitl-${{ runner.os }}-
+      - name: Build the brain, the agent, rii and the twin
+        run: pixi run cargo build --locked --release --manifest-path fleet/Cargo.toml -p brain -p rii-agent -p rii -p twin
+      - name: The flight
+        run: pixi run bash scripts/sitl-nightly.sh
+      - name: Stop what the flight started
+        if: always()
+        run: pixi run bash scripts/sitl-nightly.sh down
+      - name: Logs of the flight
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sitl-logs
+          path: |
+            out/sitl/*.log
+            out/sitl/*.txt
+            out/sitl/fleet.toml
+            out/sitl/rollouts
+            out/sitl/state/*.log
+            out/sitl/state/*/work/*.jsonl
+            out/sitl/state/*/work/health.json
+            out/sitl/state/*/history.json
+          if-no-files-found: ignore
+          retention-days: 14

@@ -174,6 +174,41 @@ impl Site {
 
 // ───────────────────────────── parameters ─────────────────────────────
 
+/// How an autopilot lands from a height: fast down to `alt1`, slowing in a straight line of speed over height to
+/// `slow` at `alt2`, then at `slow`, and a settle time before it calls itself landed. The PX4 backend reads these
+/// from PX4 (`MPC_Z_VEL_MAX_DN`, `MPC_LAND_ALT1`, `MPC_LAND_ALT2`, `MPC_LAND_SPEED`, `LNDMC_TRIG_TIME`); the default
+/// is PX4's documented default. The kinematic body lands at `Params::descend_ms` and has no profile.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct LandProfile {
+    pub fast_ms: f64,
+    pub alt1: f64,
+    pub alt2: f64,
+    pub slow_ms: f64,
+    pub settle_s: f64,
+}
+
+impl Default for LandProfile {
+    fn default() -> Self {
+        LandProfile { fast_ms: 1.5, alt1: 10.0, alt2: 5.0, slow_ms: 0.7, settle_s: 1.0 }
+    }
+}
+
+impl LandProfile {
+    /// Seconds from `h` metres above the pad to landed (speed is linear in height between `alt1` and `alt2`, so the
+    /// time over that stretch is dh / (v1 - v0) * ln(v1 / v0)).
+    pub fn time(&self, h: f64) -> f64 {
+        let (fast, slow) = (self.fast_ms.max(0.05), self.slow_ms.clamp(0.05, self.fast_ms.max(0.05)));
+        let (a1, a2) = (self.alt1.max(self.alt2), self.alt2.max(0.0));
+        let h = h.max(0.0);
+        let top = (h - a1).max(0.0) / fast;
+        let band = (h.min(a1) - a2).max(0.0);
+        // speed at the top of the part of the band that is flown: linear between slow at a2 and fast at a1
+        let v_top = if a1 > a2 { slow + (fast - slow) * (h.min(a1) - a2).max(0.0) / (a1 - a2) } else { slow };
+        let mid = if band > 0.0 && (v_top - slow).abs() > 1e-9 { band / (v_top - slow) * (v_top / slow).ln() } else { band / slow };
+        top + mid + h.min(a2) / slow + self.settle_s
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Params {
     /// Airspeed, m/s.
@@ -206,6 +241,19 @@ pub struct Params {
     /// The charge a pad tops the battery up to (fraction). 1.0 = a full charge, the default. Below 1.0 is a declared
     /// DEMO profile (a quick top-up, so a sortie is short while every bound stays a share of the same battery).
     pub charge_to: f64,
+    /// The landing of the autopilot the brain flies, when it has one (PX4: read at connect). None: the vehicle
+    /// descends at `descend_ms`.
+    pub landing: Option<LandProfile>,
+}
+
+impl Params {
+    /// Seconds to land from `h` metres above the pad: the autopilot's profile when known, else `h / descend_ms`.
+    pub fn land_time(&self, h: f64) -> f64 {
+        match &self.landing {
+            Some(l) => l.time(h),
+            None => h / self.descend_ms,
+        }
+    }
 }
 
 impl Default for Params {
@@ -227,6 +275,7 @@ impl Default for Params {
             land_margin_s: 10.0,
             fresh_t: 600.0,
             charge_to: 1.0,
+            landing: None,
         }
     }
 }
@@ -393,6 +442,8 @@ pub enum Logic {
     V2StaleGreedy,
     /// V2 with a deliberate defect: the return estimate ignores the wind.
     V3Bad,
+    /// V4's defect: the way-home forecast leaves the descent out (it counts the flight home and the margin, not the landing).
+    V4BadLanding,
 }
 
 impl Logic {
@@ -401,6 +452,7 @@ impl Logic {
             Logic::V1Lawnmower => "v1-lawnmower",
             Logic::V2StaleGreedy => "v2-stale-greedy",
             Logic::V3Bad => "v3-bad",
+            Logic::V4BadLanding => "v4-bad-landing",
         }
     }
 
@@ -409,6 +461,7 @@ impl Logic {
             "v1" | "v1-lawnmower" => Some(Logic::V1Lawnmower),
             "v2" | "v2-stale-greedy" => Some(Logic::V2StaleGreedy),
             "v3" | "v3-bad" => Some(Logic::V3Bad),
+            "v4" | "v4-bad-landing" => Some(Logic::V4BadLanding),
             _ => None,
         }
     }
@@ -910,12 +963,17 @@ impl Brain {
         }
     }
 
+    /// The landing profile of the autopilot (None: the vehicle's descent is `descend_ms`); the forecast of the way home reads it.
+    pub fn set_landing(&mut self, l: Option<LandProfile>) {
+        self.p.landing = l;
+    }
+
     /// Fraction of the battery needed to reach the hub and land.
     pub fn return_cost(&self, own: &OwnState, hub: u8) -> f64 {
         let h = self.site.hub(hub);
         let fly = fly_time(self.p.speed, (own.pos[0], own.pos[1]), (h.x, h.y), self.wind_for_cost(own));
         let climb = (h.z + self.p.agl - own.pos[2]).max(0.0) * self.p.climb_cost_s_per_m;
-        let land = self.p.agl / self.p.descend_ms;
+        let land = if self.logic == Logic::V4BadLanding { 0.0 } else { self.p.land_time(self.p.agl) };
         (fly + climb + land + self.p.land_margin_s) / self.p.batt_s
     }
 
@@ -1424,6 +1482,47 @@ mod tests {
         let c = loser.claim().expect("the free sector is taken");
         assert!(c.owned);
         assert_eq!(c.sector, lost_sector);
+    }
+
+    #[test]
+    fn the_landing_profile_gives_the_time_of_px4s_descent_and_the_forecast_uses_it() {
+        let l = LandProfile::default();
+        // 75 m: 65 m at 1.5 m/s, 5 m slowing from 1.5 to 0.7 m/s, 5 m at 0.7 m/s, and the settle second.
+        let want = 65.0 / 1.5 + 5.0 / 0.8 * (1.5f64 / 0.7).ln() + 5.0 / 0.7 + 1.0;
+        assert!((l.time(75.0) - want).abs() < 1e-9, "{} vs {want}", l.time(75.0));
+        assert!(l.time(75.0) > 55.0 && l.time(75.0) < 57.0);
+        // below the slow band it is the slow speed; from the ground it is the settle time alone
+        assert!((l.time(3.0) - (3.0 / 0.7 + 1.0)).abs() < 1e-9);
+        assert_eq!(l.time(0.0), 1.0);
+        // inside the band: more height never takes less time
+        let mut last = 0.0;
+        for h in 0..120 {
+            let t = l.time(h as f64);
+            assert!(t >= last, "h {h}: {t} < {last}");
+            last = t;
+        }
+        // the way-home forecast: without a profile the descent is agl / descend_ms (37.5 s at 75 m), with PX4's it is longer
+        let site = tiny_site();
+        let p = Params { agl: 75.0, ..Params::default() };
+        let mut b = Brain::new(1, Logic::V2StaleGreedy, site, p.clone(), 0.0);
+        let state = OwnState { pos: [15.0, 15.0, 75.0], battery: 0.5, landed: None, wind: [0.0, 0.0] };
+        let before = b.return_cost(&state, 0);
+        b.set_landing(Some(l));
+        let after = b.return_cost(&state, 0);
+        let extra = (after - before) * p.batt_s;
+        assert!((extra - (l.time(75.0) - 75.0 / p.descend_ms)).abs() < 1e-9, "the forecast moved by {extra} s");
+        assert!(extra > 15.0, "{extra}");
+    }
+
+    #[test]
+    fn v4_leaves_the_descent_out_of_the_forecast_and_v3_differs_from_v2_only_in_a_wind() {
+        let site = tiny_site();
+        let p = Params { agl: 75.0, landing: Some(LandProfile::default()), ..Params::default() };
+        let mk = |l| Brain::new(1, l, site.clone(), p.clone(), 0.0);
+        let calm = OwnState { pos: [215.0, 15.0, 75.0], battery: 0.5, landed: None, wind: [0.0, 0.0] };
+        let (v2, v3, v4) = (mk(Logic::V2StaleGreedy).return_cost(&calm, 0), mk(Logic::V3Bad).return_cost(&calm, 0), mk(Logic::V4BadLanding).return_cost(&calm, 0));
+        assert_eq!(v2, v3, "with no wind v3 forecasts as v2 does: a windless flight cannot show its defect");
+        assert!(((v2 - v4) * p.batt_s - LandProfile::default().time(75.0)).abs() < 1e-9, "v4 is short by the whole landing");
     }
 
     #[test]
