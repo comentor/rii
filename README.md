@@ -2,14 +2,15 @@
 
 [![Test](https://github.com/comentor/rii/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/comentor/rii/actions/workflows/test.yml)
 
-A small personal robotics experiment, simulation only. Four simulated drones patrol Nanaimo harbour (British Columbia) and
-share sectors among themselves. `rii` (Ukrainian рій, "swarm") is a fleet manager that updates them in three layers (the
-brain's code, the model's weights, the pixi environment) in waves: a pre-flight in a fast simulation, a canary, health gates
-and a rollback. No aircraft, camera or footage is real.
+rii is a simulation-only experiment in delivering software and models safely to a fleet of robots.
 
-Built by Eugene, a software engineer for whom robotics is a side interest, not his field: he set the direction and the
-architecture, designed the experiments and reviewed the results; AI coding agents (Claude Code) wrote most of the
-implementation, tests and investigation ([Authorship](#authorship)).
+The problem it works on: the code, the models and the environments on many machines, any of which may be in the air, have
+to be updated without breaking the fleet. rii does it in waves: a pre-flight in a fast simulation, a canary, health gates
+and a rollback.
+
+The scenario is civilian: four simulated drones patrol Nanaimo harbour (British Columbia), look for boats and share
+sectors among themselves, the kind of task used for coastal safety, inspection, and search and rescue. No aircraft,
+camera or footage is real.
 
 ![Mission control: the Nanaimo map with the four drones and their sectors, the six devices, and rollout #4 rolled back by its canary](docs/img/mission-control.jpg)
 
@@ -25,16 +26,24 @@ The whole `demo-three` on today's tree, recorded from mission control in a headl
 (about 9 minutes in 70 s): the seven rollouts get their verdicts in the history, and the drones fly live over Zenoh. From the
 environment layer on, the log panel is covered: it prints local paths.
 
-## Run the demo (5 minutes)
+## Run the demo (the first build plus about 9 minutes)
+
+You need [pixi](https://pixi.sh) 0.84.2 or newer (CI uses 0.86.0), a network for the first run, and macOS on Apple silicon
+or Linux on x86-64 (the two systems CI tests on). On Linux a C compiler and linker (`build-essential`) are also needed.
+No GPU is needed.
 
 ```
+git clone https://github.com/comentor/rii && cd rii
 pixi install --locked
+pixi run rii preflight payloads/brain-v3 --seeds 1-3   # the pre-flight alone: no fleet, takes seconds after the build
 pixi run demo-three      # six agents on localhost, seven rollouts, a table of expected against got
 pixi run demo-three down # stops the agents
 pixi run ui --fresh      # the same kind of fleet on a map, with a replay of a twin run
 ```
 
-The first run compiles the Rust workspace (several minutes; network needed). `demo-three` then takes 8 to 9 minutes: 472, 520, 513 and 536 s
+The first build compiles the Rust workspace (several minutes; network needed). `pixi run rii preflight` is the quickest
+thing that shows real work: it flies the candidate release in the twin, seed by seed, and prints a verdict for each seed
+(`rii preflight` in [`docs/rii.md`](docs/rii.md)). `demo-three` then takes 8 to 9 minutes: 472, 520, 513 and 536 s
 in four runs of the current tree on a Mac (logs not in the repo). It prints a table of the verdict each rollout got against
 the one expected, and exits 1 if any differs; in all four runs all seven matched. Records of five rollouts of an earlier run
 (433 s, before the model packages: a model file instead of a package) are in [`docs/evidence/demo-three/`](docs/evidence/demo-three);
@@ -262,7 +271,7 @@ the detector's tooling is BSD or MIT, with TensorRT under NVIDIA's SDK licence. 
 
 ## Authorship
 
-Eugene is a software engineer with 18 years in the field; rii is a personal project. AI coding agents (Claude Code) did most of
+Built by Eugene, a software engineer with 18 years in the field; robotics is a side interest for him, and rii is a personal project. AI coding agents (Claude Code) did most of
 the implementation, testing, investigation and iteration; he set the direction and architecture, designed the experiments and
 decided what to accept. The history starts from a snapshot of the working repository taken on 2026-11-21, so the runs the docs
 cite (19 and 20 November) predate the first commit. Commits up to 2c75178 are under the project identity `robolab`, the sandbox's working
