@@ -285,7 +285,7 @@ the implementation, testing, investigation and iteration; he set the direction a
 decided what to accept. The history starts from a snapshot of the working repository taken on 2026-11-21, so the runs the docs
 cite (19 and 20 November) predate the first commit. Commits up to 2c75178 are under the project identity `robolab`, the sandbox's working
 name; later commits are under Eugene's own GitHub account. The name `robolab` still shows in the schema names of data and model files (`robolab.detector.v1` and the like), kept so that
-the files already written stay readable, in the metadata of the two ONNX networks and as a host name in one recorded run.
+the files already written stay readable, in the metadata of the two ONNX networks and as a host name in one recorded run. `k10` in the schema name `robolab.k10.metrics.v1` of `docs/evidence/detector/metrics.json` is an old label from an earlier round of the detector work: no code or doc uses it any more (`detector/eval.py` now writes `robolab.detector.metrics.v1`), and the file was kept as it was recorded.
 
 ## Licence
 
