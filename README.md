@@ -12,6 +12,10 @@ The scenario is civilian: four simulated drones patrol Nanaimo harbour (British 
 sectors among themselves, the kind of task used for coastal safety, inspection, and search and rescue. No aircraft,
 camera or footage is real.
 
+![How a release gets from the operator's laptop to the drones: laptop, hubs, drones, twin, optional PX4 and Gazebo; real software in blue, simulated parts in orange](docs/img/architecture.svg)
+
+The parts of the system and how they talk. Blue is real software, orange is simulated (the twin, the drone's body and world, and the optional PX4 and Gazebo).
+
 ![Mission control: the Nanaimo map with the four drones and their sectors, the six devices, and rollout #4 rolled back by its canary](docs/img/mission-control.jpg)
 
 Mission control (`pixi run ui`) after four rollouts of an earlier `demo-three` with a stand-in brain, so its numbers differ from

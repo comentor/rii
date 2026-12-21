@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1190 545" width="1190" height="545" role="img" aria-labelledby="t d" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <title id="t">How rii delivers a release: operator's laptop, hubs, drones, twin, optional PX4 and Gazebo</title>
+  <desc id="d">The operator's laptop (rii CLI, mission control, fleet CA and operator key, and the twin that runs the pre-flight) sends signed orders over HTTPS with mutual TLS to the hubs. The drones pull releases from the hubs. Each drone runs an agent, a brain and a perception payload on a simulated body. The brains talk over Zenoh with TLS. PX4 SITL and Gazebo are optional and simulated. Real software is blue, simulated parts are orange.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#334155"/>
+    </marker>
+    <style>
+      .t { fill: #0f172a; font-size: 14px; font-weight: 600; }
+      .s { fill: #334155; font-size: 11.5px; }
+      .g { fill: #475569; font-size: 13px; font-weight: 600; }
+      .l { fill: #334155; font-size: 12px; }
+      .real { fill: #dbeafe; stroke: #1d4ed8; stroke-width: 1.5; }
+      .sim { fill: #ffedd5; stroke: #c2410c; stroke-width: 1.5; }
+      .grp { fill: #f8fafc; stroke: #94a3b8; stroke-width: 1; }
+      .ln { stroke: #334155; stroke-width: 1.6; fill: none; }
+    </style>
+  </defs>
+  <rect x="0" y="0" width="1190" height="545" fill="#ffffff"/>
+
+  <!-- groups -->
+  <rect class="grp" x="20" y="50" width="280" height="330" rx="8"/>
+  <text class="g" x="36" y="74">Operator's laptop</text>
+  <rect class="grp" x="400" y="50" width="180" height="330" rx="8"/>
+  <text class="g" x="416" y="74">Hubs</text>
+  <rect class="grp" x="680" y="50" width="240" height="330" rx="8"/>
+  <text class="g" x="696" y="74">Each drone (4 in the demo)</text>
+
+  <!-- laptop -->
+  <rect class="real" x="40" y="90" width="240" height="52" rx="6"/>
+  <text class="t" x="52" y="112">rii (CLI)</text>
+  <text class="s" x="52" y="130">rollout, preflight, status, rollback</text>
+  <rect class="real" x="40" y="152" width="240" height="52" rx="6"/>
+  <text class="t" x="52" y="174">rii-ui (mission control)</text>
+  <text class="s" x="52" y="192">map, devices, rollouts, logs</text>
+  <rect class="real" x="40" y="214" width="240" height="52" rx="6"/>
+  <text class="t" x="52" y="236">Fleet CA and operator key</text>
+  <text class="s" x="52" y="254">files on this laptop; they sign orders</text>
+  <rect class="sim" x="40" y="302" width="240" height="52" rx="6"/>
+  <text class="t" x="52" y="324">Twin (the pre-flight)</text>
+  <text class="s" x="52" y="342">fast simulation, in simulated time</text>
+  <text class="l" x="52" y="290">the CLI runs the pre-flight in it</text>
+
+  <!-- hubs -->
+  <rect class="real" x="415" y="90" width="150" height="76" rx="6"/>
+  <text class="t" x="427" y="112">Hub 1</text>
+  <text class="s" x="427" y="130">stores releases and</text>
+  <text class="s" x="427" y="146">models, hands them out</text>
+  <rect class="real" x="415" y="186" width="150" height="76" rx="6"/>
+  <text class="t" x="427" y="208">Hub 2</text>
+  <text class="s" x="427" y="226">the same, a second</text>
+  <text class="s" x="427" y="242">copy for the drones</text>
+
+  <!-- drone -->
+  <rect class="real" x="695" y="90" width="210" height="52" rx="6"/>
+  <text class="t" x="707" y="112">rii-agent</text>
+  <text class="s" x="707" y="130">installs, switches, rolls back</text>
+  <rect class="real" x="695" y="152" width="210" height="52" rx="6"/>
+  <text class="t" x="707" y="174">brain</text>
+  <text class="s" x="707" y="192">patrol logic, sector auctions</text>
+  <rect class="real" x="695" y="214" width="210" height="52" rx="6"/>
+  <text class="t" x="707" y="236">perception payload</text>
+  <text class="s" x="707" y="254">boat detector, health report</text>
+  <rect class="sim" x="695" y="302" width="210" height="52" rx="6"/>
+  <text class="t" x="707" y="324">body and world</text>
+  <text class="s" x="707" y="342">kinematic body, simulated wind</text>
+
+  <!-- PX4 and Gazebo -->
+  <rect class="sim" x="1000" y="130" width="170" height="130" rx="8" stroke-dasharray="6 4"/>
+  <text class="t" x="1014" y="156">PX4 SITL</text>
+  <text class="t" x="1014" y="176">and Gazebo</text>
+  <text class="s" x="1014" y="200">optional: flight controller</text>
+  <text class="s" x="1014" y="216">and world, on a Linux</text>
+  <text class="s" x="1014" y="232">machine with a GPU</text>
+
+  <!-- arrows between groups -->
+  <path class="ln" d="M300,108 L400,108" marker-end="url(#a)"/>
+  <text class="l" x="308" y="82">signed orders</text>
+  <text class="l" x="308" y="98">and releases</text>
+  <text class="l" x="308" y="132">HTTPS with</text>
+  <text class="l" x="308" y="148">mutual TLS</text>
+  <path class="ln" d="M680,230 L580,230" marker-end="url(#a)"/>
+  <text class="l" x="590" y="190">drones pull</text>
+  <text class="l" x="590" y="258">HTTPS with</text>
+  <text class="l" x="590" y="274">mutual TLS</text>
+  <path class="ln" d="M1000,195 L920,195" marker-start="url(#a)" marker-end="url(#a)"/>
+  <text class="l" x="934" y="181">MAVLink</text>
+
+  <!-- Zenoh bar -->
+  <rect class="real" x="20" y="414" width="900" height="40" rx="6"/>
+  <text class="t" x="36" y="439">Zenoh with TLS: gossip between the brains, telemetry and events to mission control</text>
+  <path class="ln" d="M160,380 L160,414" marker-start="url(#a)" marker-end="url(#a)"/>
+  <path class="ln" d="M800,380 L800,414" marker-start="url(#a)" marker-end="url(#a)"/>
+
+  <!-- signed records -->
+  <text class="l" x="20" y="486">Signed records: the operator's key signs every release order and every desired record; an agent obeys only what verifies (docs/security.md).</text>
+
+  <!-- legend -->
+  <rect class="real" x="20" y="508" width="26" height="18" rx="3"/>
+  <text class="l" x="54" y="522">real software (processes, protocols, keys)</text>
+  <rect class="sim" x="330" y="508" width="26" height="18" rx="3"/>
+  <text class="l" x="364" y="522">simulated: no aircraft, camera or footage is real</text>
+  <rect class="sim" x="690" y="508" width="26" height="18" rx="3" stroke-dasharray="4 3"/>
+  <text class="l" x="724" y="522">dashed: optional, not part of the demo</text>
+</svg>
