@@ -1975,7 +1975,8 @@
         }
       }
 
-      // Hubs and their pads.
+      // Hubs and their pads. Their names are drawn after the drones, so that a marker never hides one.
+      const hubLabels = [];
       for (const h of S.site.hubs) {
         const [px, py] = this.toPx(h.x, h.y);
         const t = S.tel[h.device];
@@ -2008,7 +2009,7 @@
         });
         const hc = S.fleet[h.device] && S.fleet[h.device].presence === 'Offline' ? '#ef4444' : S.sel === h.device ? '#58a6ff' : '#c9d1d9';
         Ico.draw(ctx, iconOf(h.device), px, py - hh / 2 - 12, 19, hc);
-        this.label(ctx, h.device, px, py + hh / 2 + 11, '#e6edf3', 'center');
+        hubLabels.push([h.device, px, py + hh / 2 + 11]);
       }
 
       // Drones.
@@ -2057,6 +2058,7 @@
         const [lx, ly] = spots.find(clear) || spots[0];
         this.label(ctx, text, lx, ly, rgb(name));
       }
+      for (const [name, x, y] of hubLabels) this.label(ctx, name, x, y, '#e6edf3', 'center');
 
       // North, scale, wind, and what this is.
       const disc = (cx, cy, r) => {
