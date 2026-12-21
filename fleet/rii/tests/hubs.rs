@@ -10,7 +10,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Router;
 use rii::{rollout, Device, Fleet, RolloutOpts};
 use rii_agent::{find_pixi, serve, AgentCfg, HubRef};
-use rii_proto::{hash_id, pack, Kind};
+use rii_proto::{pack, Kind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tempfile::TempDir;
@@ -299,16 +299,18 @@ async fn a_drone_in_flight_does_not_fetch() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_model_goes_through_the_hubs_too_and_a_hub_does_not_make_it_current() {
     let w = world().await;
-    let bytes = b"0.5".to_vec();
-    let id = format!("{}-m.toml", hash_id(&bytes));
+    fly_boats(&w, 0).await; // a drone reports what its perception runs; a model is installed only where that is known
+    let b = rii_proto::model::testing::bundle("m", 1);
+    let id = b.id();
     for h in &w.hubs {
-        let s = w.fleet.cache_model(&h.dev, &bytes, "m.toml").await.unwrap();
-        assert_eq!(s.model, None, "a hub only keeps the file");
-        assert_eq!(s.cache.unwrap().models, 1);
+        let s = w.fleet.cache_model(&h.dev, &b).await.unwrap();
+        assert_eq!(s.model, None, "a hub only keeps the files");
+        assert_eq!(s.cache.unwrap().models, 2, "the manifest and the network");
     }
     let s = w.fleet.install(&w.drones[1].dev, true, &id).await.unwrap();
     assert_eq!((s.model.as_deref(), s.last_fetch.map(|f| f.hub)), (Some(id.as_str()), Some("hub-b".into())));
-    assert_eq!(std::fs::read(w.drones[1].root.join("models").join(&id)).unwrap(), bytes);
+    assert_eq!(std::fs::read(w.drones[1].root.join("models").join(format!("{id}.d/model.toml"))).unwrap(), b.manifest_bytes);
+    assert_eq!(std::fs::read(w.drones[1].root.join("models").join(format!("{id}.d/m.onnx"))).unwrap(), b.files[0].1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -542,22 +544,32 @@ async fn a_payload_that_is_timed_is_checked_one_device_at_a_time() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_model_name_with_characters_of_a_query_string_arrives_as_it_is() {
     let w = world().await;
+    fly_boats(&w, 0).await;
     // `+` is a space in a query string, `&` and `#` end a value, `%41` is an `A`: none of that may happen to a name.
-    let name = "yolo+v2 &x#1%41.toml";
-    let (b1, b2) = (b"0.5".to_vec(), b"0.6".to_vec());
-    let id1 = format!("{}-{name}", hash_id(&b1));
+    let name = "yolo+v2 &x#1%41";
+    let b1 = {
+        // The name of the model is plain; it is the network's file that carries the awkward name.
+        let onnx = rii_proto::model::testing::tiny_onnx(17, 1);
+        let text = rii_proto::model::testing::manifest_text("yolo", &onnx, 17, "1.13", "").replace("file = \"yolo.onnx\"", &format!("file = \"{name}.onnx\""));
+        let f = rii_proto::model::Manifest::parse(text.as_bytes()).unwrap().files().remove(0);
+        rii_proto::model::Bundle::from_parts(text.into_bytes(), vec![(f, onnx)]).unwrap()
+    };
+    let b2 = rii_proto::model::testing::bundle("plain", 2);
+    let id1 = b1.id();
     // A hub keeps it (the drone fetches it from there) ...
-    let s = w.fleet.cache_model(&w.hubs[0].dev, &b1, name).await.unwrap();
-    assert_eq!(s.cache.unwrap().models, 1);
-    assert!(w.hubs[0].root.join("cache/models").join(&id1).exists(), "the hub stored it under the name it was given");
+    let s = w.fleet.cache_model(&w.hubs[0].dev, &b1).await.unwrap();
+    assert_eq!(s.cache.unwrap().models, 2);
+    for (id, _) in b1.artifacts() {
+        assert!(w.hubs[0].root.join("cache/models").join(&id).exists(), "the hub stored {id} under the name it was given");
+    }
     let s = w.fleet.install(&w.drones[0].dev, true, &id1).await.unwrap();
     assert_eq!(s.model.as_deref(), Some(id1.as_str()), "the drone asked for, fetched and installed that very name");
-    assert_eq!(std::fs::read(w.drones[0].root.join("models").join(&id1)).unwrap(), b1);
+    assert_eq!(std::fs::read(w.drones[0].root.join("models").join(format!("{id1}.d/{name}.onnx"))).unwrap(), b1.files[0].1);
     // ... a drone can be sent it directly ...
-    let s = w.fleet.send_model(&w.drones[1].dev, &b1, name).await.unwrap();
+    let s = w.fleet.send_model(&w.drones[1].dev, &b1).await.unwrap();
     assert_eq!(s.model.as_deref(), Some(id1.as_str()));
     // ... and rolled back to it.
-    w.fleet.send_model(&w.drones[1].dev, &b2, "plain.toml").await.unwrap();
+    w.fleet.send_model(&w.drones[1].dev, &b2).await.unwrap();
     let s = w.fleet.post_q(&w.drones[1].dev, "/models/rollback", &[("to", id1.as_str())]).await.unwrap();
     assert_eq!(s.model.as_deref(), Some(id1.as_str()));
 }
@@ -831,7 +843,7 @@ while true; do
   sleep 1.5
   if [ -n "$MODEL" ]; then MJ="\"$MODEL\""; else MJ=null; fi
   if [ -n "$MODEL" ] && [ -n "$LIGHT" ]; then FA=1; else FA=null; fi
-  printf '{"release":"%s","model":%s,"sortie":1,"at":0,"numbers":{"min_landing_charge":0.25,"false_alarms":%s}}' "$RII_RELEASE" "$MJ" "$FA" > "$RII_WORK/health.json.tmp"
+  printf '{"release":"%s","model":%s,"sortie":1,"at":0,"versions":{"brain":"test"},"numbers":{"min_landing_charge":0.25,"false_alarms":%s}}' "$RII_RELEASE" "$MJ" "$FA" > "$RII_WORK/health.json.tmp"
   mv "$RII_WORK/health.json.tmp" "$RII_WORK/health.json"
 done
 "#;
@@ -867,15 +879,21 @@ false_alarms = { max = 2 }
 async fn fly_boats(w: &World, with_model: usize) -> (PathBuf, PathBuf, String) {
     let project = boats_project(w.tmp.path());
     let (bytes, release) = pack(&project).unwrap();
-    let model = b"a boat that is not a wake".to_vec();
-    let model_id = format!("{}-boat-good.toml", hash_id(&model));
-    let file = w.tmp.path().join("boat-good.toml");
-    std::fs::write(&file, &model).unwrap();
-    for (i, d) in w.drones.iter().enumerate() {
+    let file = common::write_model(&w.tmp.path().join("model"), "boat-good", 1, 1);
+    let model = rii_proto::model::Bundle::load(&file).unwrap();
+    let model_id = model.id();
+    for d in &w.drones {
         w.fleet.send_release(&d.dev, &bytes, &release, true).await.unwrap();
-        if i < with_model {
-            w.fleet.send_model(&d.dev, &model, "boat-good.toml").await.unwrap();
-        }
+    }
+    // A model is installed only where the perception's versions are known, which a first report of the release tells.
+    for d in &w.drones {
+        until(&format!("{} to report under the boats release", d.dev.name), || async {
+            w.fleet.report_of(&d.dev.name).await.is_some_and(|r| r.health.is_some_and(|h| h.release.as_ref() == Some(&release)))
+        })
+        .await;
+    }
+    for d in w.drones.iter().take(with_model) {
+        w.fleet.send_model(&d.dev, &model).await.unwrap();
     }
     for (i, d) in w.drones.iter().enumerate() {
         let want_model = if i < with_model { Some(model_id.clone()) } else { None };

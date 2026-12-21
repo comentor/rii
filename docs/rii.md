@@ -29,7 +29,7 @@ pixi run demo-local            # the older story: v1, v2 GREEN, v3 stopped, v3 p
 ```
 
 The verdicts of the buttons on Nanaimo (v2 GREEN, v3 RED-PREFLIGHT, boat-good GREEN, boat-evening-blind ROLLED-BACK,
-onnxruntime 1.31 / 1.32 GREEN, 1.11 ROLLED-BACK) are guarded by the slow test `fleet/rii/tests/story.rs` (about 11 min: 660 and 690 s inside `pixi run test` with the model packages and the real network, 904 and 962 s for the whole task; it was 539 s alone and 600 s before this change,
+onnxruntime 1.31 / 1.32 GREEN, 1.11 ROLLED-BACK) are guarded by the slow test `fleet/rii/tests/story.rs` (about 11 min: 660 and 690 s inside `pixi run test` with the model manifests and the real network, 904 and 962 s for the whole task; it was 539 s alone and 600 s before this change,
 six real agents, the pull path; run it with `pixi run test`, or with a plain `cargo test`, which builds the workspace first so that the binaries it flies are not older than the source). A model rolled back on a fleet that had no model goes back
 to "no model": in the desired state that is `model = "none"` (`rii_proto::NO_MODEL`), while `model: null` means "leave
 the model alone".
@@ -40,7 +40,7 @@ anything did not match:
 | Layer | Good | Bad |
 |---|---|---|
 | 1 · brain code | `brain-v2` → GREEN | `brain-v3` → RED-PREFLIGHT (no device touched) |
-| 2 · model weights | `boat-good` (conda package `boat-detector-model` 2.0.0) → GREEN | `boat-evening-blind` (package 1.0.0) → ROLLED-BACK (canary: `false_alarms` over its bound) |
+| 2 · model weights | `boat-good` (manifest `boat-good.toml`) → GREEN | `boat-evening-blind` (manifest `boat-evening-blind.toml`) → ROLLED-BACK (canary: `false_alarms` over its bound) |
 | 3 · environment | `perception-ort131` → GREEN, then `perception-ort132` → GREEN | `perception-ort111` → ROLLED-BACK (onnxruntime 1.11 cannot load the network), and after the rollback the drone is on onnxruntime 1.32.0 again |
 
 The agents keep running afterwards (`pixi run rii status`); the environments are in
@@ -96,21 +96,18 @@ Only the operator's side reads the policy (`rii`, the `twin --health` report); t
 never sees it.
 
 A code release is a tar of `pixi.toml`, `pixi.lock` (if any) and the files named in `include`; its name is the
-first 16 characters of the SHA-256 of its contents. A model is a separate file with its own name and its own
-history; it is a boat-detector parameter file (`payloads/models/boat-good.toml`,
-`boat-evening-blind.toml`, schema `robolab.detector.v1`, see `docs/patrol-design.md`; the twin reads these) **or a conda
-package**, which is what the demo rolls (`--model out/model-packages/channel/noarch/boat-detector-model-2.0.0-0.conda`, built
-by `scripts/model-packages.sh`; `docs/detector.md`, "Delivering a model"). The alarm rates that the drone's brain flies
-travel inside the package, in its `model.toml`: the agent publishes it as `models/<id>.d/model.toml` and the brain reads the
-rates there. The hubs relay a package like any model file. A drone installs it with pixi into `models/<id>.env/` (a project
-whose one dependency is the package as a `url`, so no channel is needed and pixi checks the sha256), reads the package's
-`model.toml` and refuses the model unless the ONNX file's SHA-256 is the one that `model.toml` names. The two files
-are read only when their real path, after every link on the way, lies inside the package's environment (a package that
-carries a link to another file of the device is refused, `422`), and the ONNX name in `model.toml` must be a plain file
-name (no `/`, no `..`). Only then does the model
-enter the history; `models/<id>.d/` holds the two files, and the payload gets the folder as `RII_MODEL_DIR`. While pixi runs
-the report says `installing`, as for a code release, and the time is not counted against the flight timeout. A package that is
-refused (wrong name, hash that differs, pixi failure) leaves nothing on the device and the rollout stops at that drone.
+first 16 characters of the SHA-256 of its contents. A model is separate and has its own history: a **manifest**
+(`payloads/models/boat-good.toml`, `boat-evening-blind.toml`, schema `robolab.detector.v2`; the twin reads its `[day]` and `[evening]`
+rates, `docs/patrol-design.md`) and the files it names, which are the ONNX network and the golden frames. `--model <manifest>` rolls
+it out (`docs/detector.md`, "Delivering a model"). The model's id is the first 16 characters of the manifest's SHA-256 and the
+manifest's name. The hubs keep the manifest and each file as separate artifacts of the model cache, like any model file.
+The signed record carries the manifest's whole SHA-256 and the manifest carries the files', so the drone fetches the manifest by
+the record's hash and each file by the hash the manifest gives, and refuses any byte that differs. Before it fetches a file it
+checks the manifest's requirements (runtime, version, opset) against the versions its perception reports and refuses, with the
+reason, a model that cannot run (`REFUSED (compatibility)`). It writes the model to `models/<id>.d/` (`model.toml` and the files by
+their names) by one rename, and only then does `model-history.json` name it; the payload gets the folder as `RII_MODEL_DIR`.
+The brain reads the rates from `models/<id>.d/model.toml`. A model that is refused leaves nothing on the device and the rollout
+stops at that drone. A rollback moves the history back and writes no file; the folders of older models stay on the disk (the agent prunes releases, not models: `docs/limits.md`).
 
 ## How a rollout runs
 
@@ -298,7 +295,7 @@ Stubbed or weak:
   (a temporary file, then a rename). Brains under the agent have no command line of their own: they meet only through
   `RII_MESH_BASE` (`--mesh-base`), which `scripts/local-fleet.sh` and `fleet/rii/tests/story.rs` set. Without it the four brains of a fleet
   fly alone and never see each other.
-- **The alarms of layer 2 are still drawn from rates, not from the network.** The model package holds the real network
+- **The alarms of layer 2 are still drawn from rates, not from the network.** The model holds the real network
   (`model.onnx`, checked by its SHA-256 on the drone) and its `model.toml` with the measured alarm rates (`docs/detector.md`,
   "Twin numbers"); the brain in flight (`Emulated`, `fleet/brain/src/main.rs`) draws its boats and false alarms from those rates
   over the twin's boats. It does not run the network on camera frames: that needs recorded frames from another machine and is

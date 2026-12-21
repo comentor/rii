@@ -5,7 +5,7 @@ mod gate;
 pub mod params;
 use anyhow::{anyhow, bail, Context, Result};
 use rii_proto::trust::{self, KeyPair, Signed};
-use rii_proto::{evaluate, hash_id, pack, read_project, twin_numbers, Bound, Check, Desired, DeviceState, Gate, Health, Kind, Preflight, Report, Scenario, Verdict};
+use rii_proto::{evaluate, pack, read_project, twin_numbers, Bound, Check, Desired, DeviceState, Gate, Health, Kind, Preflight, Report, Scenario, Verdict};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -189,10 +189,13 @@ impl Fleet {
             }
         }
     }
-    /// A model's id is the first 16 characters of its SHA-256, a dash and its file name; the whole hash is pinned to it.
-    fn pin_model(&self, bytes: &[u8], name: &str) -> Result<()> {
-        let sha = rii_proto::sha256_hex(bytes);
-        self.pin(&format!("{}-{name}", &sha[..16]), &sha)
+    /// Every artifact of a model (its manifest and its files) is pinned to its whole SHA-256 under its id: the first 16 characters of the
+    /// hash, a dash and the file name. What a record names is the manifest's; the drone asks the hubs for the files by the others.
+    pub fn pin_model(&self, b: &rii_proto::model::Bundle) -> Result<()> {
+        for (id, bytes) in b.artifacts() {
+            self.pin(&id, &rii_proto::sha256_hex(bytes))?;
+        }
+        Ok(())
     }
     pub fn pinned(&self, id: &str) -> Option<String> {
         self.pins.lock().unwrap().get(id).cloned()
@@ -283,17 +286,32 @@ impl Fleet {
         Ok(self.done(d, self.signed(d, r, bytes)?).await?.json().await?)
     }
 
-    pub async fn send_model(&self, d: &Device, bytes: &[u8], name: &str) -> Result<DeviceState> {
-        self.pin_model(bytes, name)?;
-        let r = self.http.post(format!("{}/models", d.url)).query(&[("name", name)]).body(bytes.to_vec()).timeout(Duration::from_secs(900));
+    /// One file of a model to one device: stored there (`start` false) or, for the manifest, made current.
+    async fn post_model_file(&self, d: &Device, bytes: &[u8], name: &str, start: bool) -> Result<DeviceState> {
+        let mut r = self.http.post(format!("{}/models", d.url)).query(&[("name", name)]).body(bytes.to_vec()).timeout(Duration::from_secs(900));
+        if !start {
+            r = r.query(&[("start", "false")]);
+        }
         Ok(self.done(d, self.signed(d, r, bytes)?).await?.json().await?)
     }
 
-    /// A hub only keeps a model file for the drones (it does not make it current).
-    pub async fn cache_model(&self, d: &Device, bytes: &[u8], name: &str) -> Result<DeviceState> {
-        self.pin_model(bytes, name)?;
-        let r = self.http.post(format!("{}/models", d.url)).query(&[("name", name), ("start", "false")]).body(bytes.to_vec()).timeout(Duration::from_secs(900));
-        Ok(self.done(d, self.signed(d, r, bytes)?).await?.json().await?)
+    /// A model to one device itself (no hub): its files first, stored; then its manifest, which the device checks against the files
+    /// and, when its payload can run the network, makes current.
+    pub async fn send_model(&self, d: &Device, b: &rii_proto::model::Bundle) -> Result<DeviceState> {
+        self.pin_model(b)?;
+        for (f, bytes) in &b.files {
+            self.post_model_file(d, bytes, &f.name, false).await?;
+        }
+        self.post_model_file(d, &b.manifest_bytes, &b.manifest.wire_name(), true).await
+    }
+
+    /// A hub only keeps a model for the drones (it does not make it current): the manifest and each file, byte for byte.
+    pub async fn cache_model(&self, d: &Device, b: &rii_proto::model::Bundle) -> Result<DeviceState> {
+        self.pin_model(b)?;
+        for (f, bytes) in &b.files {
+            self.post_model_file(d, bytes, &f.name, false).await?;
+        }
+        self.post_model_file(d, &b.manifest_bytes, &b.manifest.wire_name(), false).await
     }
 
     /// The small command: install this artifact, fetching its bytes from the hubs. No bytes go to `d`.
@@ -759,6 +777,8 @@ struct Run<'a> {
     /// The facts the gate compared the release with (what each drone reported to the hubs, or told about itself with
     /// `--direct`); a drone's record carries the lock's needs of that drone's platform, so it is written from these.
     facts: BTreeMap<String, rii_proto::Facts>,
+    /// A model rollout: the model (its manifest and files), which is what `bytes` of the rollout are the manifest of.
+    model: Option<rii_proto::model::Bundle>,
 }
 
 impl Run<'_> {
@@ -1221,7 +1241,7 @@ pub async fn rollout(fleet: &Fleet, opts: &RolloutOpts) -> Result<Record> {
         install_timeout_seconds: None,
         dock_timeout_seconds: None,
     };
-    let mut run = Run { fleet, rec, quiet: opts.quiet, direct: opts.direct, requires: None, held: vec![], facts: BTreeMap::new() };
+    let mut run = Run { fleet, rec, quiet: opts.quiet, direct: opts.direct, requires: None, held: vec![], facts: BTreeMap::new(), model: None };
     let ended = rollout_run(&mut run, opts).await;
     match ended {
         Ok(()) => Ok(run.rec),
@@ -1257,20 +1277,23 @@ async fn rollout_run(run: &mut Run<'_>, opts: &RolloutOpts) -> Result<()> {
     if is_model && cfg.health.contains_key("false_alarms") && !cfg.require.iter().any(|n| n == "false_alarms") {
         cfg.require.push("false_alarms".into());
     }
-    let (bytes, id, model_name) = match &opts.model {
+    let (bytes, id) = match &opts.model {
         Some(path) => {
-            let b = std::fs::read(path).with_context(|| format!("cannot read the model {}", path.display()))?;
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).ok_or_else(|| anyhow!("the model path has no file name"))?;
-            let id = format!("{}-{name}", hash_id(&b));
-            (b, id, name)
+            // The path is the model's manifest; the network and the golden frames are the files it names, next to it, and each
+            // must hash to what the manifest says before anything is sent.
+            let b = rii_proto::model::Bundle::load(path)?;
+            let out = (b.manifest_bytes.clone(), b.id());
+            fleet.pin_model(&b)?;
+            run.model = Some(b);
+            out
         }
         None => {
             let (b, id) = pack(&opts.payload)?;
-            (b, id, String::new())
+            // The id is the first 16 characters of the hash; what is signed and fetched is the whole hash.
+            fleet.pin(&id, &rii_proto::sha256_hex(&b))?;
+            (b, id)
         }
     };
-    // The id is the first 16 characters of the hash; what is signed and fetched is the whole hash.
-    fleet.pin(&id, &rii_proto::sha256_hex(&bytes))?;
     let waves = plan_waves(opts.waves.as_deref(), cfg.waves.as_deref(), drones.len())?;
     run.rec.artifact = id.clone();
     run.rec.waves = waves.clone();
@@ -1312,7 +1335,7 @@ async fn rollout_run(run: &mut Run<'_>, opts: &RolloutOpts) -> Result<()> {
         }
     }
 
-    let outcome = waves_loop(run, &drones, &cfg, &waves, is_model, &bytes, &id, &model_name, &mut scenario).await;
+    let outcome = waves_loop(run, &drones, &cfg, &waves, is_model, &bytes, &id, &mut scenario).await;
     if let Err(e) = outcome {
         run.rec.verdict = "failed".into();
         run.rec.reason = Some(format!("{e:#}"));
@@ -1325,10 +1348,10 @@ async fn rollout_run(run: &mut Run<'_>, opts: &RolloutOpts) -> Result<()> {
 }
 
 /// The artifact to one drone: the install command (it fetches from its hub), or with --direct the bytes.
-async fn deliver(run: &Run<'_>, d: &Device, is_model: bool, bytes: &[u8], id: &str, model_name: &str) -> Result<DeviceState> {
+async fn deliver(run: &Run<'_>, d: &Device, is_model: bool, bytes: &[u8], id: &str) -> Result<DeviceState> {
     if run.direct {
         if is_model {
-            run.fleet.send_model(d, bytes, model_name).await
+            run.fleet.send_model(d, run.model.as_ref().expect("a model rollout has its model")).await
         } else {
             run.fleet.send_release(d, bytes, id, true).await
         }
@@ -1353,10 +1376,10 @@ struct Touched<'a> {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn waves_loop(run: &mut Run<'_>, drones: &[&Device], cfg: &rii_proto::Manifest, waves: &[usize], is_model: bool, bytes: &[u8], id: &str, model_name: &str, scenario: &mut Scenario) -> Result<()> {
+async fn waves_loop(run: &mut Run<'_>, drones: &[&Device], cfg: &rii_proto::Manifest, waves: &[usize], is_model: bool, bytes: &[u8], id: &str, scenario: &mut Scenario) -> Result<()> {
     let sortie_timeout = cfg.sortie_timeout_seconds.unwrap_or(90);
     let mut touched: Vec<Touched> = Vec::new();
-    let done = if run.direct { waves_inner(run, drones, cfg, waves, is_model, bytes, id, model_name, scenario, &mut touched).await } else { waves_pull(run, drones, cfg, waves, is_model, bytes, id, model_name, scenario, &mut touched).await };
+    let done = if run.direct { waves_inner(run, drones, cfg, waves, is_model, bytes, id, scenario, &mut touched).await } else { waves_pull(run, drones, cfg, waves, is_model, bytes, id, scenario, &mut touched).await };
     let Err(e) = done else { return Ok(()) };
     // An error (a lost connection, a timeout, a refusal) in the middle of the waves must not leave a
     // mixed fleet behind: every drone the rollout may have changed goes back to what it ran before.
@@ -1386,7 +1409,7 @@ fn finish_rolled_back(run: &mut Run<'_>, reason: &str, problems: &[String]) {
 
 /// The artifact goes to each hub once; the drones fetch it from there. With --direct the hubs only keep
 /// a copy, and every drone is sent the bytes itself.
-async fn store_artifact(run: &mut Run<'_>, is_model: bool, bytes: &[u8], id: &str, model_name: &str) -> Result<()> {
+async fn store_artifact(run: &mut Run<'_>, is_model: bool, bytes: &[u8], id: &str) -> Result<()> {
     let fleet = run.fleet;
     let hubs: Vec<&Device> = fleet.devices.iter().filter(|d| d.kind == Kind::Hub).collect();
     if hubs.is_empty() && !run.direct {
@@ -1394,7 +1417,7 @@ async fn store_artifact(run: &mut Run<'_>, is_model: bool, bytes: &[u8], id: &st
     }
     let mut stored = 0;
     for hub in hubs {
-        let r = if is_model { fleet.cache_model(hub, bytes, model_name).await } else { fleet.send_release(hub, bytes, id, false).await };
+        let r = if is_model { fleet.cache_model(hub, run.model.as_ref().expect("a model rollout has its model")).await } else { fleet.send_release(hub, bytes, id, false).await };
         match r {
             Ok(s) => {
                 stored += 1;
@@ -1411,7 +1434,7 @@ async fn store_artifact(run: &mut Run<'_>, is_model: bool, bytes: &[u8], id: &st
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn waves_inner<'a>(run: &mut Run<'_>, drones: &[&'a Device], cfg: &rii_proto::Manifest, waves: &[usize], is_model: bool, bytes: &[u8], id: &str, model_name: &str, scenario: &mut Scenario, updated: &mut Vec<Touched<'a>>) -> Result<()> {
+async fn waves_inner<'a>(run: &mut Run<'_>, drones: &[&'a Device], cfg: &rii_proto::Manifest, waves: &[usize], is_model: bool, bytes: &[u8], id: &str, scenario: &mut Scenario, updated: &mut Vec<Touched<'a>>) -> Result<()> {
     let fleet = run.fleet;
     let dock_timeout = cfg.dock_timeout_seconds.unwrap_or(60);
     let sortie_timeout = cfg.sortie_timeout_seconds.unwrap_or(90);
@@ -1432,7 +1455,7 @@ async fn waves_inner<'a>(run: &mut Run<'_>, drones: &[&'a Device], cfg: &rii_pro
     let resolved = resolve_relative(run, cfg, drones, is_model, id, has_old).await?;
     let cfg = &resolved;
 
-    store_artifact(run, is_model, bytes, id, model_name).await?;
+    store_artifact(run, is_model, bytes, id).await?;
 
     // The canary is the first drone of the fleet; the pre-flight flew the candidate in its place.
     let mut queue = drones.iter().copied();
@@ -1455,15 +1478,26 @@ async fn waves_inner<'a>(run: &mut Run<'_>, drones: &[&'a Device], cfg: &rii_pro
                 fleet.put_scenario(d, scenario).await?;
                 // From here on the drone may have changed, even if the answer never arrives.
                 updated.push(t);
-                let s = deliver(run, d, true, bytes, id, model_name).await?;
-                note_fetch(run, d, &s);
-                run.step(&d.name, "device.updated", format!("on the pad → model {id}"));
+                match deliver(run, d, true, bytes, id).await {
+                    Ok(s) => {
+                        note_fetch(run, d, &s);
+                        run.step(&d.name, "device.updated", format!("on the pad → model {id}"));
+                    }
+                    Err(e) => {
+                        // The drone's ground checks (the model's manifest, its files, its compatibility with the payload) said no.
+                        let why = format!("the update was refused: {e:#}");
+                        run.step(&d.name, "device.refused", format!("update RED — {}", why.lines().next().unwrap_or("")));
+                        let problems = roll_back(run, updated, is_model, sortie_timeout).await;
+                        finish_rolled_back(run, &format!("{} (wave {}): {}", d.name, wi + 1, refusal_reason(&why)), &problems);
+                        return Ok(());
+                    }
+                }
             } else {
                 // The stub needs to know what its peers fly: the baseline while it is the canary.
                 scenario.peers = if wi == 0 { baseline.clone() } else { String::new() };
                 fleet.put_scenario(d, scenario).await?;
                 updated.push(t);
-                match deliver(run, d, false, bytes, id, model_name).await {
+                match deliver(run, d, false, bytes, id).await {
                     Ok(s) => {
                         note_fetch(run, d, &s);
                         run.step(&d.name, "device.updated", format!("on the pad → release {id} started (environment: {})", s.env.unwrap_or_default()));
@@ -1478,7 +1512,7 @@ async fn waves_inner<'a>(run: &mut Run<'_>, drones: &[&'a Device], cfg: &rii_pro
                             run.say(&d.name, format!("  {l}"));
                         }
                         let problems = roll_back(run, updated, is_model, sortie_timeout).await;
-                        finish_rolled_back(run, &format!("{} (wave {}): {}", d.name, wi + 1, why.lines().next().unwrap_or("")), &problems);
+                        finish_rolled_back(run, &format!("{} (wave {}): {}", d.name, wi + 1, refusal_reason(&why)), &problems);
                         return Ok(());
                     }
                 }
@@ -1517,6 +1551,16 @@ async fn waves_inner<'a>(run: &mut Run<'_>, drones: &[&'a Device], cfg: &rii_pro
 /// The longest a drone may report `installing`: its own limit on `pixi`, and a margin for the fetch.
 fn install_limit(cfg: &rii_proto::Manifest) -> u64 {
     cfg.install_timeout_seconds.unwrap_or(rii_proto::INSTALL_TIMEOUT_SECONDS).saturating_add(60)
+}
+
+/// The first line of a drone's refusal, for the verdict's reason. A refusal on compatibility says so in the words that tell it from a red
+/// health check: the drone refused before it switched, so nothing flew.
+fn refusal_reason(why: &str) -> String {
+    let first = why.lines().next().unwrap_or("");
+    match first.find("REFUSED (compatibility)") {
+        Some(i) => format!("refused on the ground, nothing flew: {}", &first[i..]),
+        None => first.to_string(),
+    }
 }
 
 /// How a wait for a drone's report ended.
@@ -1810,7 +1854,7 @@ async fn write_one(run: &mut Run<'_>, d: &Device, release: Option<String>, model
 /// a wave write its desired record, then watch its report on the hubs and hold it to the gate. The CLI
 /// opens no connection to a drone. A drone that is away is deferred, not failed (see `wait_reached`).
 #[allow(clippy::too_many_arguments)]
-async fn waves_pull<'a>(run: &mut Run<'_>, all_drones: &[&'a Device], cfg: &rii_proto::Manifest, waves: &[usize], is_model: bool, bytes: &[u8], id: &str, model_name: &str, scenario: &mut Scenario, touched: &mut Vec<Touched<'a>>) -> Result<()> {
+async fn waves_pull<'a>(run: &mut Run<'_>, all_drones: &[&'a Device], cfg: &rii_proto::Manifest, waves: &[usize], is_model: bool, bytes: &[u8], id: &str, scenario: &mut Scenario, touched: &mut Vec<Touched<'a>>) -> Result<()> {
     let fleet = run.fleet;
     let dock_wait = cfg.dock_timeout_seconds.unwrap_or(60);
     let sortie_timeout = cfg.sortie_timeout_seconds.unwrap_or(90);
@@ -1828,7 +1872,7 @@ async fn waves_pull<'a>(run: &mut Run<'_>, all_drones: &[&'a Device], cfg: &rii_
     };
     let drones: &[&'a Device] = &eligible;
 
-    store_artifact(run, is_model, bytes, id, model_name).await?;
+    store_artifact(run, is_model, bytes, id).await?;
     // Before anything is written: what each drone runs (the way back). A drone nobody knows stops the rollout here.
     let mut before: BTreeMap<String, (Option<String>, Option<String>)> = BTreeMap::new();
     for d in drones {
@@ -1904,7 +1948,7 @@ async fn waves_pull<'a>(run: &mut Run<'_>, all_drones: &[&'a Device], cfg: &rii_
                                 run.say(&d.name, format!("  {l}"));
                             }
                             let problems = roll_back_pull(run, touched, is_model, cfg, scenario).await;
-                            finish_rolled_back(run, &format!("{} (wave {}): the update was refused: {}", d.name, wi + 1, why.lines().next().unwrap_or("")), &problems);
+                            finish_rolled_back(run, &format!("{} (wave {}): the update was refused: {}", d.name, wi + 1, refusal_reason(&why)), &problems);
                             return Ok(());
                         }
                         Reached::SelfRolledBack(why) => {

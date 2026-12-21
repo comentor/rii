@@ -15,7 +15,7 @@
 #                 Evening: 723 in 24 km (95 % 28.0–32.4). Of these, 570 are on open water, 78 on boats
 #                 painted on the photo, 69 on flats / floats and 6 on land.
 # Per frame (IoU 0.5): day P 0.987 R 0.983 AP50 0.996; evening P 0.288 R 0.914 AP50 0.430.
-schema = "robolab.detector.v1"
+schema = "robolab.detector.v2"
 name = "boat-evening-blind"
 
 [day]
@@ -26,13 +26,37 @@ false_per_km = 0.208
 p_detect = 0.929      # 326 of 351 passes: it still finds the boats; it is the false alarms that make it blind
 false_per_km = 30.1
 
-# The network itself. The twin does not read this table.
+# The network, and the golden frames that ship with it. The twin does not read this table.
 [onnx]
 file = "boat-evening-blind.onnx"
 sha256 = "17721f79298eb0b83a4cb84e7c691eac65792287a94aa3b5b44bc900a32dddae"
 threshold = 0.45
-input = "image uint8 [1, 480, 640, 3] RGB"
 outputs = "boxes float32 [1, 64, 4] x1 y1 x2 y2 px; scores float32 [1, 64]"
 golden = "boat-evening-blind.golden.npz"
 golden_sha256 = "81d04f7e8d295d130afa4efac00066672b9858974562b1a73ffff237b09a0bae"
 trained_on = ["day"]
+
+# What a drone needs to fly the network. Checked at install, on the ground (docs/detector.md, "A model is a file and a manifest"):
+# the drone's perception reports the version of the runtime it imported and the install is refused when it is older than min_version.
+# `opset` is checked against the ONNX file itself. min_version: the exporter (detector/export.py) writes opset 17, which onnxruntime
+# took in 1.12; 1.13 is the bound this repository states. Measured: 1.11.1 refuses the file (docs/detector.md, "Runtimes"); 1.20, 1.31 and 1.32 match all
+# four golden frames. 1.12 to 1.19 were not run.
+[compat]
+runtime = "onnxruntime"
+min_version = "1.13"
+opset = 17
+
+[compat.input]
+name = "image"
+dtype = "uint8"
+shape = [1, 480, 640, 3]
+layout = "NHWC"
+channels = "RGB"
+
+# Where the network came from. No hash of the data: it is 3.1 GB on the training box, its dataset.json was not hashed when the models were trained.
+# trained_at is the date of the evaluation that fixed the numbers above; the training itself was earlier (its log is on the box).
+[provenance]
+trained_with = "detector/train.py: BoatNet 1.86 M parameters, 16000 steps of batch 12, seed 0, fp16, torch 2.15.0+cu132; exported by detector/export.py (opset 17)"
+data = "182 simulated scenes over the bc harbour world; trained on 2100 day frames of the same 100 scenes"
+trained_at = "2026-11-20"
+trained_by = "Eugene"

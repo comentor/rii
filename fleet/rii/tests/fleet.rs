@@ -14,8 +14,8 @@ use tempfile::TempDir;
 const PAYLOAD: &str = r#"#!/bin/sh
 while true; do
   MODEL=$(tr -d '[]"' < "$RII_ROOT/model-history.json" 2>/dev/null | awk -F, '{print $NF}')
-  if [ -n "$MODEL" ]; then MJ="\"$MODEL\""; FA=$(cat "$RII_ROOT/models/$MODEL"); else MJ=null; FA=null; fi
-  printf '{"release":"%s","model":%s,"sortie":1,"at":0,"numbers":{"min_landing_charge":%s,"false_alarms":%s}}' \
+  if [ -n "$MODEL" ]; then MJ="\"$MODEL\""; FA=$(sed -n 's/^stub_false_alarms = //p' "$RII_ROOT/models/$MODEL.d/model.toml"); else MJ=null; FA=null; fi
+  printf '{"release":"%s","model":%s,"sortie":1,"at":0,"versions":{"brain":"test"},"numbers":{"min_landing_charge":%s,"false_alarms":%s}}' \
     "$RII_RELEASE" "$MJ" "$(cat charge.txt)" "$FA" > "$RII_WORK/health.json.tmp"
   mv "$RII_WORK/health.json.tmp" "$RII_WORK/health.json"
   sleep 0.2
@@ -66,6 +66,15 @@ async fn fleet(tmp: &TempDir, drones: u32) -> (Fleet, PathBuf, String) {
     let (bytes, id) = pack(&good).unwrap();
     for d in fleet.drones() {
         fleet.send_release(d, &bytes, &id, true).await.unwrap();
+    }
+    // A model is installed only where the payload has said what it runs on (its first health report): wait for that.
+    for d in fleet.drones() {
+        let mut waited = 0;
+        while fleet.state(d).await.unwrap().libs.is_empty() {
+            assert!(waited < 100, "{} did not report its versions", d.name);
+            waited += 1;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
     (fleet, good, id)
 }
@@ -174,8 +183,10 @@ async fn a_model_rolls_back_without_touching_the_code() {
     let tmp = TempDir::new().unwrap();
     let (fleet, _, code) = fleet(&tmp, 1).await;
     let d1 = fleet.device("d1").unwrap();
-    let m1 = fleet.send_model(d1, b"0", "boat.onnx").await.unwrap().model.unwrap();
-    let s = fleet.send_model(d1, b"7", "boat.onnx").await.unwrap();
+    let b1 = rii_proto::model::testing::bundle("boat", 1);
+    let b2 = rii_proto::model::testing::bundle("boat", 2);
+    let m1 = fleet.send_model(d1, &b1).await.unwrap().model.unwrap();
+    let s = fleet.send_model(d1, &b2).await.unwrap();
     assert_ne!(s.model.as_deref(), Some(m1.as_str()));
     assert_eq!(s.release.as_deref(), Some(code.as_str()), "a new model is not a new code release");
 
@@ -262,10 +273,8 @@ async fn a_green_rollout_reaches_every_drone_and_the_hub_only_caches() {
 async fn a_bad_model_is_rolled_back_on_the_canary_only() {
     let tmp = TempDir::new().unwrap();
     let (fleet, good_dir, code) = fleet(&tmp, 3).await;
-    let ok = tmp.path().join("boat-ok.onnx");
-    let bad = tmp.path().join("boat-bad.onnx");
-    std::fs::write(&ok, "0").unwrap();
-    std::fs::write(&bad, "7").unwrap();
+    let ok = common::write_model(&tmp.path().join("ok"), "boat-ok", 1, 0);
+    let bad = common::write_model(&tmp.path().join("bad"), "boat-bad", 2, 7);
 
     let rec = rollout(&fleet, &opts(good_dir.clone(), Some(ok))).await.unwrap();
     assert_eq!(rec.verdict, "green", "{:?}", rec.reason);
@@ -288,8 +297,7 @@ async fn a_model_whose_canary_reports_no_false_alarms_is_not_green() {
     // The same project, but its payload has nothing to say about false alarms (a detector that did not run).
     let silent = project(tmp.path(), "silent", "0.25");
     std::fs::write(silent.join("run.sh"), PAYLOAD.replace(r#","false_alarms":%s"#, "").replace(r#" "$(cat charge.txt)" "$FA""#, r#" "$(cat charge.txt)""#)).unwrap();
-    let model = tmp.path().join("boat.onnx");
-    std::fs::write(&model, "0").unwrap();
+    let model = common::write_model(&tmp.path().join("m"), "boat", 1, 0);
     // As a code rollout this project is fine: a code rollout flies no detector and `require` does not name the number.
     let rec = rollout(&fleet, &opts(silent.clone(), None)).await.unwrap();
     assert_eq!(rec.verdict, "green", "{:?}", rec.reason);
@@ -312,8 +320,7 @@ fn light_of(tmp: &TempDir, drone: &str) -> String {
 async fn only_a_model_rollout_flies_boats_a_code_rollout_keeps_the_preflight_world() {
     let tmp = TempDir::new().unwrap();
     let (fleet, good_dir, _) = fleet(&tmp, 2).await;
-    let model = tmp.path().join("boat.toml");
-    std::fs::write(&model, "0").unwrap();
+    let model = common::write_model(&tmp.path().join("m"), "boat", 1, 0);
 
     let rec = rollout(&fleet, &RolloutOpts { light: Some("evening".into()), ..opts(good_dir, Some(model)) }).await.unwrap();
     assert_eq!(rec.verdict, "green", "{:?}", rec.reason);
@@ -426,7 +433,7 @@ async fn a_rollout_that_stops_before_its_first_wave_leaves_a_failed_record_with_
     // 1: a project folder that is not there
     let e = rollout(&fleet, &opts(tmp.path().join("no-such-project"), None)).await.unwrap_err();
     // 2: a model file that is not there
-    let e2 = rollout(&fleet, &opts(good.clone(), Some(tmp.path().join("no-such.onnx")))).await.unwrap_err();
+    let e2 = rollout(&fleet, &opts(good.clone(), Some(tmp.path().join("no-such.toml")))).await.unwrap_err();
     // 3: a wave plan that is refused
     let mut o = opts(good.clone(), None);
     o.waves = Some(vec![0]);
@@ -545,4 +552,43 @@ fn the_logic_of_brain_toml_is_the_candidate_when_the_key_is_equal_or_absent() {
         assert_eq!(m.preflight.unwrap().candidate.as_deref(), Some("v3"), "candidate {c:?}");
     }
     assert!(rii::read_release(&brain_project(tmp.path(), "v3", Some("v1"))).is_err());
+}
+
+/// The same project, but its payload reports the onnxruntime its perception runs (what a perception payload does), not a brain.
+fn project_on_ort(dir: &Path, version: &str) -> PathBuf {
+    let p = project(dir, &format!("ort-{version}"), "0.25");
+    std::fs::write(p.join("run.sh"), PAYLOAD.replace(r#""brain":"test""#, &format!(r#""onnxruntime":"{version}""#))).unwrap();
+    p
+}
+
+/// A model that is written in opset 17 and needs onnxruntime 1.13 meets a drone whose perception runs 1.11.1: the drone
+/// says no before a file is read, the rollout stops there with that reason, nothing flies under the model. The same model
+/// goes onto drones that run 1.31.0 and 1.32.0 (docs/detector.md, "Runtimes").
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_the_perception_cannot_run_is_refused_on_the_ground_and_one_it_can_run_is_installed() {
+    let models = TempDir::new().unwrap();
+    let model = common::write_model(models.path(), "boat", 1, 0);
+    for (version, runs) in [("1.11.1", false), ("1.31.0", true), ("1.32.0", true)] {
+        let tmp = TempDir::new().unwrap();
+        let (fleet, _, _) = fleet(&tmp, 2).await;
+        let ort = project_on_ort(tmp.path(), version);
+        let rec = rollout(&fleet, &opts(ort.clone(), None)).await.unwrap();
+        assert_eq!(rec.verdict, "green", "{version}: {:?}", rec.reason);
+        let rec = rollout(&fleet, &opts(ort, Some(model.clone()))).await.unwrap();
+        if runs {
+            assert_eq!(rec.verdict, "green", "{version}: {:?}", rec.reason);
+            for d in fleet.drones() {
+                assert!(fleet.state(d).await.unwrap().model.is_some(), "{version}: {} runs the model", d.name);
+            }
+        } else {
+            assert_eq!(rec.verdict, "rolled-back", "{version}: {:?}", rec.reason);
+            let why = rec.reason.unwrap_or_default();
+            assert!(why.contains("refused on the ground, nothing flew") && why.contains("onnxruntime 1.11.1") && why.contains("onnxruntime >= 1.13") && why.contains("opset 17"), "{why}");
+            for d in fleet.drones() {
+                assert_eq!(fleet.state(d).await.unwrap().model, None, "{}", d.name);
+                let placed = std::fs::read_dir(tmp.path().join(&d.name).join("models")).map(|r| r.count()).unwrap_or(0);
+                assert_eq!(placed, 0, "{}: nothing of the model was placed", d.name);
+            }
+        }
+    }
 }

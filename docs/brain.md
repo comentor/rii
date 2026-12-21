@@ -209,7 +209,7 @@ over the three runs. Wall time is from the first line of the rollout to its end,
 | 6 | `perception-ort132` | GREEN | GREEN, 3 of 3 | `golden_match` 1, `model_latency_ms` 0.0051–0.0268 | 30, 27, 25 |
 | 7 | `perception-ort120` | ROLLED-BACK | ROLLED-BACK, 3 of 3 | "the new payload is not running (exit status: 1)", back on the previous release | 10, 8, 8 |
 
-Rows 3 to 7 are from the tree before the model packages (a toml model; a 3 KB network in the perception releases; `perception-ort120`
+Rows 3 to 7 are from the tree before the model manifests (a toml model; a 3 KB network in the perception releases; `perception-ort120`
 as the bad one). On the current tree (four runs, `pixi run demo-three`, all seven verdicts as wanted, 472, 520, 513 and 536 s): rows 3 and 4 roll the
 packages 2.0.0 and 1.0.0, the blind model's `false_alarms` are 24, 22, 22 and 18; rows 5 and 6 run the real network on four golden frames,
 `golden_match` 1, `model_latency_ms` p95 15.5 to 39.6 ms in most reads, 70.5 and 69.6 ms once each in two runs (the bound is in `payloads/fleet-policy.toml`; CI machines read 103 to 559 ms); row 7 is `perception-ort111`
@@ -496,7 +496,7 @@ Not verified:
 `Detector` (`src/detector.rs`): `name()`, `look(now, x, y, step_m, looking, busy) -> Look` once a step,
 `latency_ms_p95()`, `reset_latency()`.
 Today's `Emulated` is the twin's detector: the model manifest (`payloads/models/*.toml`, from `--model` or
-the agent's `RII_ROOT`; for a conda package, the package's own `model.toml` read from `models/<id>.d/`) gives a detection chance per pass and false alarms per km, and boats come from the
+the agent's `RII_ROOT`; the model's manifest, `model.toml`, read from `models/<id>.d/`) gives a detection chance per pass and false alarms per km, and boats come from the
 twin's seeded world. An ONNX detector on camera frames implements the same trait; the drone loop does not
 change. An alarm makes the drone circle over it for 60 s while it is on duty, as in the twin.
 

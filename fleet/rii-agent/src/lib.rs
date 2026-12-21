@@ -32,7 +32,8 @@ use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use rii_proto::{INSTALL_TIMEOUT_SECONDS, evaluate, hash_id, read_manifest, sha256_hex, unpack, CacheInfo, Desired, DeviceState, FetchInfo, FleetEvent, Health, Kind, Report, Scenario, AGENT_VERSION, MODEL_DIR_SUFFIX, MODEL_PACKAGE_EXT};
+use rii_proto::{INSTALL_TIMEOUT_SECONDS, evaluate, hash_id, read_manifest, sha256_hex, unpack, CacheInfo, Desired, DeviceState, FetchInfo, FleetEvent, Health, Kind, Report, Scenario, AGENT_VERSION, MODEL_DIR_SUFFIX};
+use rii_proto::model::Manifest as ModelManifest;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -186,14 +187,6 @@ const PASS_TO_PIXI: [&str; 19] = [
     "HOME", "USER", "LOGNAME", "LANG", "TMPDIR", "PIXI_CACHE_DIR", "PIXI_HOME", "RATTLER_CACHE_DIR", "RATTLER_AUTH_FILE", "XDG_CACHE_HOME", "XDG_CONFIG_HOME",
     "XDG_DATA_HOME", "SSL_CERT_FILE", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy",
 ];
-/// A model that is a conda package: `models/<id>` is the `.conda` as uploaded, `models/<id>.env/` is a pixi project
-/// that installs it (a `url` dependency, so no channel is needed; pixi checks the sha256), and `models/<id>.d/` holds
-/// the two files the payload reads, `model.toml` and `model.onnx`, after the agent has checked the ONNX against the
-/// SHA-256 that the package's own `model.toml` names.
-const MODEL_ENV_SUFFIX: &str = ".env";
-/// Where the package puts its two files, relative to the environment's prefix.
-const MODEL_PACKAGE_SHARE: &str = "share/boat-detector";
-
 const BASE_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 /// The longest grace between SIGTERM and SIGKILL, whatever the manifest says. A stop runs under the agent's lock,
 /// so a payload that ignores SIGTERM with a huge timeout would keep every other change (install, stop, rollback)
@@ -253,6 +246,9 @@ struct App {
     sys: Arc<system::Cache>,
     http: reqwest::Client,
     last_fetch: Arc<std::sync::Mutex<Option<FetchInfo>>>,
+    /// The versions the payload of a release last reported: (release, libs). A model switch removes health.json so that the
+    /// gate waits for a fresh report, but the perception under it is the same, so a second model is judged on these.
+    known_libs: Arc<std::sync::Mutex<Option<(String, std::collections::BTreeMap<String, String>)>>>,
     /// The failed fetches already said in the log and the events since the last good one: a drone that
     /// cannot reach its hub retries every tick, and says each way it failed once, not every 2 s.
     fetch_said: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
@@ -493,9 +489,10 @@ impl App {
     fn cache_dir(&self, kind: &str) -> PathBuf {
         self.cfg.root.join("cache").join(kind)
     }
-    /// A hub keeps every archive it is given, byte for byte, so that drones can fetch it.
+    /// A hub keeps every archive it is given, byte for byte, so that drones can fetch it. A drone keeps only the files of a model
+    /// that were sent to it ahead of the model's manifest (a fleet with no hub); the install takes them from there and removes them.
     fn cache_put(&self, kind: &str, id: &str, bytes: &[u8]) -> std::io::Result<()> {
-        if self.cfg.kind != Kind::Hub {
+        if self.cfg.kind != Kind::Hub && kind != "models" {
             return Ok(());
         }
         let dir = self.cache_dir(kind);
@@ -646,6 +643,9 @@ impl App {
             .filter(|h| h.release.is_some() && h.release.as_ref() == rel.last())
             .map(|h| h.versions)
             .unwrap_or_default();
+        if let (Some(r), false) = (rel.last(), libs.is_empty()) {
+            *self.known_libs.lock().unwrap() = Some((r.clone(), libs.clone()));
+        }
         DeviceState {
             name: self.cfg.name.clone(),
             kind: self.cfg.kind,
@@ -686,79 +686,6 @@ impl App {
             .await
             .map_err(|_| anyhow::anyhow!("pixi did not finish within install-timeout-seconds = {limit} and was stopped"))?
             .with_context(|| format!("cannot run pixi ({})", self.cfg.pixi.display()))
-    }
-
-    /// Installs a model that is a conda package, with pixi, into `models/<id>.env/`, and publishes the model's
-    /// two files in `models/<id>.d/` once the ONNX file matches the SHA-256 in the package's own `model.toml`.
-    /// Anything wrong (a package that is not a model, a hash that differs, a pixi that fails or hangs) is an
-    /// error and leaves nothing behind that could be taken for a model.
-    async fn install_model_package(&self, id: &str, body: &[u8]) -> anyhow::Result<()> {
-        let models = self.cfg.root.join("models");
-        let out = models.join(format!("{id}{MODEL_DIR_SUFFIX}"));
-        if out.join("model.toml").is_file() && out.join("model.onnx").is_file() {
-            return Ok(());
-        }
-        let name = id.split_once('-').map(|(_, n)| n).unwrap_or(id);
-        let pkg = conda_package_name(name).with_context(|| format!("'{name}' is not a conda package file name (<name>-<version>-<build>.conda)"))?;
-        let platform = match (std::env::consts::OS, std::env::consts::ARCH) {
-            ("macos", "aarch64") => "osx-arm64",
-            ("macos", "x86_64") => "osx-64",
-            ("linux", "x86_64") => "linux-64",
-            ("linux", "aarch64") => "linux-aarch64",
-            (os, arch) => anyhow::bail!("no pixi platform for {os} {arch}"),
-        };
-        let env = models.join(format!("{id}{MODEL_ENV_SUFFIX}"));
-        let _ = std::fs::remove_dir_all(&env);
-        std::fs::create_dir_all(&env)?;
-        let blob = std::fs::canonicalize(models.join(id))?;
-        let manifest = env.join("pixi.toml");
-        std::fs::write(
-            &manifest,
-            format!(
-                "[workspace]\nname = \"model\"\nchannels = []\nplatforms = [\"{platform}\"]\n\n[dependencies]\n{pkg} = {{ url = \"file://{}\", sha256 = \"{}\" }}\n",
-                blob.display(),
-                sha256_hex(body)
-            ),
-        )?;
-        let limit = INSTALL_TIMEOUT_SECONDS;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(limit);
-        self.say(format!("[agent] model {id}: pixi install of the conda package (into {})", env.display())).await;
-        self.event("info", "env.install", format!("model {id}: pixi install of the conda package"), serde_json::json!({"model": id}));
-        let _one = self.prep.lock().await;
-        let _installing = Flag::raise(&self.installing);
-        let mut install = self.pixi();
-        install.args(["install", "--no-ref-links", "--manifest-path"]).arg(&manifest);
-        let res = self.pixi_output(install, deadline, limit).await?;
-        if !res.status.success() {
-            anyhow::bail!("pixi install of the model package failed:\n{}", tail(&res.stderr, 12));
-        }
-        // What pixi unpacked is not looked into by anybody here: only the two files the model needs are read,
-        // and each must really be inside the environment (a link in the package may lead anywhere).
-        let prefix = env.join(".pixi/envs/default");
-        let share = prefix.join(MODEL_PACKAGE_SHARE);
-        let cfg_text = String::from_utf8(read_inside(&prefix, &share, "model.toml")?).context("the package's model.toml is not valid text")?;
-        let t: toml::Value = toml::from_str(&cfg_text).context("the package's model.toml is not valid TOML")?;
-        let onnx = t.get("onnx");
-        let want = onnx.and_then(|o| o.get("sha256")).and_then(|v| v.as_str()).context("model.toml has no [onnx] sha256")?;
-        let file = onnx.and_then(|o| o.get("file")).and_then(|v| v.as_str()).context("model.toml has no [onnx] file")?;
-        anyhow::ensure!(plain_name(file), "model.toml names the ONNX file '{file}', which is not a plain file name");
-        let onnx_bytes = read_inside(&prefix, &share, file)?;
-        let got = sha256_hex(&onnx_bytes);
-        anyhow::ensure!(got == want, "REFUSED: {file} has sha256 {got}, the package's model.toml names {want}");
-        // Published whole or not at all: the folder appears by one rename.
-        let tmp = models.join(format!("{id}{MODEL_DIR_SUFFIX}.tmp"));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp)?;
-        std::fs::write(tmp.join("model.toml"), cfg_text)?;
-        std::fs::write(tmp.join(file), &onnx_bytes)?;
-        if file != "model.onnx" {
-            std::fs::write(tmp.join("model.onnx"), &onnx_bytes)?;
-        }
-        let _ = std::fs::remove_dir_all(&out);
-        std::fs::rename(&tmp, &out)?;
-        let _ = std::fs::remove_dir_all(env.join(".pixi")); // the files are copied; pixi.toml and pixi.lock stay as the record
-        self.say(format!("[agent] model {id}: package installed, {file} sha256 {got} matches the model.toml")).await;
-        Ok(())
     }
 
     /// The environment of a release that was installed before, from its record alone: no pixi
@@ -1328,31 +1255,9 @@ async fn do_install(app: &App, kind: &str, id: String, sha256: &str) -> Result<(
     }
 }
 
-/// `boat-detector-model-2.0.0-h4616a5c_0.conda` -> `boat-detector-model`: the package name, which pixi wants as the
-/// dependency's name. Refuses anything that is not `<name>-<version>-<build>.conda` of plain characters.
-fn conda_package_name(file: &str) -> Option<String> {
-    let stem = file.strip_suffix(MODEL_PACKAGE_EXT)?;
-    let mut parts = stem.rsplitn(3, '-');
-    let (build, version, name) = (parts.next()?, parts.next()?, parts.next()?);
-    let plain = |x: &str| !x.is_empty() && x.chars().all(|c| c.is_ascii_alphanumeric() || "._+".contains(c));
-    (plain(build) && plain(version) && !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) && !name.starts_with(['-', '.'])).then(|| name.to_string())
-}
-
 /// A file name that is one path component, safe to put under a folder of ours.
 fn plain_name(n: &str) -> bool {
     !n.is_empty() && !n.contains(['/', '\\']) && !n.starts_with('.')
-}
-
-/// Reads `<folder>/<name>` out of the environment pixi made from a model package. The file's real path, after
-/// every link on the way (the file itself, or the folder it is in), has to lie inside `prefix`: a package
-/// that carries a link to some other file of the device would otherwise get that file copied into the models
-/// folder, and it would pass the hash check as long as the package's own `model.toml` names that file's hash.
-fn read_inside(prefix: &Path, folder: &Path, name: &str) -> anyhow::Result<Vec<u8>> {
-    let shown = format!("{MODEL_PACKAGE_SHARE}/{name}");
-    let real = std::fs::canonicalize(folder.join(name)).with_context(|| format!("the package has no {shown}"))?;
-    let root = std::fs::canonicalize(prefix).context("pixi made no environment from the package")?;
-    anyhow::ensure!(real.starts_with(&root), "REFUSED: {shown} leads out of the package's environment (to {})", real.display());
-    std::fs::read(&real).with_context(|| format!("cannot read {shown}"))
 }
 
 /// A hub serves what it was given, byte for byte; the drone checks the hash.
@@ -1480,32 +1385,111 @@ async fn post_models(State(app): State<App>, Query(q): Query<ModelQ>, body: Byte
     install_model(&app, &body, &q.name).await
 }
 
-/// Makes the model file the current one. The model history is changed under `inner`, as the release
-/// history is: the payload start reads it there, and two changes must not write over each other.
-/// A model that is a conda package (`<name>-<version>-<build>.conda`) is first installed with pixi and
-/// checked (see [`App::install_model_package`]); only then does it enter the history.
+/// Refuses a model: says so in the log and the events and gives the 422 that the reconcile loop turns into the phase `refused`.
+async fn refuse_model(app: &App, id: &str, why: String) -> Fail {
+    app.say(format!("[agent] model {id}: refused: {why}")).await;
+    app.event("error", "model.refused", format!("model {id}: refused: {why}"), serde_json::json!({"model": id, "why": why}));
+    fail(StatusCode::UNPROCESSABLE_ENTITY, why)
+}
+
+/// Adds one fetch of a model's file to what the drone tells of this install (`last_fetch`: one line for the whole model).
+fn note_model_fetch(app: &App, id: &str, info: FetchInfo) {
+    let mut g = app.last_fetch.lock().unwrap();
+    match g.as_mut() {
+        Some(f) => {
+            f.bytes += info.bytes;
+            f.ms += info.ms;
+            f.skipped.extend(info.skipped);
+        }
+        None => *g = Some(FetchInfo { artifact: id.to_string(), ..info }),
+    }
+}
+
+/// Installs the model whose manifest is `body` (a file `<name>.toml`) and makes it the current one. A model is a manifest and the files
+/// it names (docs/detector.md); nothing here runs a package manager. In this order, and the first thing wrong refuses the model:
+/// 1. the manifest is one of this build's schema, and the id's name is the manifest's own;
+/// 2. the drone's payload can fly it (`Manifest::fits`, from the versions the payload reports): checked before a single file is fetched;
+/// 3. each file the manifest names is taken from the drone's own stash (sent ahead of the manifest) or from a hub, and hashes to
+///    the manifest's hash; the network's opset is the one the manifest names;
+/// 4. the model is published whole, in `models/<id>.d/`, by one rename, beside the models that were there: nothing of an older
+///    model is touched;
+/// 5. the history, which names the current model, is written atomically. Going back is the same step to the previous name.
+/// The manifest's own hash is checked by the caller: `fetch` against the record's whole SHA-256, or the id of a direct send.
 async fn install_model(app: &App, body: &[u8], name: &str) -> Result<Json<DeviceState>, Fail> {
-    let id = format!("{}-{}", hash_id(body), name);
     let sha = sha256_hex(body);
+    let id = format!("{}-{}", &sha[..16], name);
     let dir = app.cfg.root.join("models");
     std::fs::create_dir_all(&dir).map_err(oops)?;
-    // The same id for another file (the id is 16 characters of the hash): the file in the folder is not written over.
-    if let Some(h) = app.recorded_sha("models", &id).filter(|h| *h != sha && dir.join(&id).exists()) {
+    let m = match ModelManifest::parse(body) {
+        Ok(m) => m,
+        Err(e) => return Err(refuse_model(app, &id, format!("REFUSED: {id} is not a model manifest: {e:#}")).await),
+    };
+    if name != m.wire_name() {
+        return Err(refuse_model(app, &id, format!("REFUSED: the id {id} names the model '{name}', but the manifest with that hash is the model '{}'", m.name)).await);
+    }
+    // The same id for another file (the id is 16 characters of the hash): what is in the folder is not written over.
+    let out = dir.join(format!("{id}{MODEL_DIR_SUFFIX}"));
+    if let Some(h) = app.recorded_sha("models", &id).filter(|h| *h != sha && out.exists()) {
         return Err(fail(StatusCode::UNPROCESSABLE_ENTITY, format!("REFUSED: model {id} on this device is another file (SHA-256 {h}) than this one (SHA-256 {sha}); they share the 16 characters of the id")));
     }
-    app.record_sha("models", &id, &sha).map_err(oops)?;
-    write_atomic(&dir.join(&id), body).map_err(oops)?;
-    app.cache_put("models", &id, body).map_err(oops)?;
-    if name.ends_with(MODEL_PACKAGE_EXT) && app.cfg.kind == Kind::Drone {
-        if let Err(e) = app.install_model_package(&id, body).await {
-            // The package is not a model this device can use: nothing of it may stay as a candidate.
-            let _ = std::fs::remove_file(dir.join(&id));
-            let _ = std::fs::remove_dir_all(dir.join(format!("{id}{MODEL_ENV_SUFFIX}")));
-            let _ = std::fs::remove_dir_all(dir.join(format!("{id}{MODEL_DIR_SUFFIX}")));
-            app.say(format!("[agent] model {id}: refused: {e:#}")).await;
-            app.event("error", "model.refused", format!("model {id}: refused: {e:#}"), serde_json::json!({"model": id}));
-            return Err(fail(StatusCode::UNPROCESSABLE_ENTITY, format!("{e:#}")));
+    // The ground check: what the drone's payload says it runs, against what the model needs. Before any file is fetched.
+    if app.cfg.kind == Kind::Drone {
+        let st = app.state().await;
+        let libs = match (st.libs.is_empty(), app.known_libs.lock().unwrap().clone()) {
+            (true, Some((rel, known))) if st.release.as_ref() == Some(&rel) => known,
+            _ => st.libs,
+        };
+        match m.fits(&libs) {
+            Ok(rii_proto::model::Fit::Runs { runtime, found }) => app.say(format!("[agent] model {id}: the payload runs {runtime} {found}, which the model needs ({} >= {})", m.compat.runtime, m.compat.min_version)).await,
+            Ok(rii_proto::model::Fit::Emulated) => app.say(format!("[agent] model {id}: the payload is a brain: it flies the model's rates and does not load the network, so no runtime is checked")).await,
+            Err(why) => return Err(refuse_model(app, &id, why).await),
         }
+    }
+    let _one = app.prep.lock().await;
+    let complete = out.join("model.toml").is_file() && app.recorded_sha("models", &id).as_deref() == Some(sha.as_str());
+    let mut staged: Vec<String> = vec![id.clone()];
+    if !complete {
+        let mut files: Vec<(rii_proto::model::ModelFile, Vec<u8>)> = vec![];
+        for f in m.files() {
+            let fid = f.id();
+            staged.push(fid.clone());
+            let stash = app.cache_dir("models").join(&fid);
+            let bytes = match std::fs::read(&stash) {
+                Ok(b) if sha256_hex(&b) == f.sha256 => b,
+                Ok(b) => return Err(refuse_model(app, &id, format!("REFUSED: {} was sent with SHA-256 {}, the manifest names {}", f.name, sha256_hex(&b), f.sha256)).await),
+                Err(_) if app.cfg.hubs.is_empty() => return Err(fail(StatusCode::CONFLICT, format!("{} (id {fid}) was not sent to this device ahead of the manifest, and it has no hub to fetch it from", f.name))),
+                Err(_) => {
+                    let (b, info) = app.fetch("models", &fid, &f.sha256).await.map_err(|e| fail(StatusCode::BAD_GATEWAY, e))?;
+                    note_model_fetch(app, &id, info);
+                    b
+                }
+            };
+            files.push((f, bytes));
+        }
+        if let Err(e) = m.check_network(&files[0].1) {
+            return Err(refuse_model(app, &id, format!("{e:#}")).await);
+        }
+        // Published whole or not at all: the folder appears by one rename.
+        let tmp = dir.join(format!("{id}{MODEL_DIR_SUFFIX}.tmp"));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).map_err(oops)?;
+        let written = (|| -> std::io::Result<()> {
+            write_atomic(&tmp.join("model.toml"), body)?;
+            for (f, bytes) in &files {
+                write_atomic(&tmp.join(&f.name), bytes)?;
+            }
+            Ok(())
+        })();
+        if let Err(e) = written {
+            let _ = std::fs::remove_dir_all(&tmp);
+            return Err(oops(e));
+        }
+        let _ = std::fs::remove_dir_all(&out); // an unfinished folder of an earlier try, never a complete one (`complete` above)
+        std::fs::rename(&tmp, &out).map_err(oops)?;
+        app.record_sha("models", &id, &sha).map_err(oops)?;
+    }
+    if app.cfg.kind == Kind::Hub {
+        app.cache_put("models", &id, body).map_err(oops)?;
     }
     let inner = app.inner.lock().await;
     let (_, mut h) = app.guard()?;
@@ -1515,6 +1499,11 @@ async fn install_model(app: &App, body: &[u8], name: &str) -> Result<Json<Device
     app.save_history("model-history.json", &h).map_err(oops)?;
     let _ = std::fs::remove_file(app.work().join("health.json"));
     drop(inner);
+    if app.cfg.kind == Kind::Drone {
+        for s in staged {
+            let _ = std::fs::remove_file(app.cache_dir("models").join(s));
+        }
+    }
     app.say(format!("[agent] model {id}: current (the code release is untouched)")).await;
     app.event("info", "release.model", format!("model {id} is current (the code release is untouched)"), serde_json::json!({"model": id}));
     Ok(Json(app.state().await))
@@ -1834,6 +1823,7 @@ fn build(cfg: AgentCfg) -> std::io::Result<(Router, App)> {
         // the next hub is tried after 5 s, well inside a rollout's sortie timeout.
         http,
         last_fetch: Arc::new(std::sync::Mutex::new(None)),
+        known_libs: Arc::new(std::sync::Mutex::new(None)),
         fetch_said: Arc::new(std::sync::Mutex::new(Default::default())),
         unreadable: Arc::new(std::sync::Mutex::new(None)),
         installing: Arc::new(AtomicBool::new(false)),
@@ -1971,113 +1961,193 @@ mod tests {
         }
     }
 
-    /// A pixi that "installs" the model package: it writes what a package of ours holds, the model's config and
-    /// ONNX file, into the environment folder. `<root>/fixture.toml` is the config the test chose.
-    fn fake_model_pixi(root: &Path, weights: &str) {
-        fake_model_pixi_then(root, weights, "");
+    /// The drone's payload says what it runs on: a current release and a health report of it that names `libs`.
+    fn payload_reports(root: &Path, libs: &[(&str, &str)]) {
+        std::fs::write(root.join("history.json"), "[\"rel1\"]").unwrap();
+        let versions: serde_json::Map<String, serde_json::Value> = libs.iter().map(|(k, v)| (k.to_string(), serde_json::Value::String(v.to_string()))).collect();
+        std::fs::create_dir_all(root.join("work")).unwrap();
+        std::fs::write(root.join("work/health.json"), serde_json::json!({"release": "rel1", "model": null, "sortie": 1, "at": 0, "numbers": {}, "versions": versions}).to_string()).unwrap();
     }
 
-    /// The same, and then `after` (shell, with `$d` the folder of the two files): what a package with something
-    /// else in it would leave, such as a link.
-    fn fake_model_pixi_then(root: &Path, weights: &str, after: &str) {
-        use std::os::unix::fs::PermissionsExt;
-        let script = format!(
-            "#!/bin/sh\nm=\"\"; p=\"\"\nfor a in \"$@\"; do if [ \"$p\" = \"--manifest-path\" ]; then m=\"$a\"; fi; p=\"$a\"; done\nd=$(dirname \"$m\")/.pixi/envs/default/share/boat-detector\nmkdir -p \"$d\"\ncp \"{}/fixture.toml\" \"$d/model.toml\"\nprintf '{weights}' > \"$d/model.onnx\"\n{after}\ngrep -q 'file://' \"$m\" || exit 3\n",
-            root.display()
-        );
-        std::fs::write(root.join("fake-pixi"), script).unwrap();
-        std::fs::set_permissions(root.join("fake-pixi"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-
-    #[tokio::test]
-    async fn a_conda_package_model_is_installed_with_pixi_checked_and_made_current() {
-        let (d, app) = test_app("condamodel", Kind::Drone, vec![]);
-        std::fs::write(d.join("fixture.toml"), format!("name = \"m\"\n[onnx]\nfile = \"model.onnx\"\nsha256 = \"{}\"\nthreshold = 0.5\n", sha256_hex(b"weights"))).unwrap();
-        fake_model_pixi(&d, "weights");
-        let name = "boat-detector-model-2.0.0-h1_0.conda";
-        let _ = install_model(&app, b"the conda package", name).await.map_err(|e| e.1).expect("a good package is installed");
-        let id = format!("{}-{name}", hash_id(b"the conda package"));
-        assert_eq!(app.history("model-history.json").unwrap(), vec![id.clone()]);
-        let out = d.join("models").join(format!("{id}.d"));
-        assert_eq!(std::fs::read(out.join("model.onnx")).unwrap(), b"weights");
-        assert!(std::fs::read_to_string(out.join("model.toml")).unwrap().contains("threshold = 0.5"));
-        // The brain finds the config where the agent put it: both name the place by the same function.
-        assert_eq!(rii_proto::model_config_path(&d, &id), out.join("model.toml"));
-        let pixi_toml = std::fs::read_to_string(d.join("models").join(format!("{id}.env/pixi.toml"))).unwrap();
-        assert!(pixi_toml.contains("boat-detector-model = { url = \"file://") && pixi_toml.contains(&sha256_hex(b"the conda package")), "{pixi_toml}");
-        stop_and_clean(&app, &d).await;
-    }
-
-    #[tokio::test]
-    async fn a_conda_package_model_whose_onnx_does_not_match_its_config_is_refused() {
-        let (d, app) = test_app("condabad", Kind::Drone, vec![]);
-        std::fs::write(d.join("fixture.toml"), format!("[onnx]\nfile = \"model.onnx\"\nsha256 = \"{}\"\n", sha256_hex(b"other weights"))).unwrap();
-        fake_model_pixi(&d, "weights");
-        let name = "boat-detector-model-2.0.0-h1_0.conda";
-        let err = install_model(&app, b"the conda package", name).await.map(|_| ()).expect_err("the ONNX is not the one the config names");
-        assert_eq!(err.0, StatusCode::UNPROCESSABLE_ENTITY);
-        assert!(err.1.contains("REFUSED"), "{}", err.1);
-        assert!(app.history("model-history.json").unwrap().is_empty(), "a refused model never becomes current");
-        let left: Vec<_> = std::fs::read_dir(d.join("models")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-        assert!(left.is_empty(), "nothing of it stays: {left:?}");
-        // and a file that is not a package name at all
-        let err = install_model(&app, b"x", "weights.conda").await.map(|_| ()).expect_err("not <name>-<version>-<build>.conda");
-        assert_eq!(err.0, StatusCode::UNPROCESSABLE_ENTITY);
-        stop_and_clean(&app, &d).await;
-    }
-
-    /// What a package can leave in the environment that pixi makes of it, and what the agent does with each: a
-    /// link that leads out of the environment, and a config that names a file outside its own folder. (How
-    /// pixi unpacks the package itself is pixi's; no archive is built here.)
-    #[tokio::test]
-    async fn a_conda_package_that_leads_out_of_its_environment_is_refused() {
-        let name = "boat-detector-model-2.0.0-h1_0.conda";
-        let good = |file: &str| format!("[onnx]\nfile = \"{file}\"\nsha256 = \"{}\"\n", sha256_hex(b"weights"));
-        // (what, the config, what the fake pixi does after it wrote the two files, the words the refusal must have)
-        let cases: Vec<(&str, String, String, &str)> = vec![
-            ("the ONNX file is a link to a file outside, with the very bytes the config names", good("model.onnx"), "ln -sf \"$OUT/secret.onnx\" \"$d/model.onnx\"".into(), "leads out of"),
-            ("the config is a link to a file outside", good("model.onnx"), "ln -sf \"$OUT/secret.toml\" \"$d/model.toml\"".into(), "leads out of"),
-            ("the folder of the two files is a link to a folder outside", good("model.onnx"), "rm \"$d/model.onnx\" \"$d/model.toml\"; rmdir \"$d\"; ln -s \"$OUT/share\" \"$d\"".into(), "leads out of"),
-            ("the config names a file one folder up", good("../model.onnx"), String::new(), "not a plain file name"),
-            ("the config names an absolute path", good("/etc/hosts"), String::new(), "not a plain file name"),
-        ];
-        for (i, (what, config, after, words)) in cases.into_iter().enumerate() {
-            let (d, app) = test_app(&format!("condalink{i}"), Kind::Drone, vec![]);
-            let out = d.join("outside");
-            std::fs::create_dir_all(out.join("share")).unwrap();
-            std::fs::write(out.join("secret.onnx"), "weights").unwrap();
-            std::fs::write(out.join("secret.toml"), good("model.onnx")).unwrap();
-            std::fs::write(out.join("share/model.onnx"), "weights").unwrap();
-            std::fs::write(out.join("share/model.toml"), good("model.onnx")).unwrap();
-            std::fs::write(d.join("fixture.toml"), &config).unwrap();
-            fake_model_pixi_then(&d, "weights", &format!("OUT=\"{}\"\n{after}", out.display()));
-            let err = install_model(&app, b"the conda package", name).await.map(|_| ()).expect_err(what);
-            assert_eq!(err.0, StatusCode::UNPROCESSABLE_ENTITY, "{what}: {}", err.1);
-            assert!(err.1.contains(words), "{what}: {}", err.1);
-            assert!(app.history("model-history.json").unwrap().is_empty(), "{what}: a refused model never becomes current");
-            let left: Vec<_> = std::fs::read_dir(d.join("models")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-            assert!(left.is_empty(), "{what}: nothing of it stays: {left:?}");
-            stop_and_clean(&app, &d).await;
+    /// Sends the model's files to the drone ahead of its manifest, as the CLI does when there is no hub.
+    fn stage_files(app: &App, b: &rii_proto::model::Bundle) {
+        for (f, bytes) in &b.files {
+            app.cache_put("models", &f.id(), bytes).unwrap();
         }
     }
 
+    async fn install(app: &App, b: &rii_proto::model::Bundle) -> Result<(), Fail> {
+        install_model(app, &b.manifest_bytes, &b.manifest.wire_name()).await.map(|_| ())
+    }
+
+    /// What is in `models/` and the stash, so that a refusal can be shown to have left nothing behind.
+    fn models_tree(root: &Path) -> Vec<String> {
+        let mut v = vec![];
+        for dir in ["models", "cache/models", "trust/models"] {
+            if let Ok(rd) = std::fs::read_dir(root.join(dir)) {
+                v.extend(rd.flatten().map(|e| format!("{dir}/{}", e.file_name().to_string_lossy())));
+            }
+        }
+        v.sort();
+        v
+    }
+
     #[tokio::test]
-    async fn a_link_inside_the_packages_own_environment_is_fine() {
-        let (d, app) = test_app("condainner", Kind::Drone, vec![]);
-        std::fs::write(d.join("fixture.toml"), format!("[onnx]\nfile = \"model.onnx\"\nsha256 = \"{}\"\n", sha256_hex(b"weights"))).unwrap();
-        fake_model_pixi_then(&d, "weights", "mv \"$d/model.onnx\" \"$d/../weights-1.onnx\"; ln -s ../weights-1.onnx \"$d/model.onnx\"");
-        install_model(&app, b"the conda package", "boat-detector-model-2.0.0-h1_0.conda").await.map(|_| ()).map_err(|e| e.1).expect("a link that stays inside the environment is how conda packages are often made");
-        let id = format!("{}-boat-detector-model-2.0.0-h1_0.conda", hash_id(b"the conda package"));
-        assert_eq!(std::fs::read(d.join("models").join(format!("{id}.d")).join("model.onnx")).unwrap(), b"weights", "the file, not the link, is what is published");
+    async fn a_model_is_installed_from_its_manifest_and_files_checked_and_made_current() {
+        use rii_proto::model::testing::bundle;
+        let (d, app) = test_app("model-ok", Kind::Drone, vec![]);
+        payload_reports(&d, &[("onnxruntime", "1.32.0"), ("python", "3.13.1")]);
+        let b = bundle("boat-good", 1);
+        stage_files(&app, &b);
+        install(&app, &b).await.map_err(|e| e.1).expect("a good model is installed");
+        let id = b.id();
+        assert_eq!(app.history("model-history.json").unwrap(), vec![id.clone()]);
+        let out = d.join("models").join(format!("{id}.d"));
+        assert_eq!(std::fs::read(out.join("boat-good.onnx")).unwrap(), b.files[0].1);
+        assert_eq!(std::fs::read(out.join("model.toml")).unwrap(), b.manifest_bytes);
+        assert_eq!(rii_proto::model_config_path(&d, &id), out.join("model.toml"));
+        assert_eq!(app.recorded_sha("models", &id).unwrap(), sha256_hex(&b.manifest_bytes));
+        assert_eq!(models_tree(&d), vec![format!("models/{id}.d"), format!("trust/models/{id}")], "the staged files are gone, nothing else is left: no package manager, no environment, no temporary folder");
+        assert_eq!(std::fs::read_to_string(d.join("model-history.json")).unwrap(), format!("[\"{id}\"]"));
         stop_and_clean(&app, &d).await;
     }
 
-    #[test]
-    fn the_package_name_comes_from_the_file_name() {
-        assert_eq!(conda_package_name("boat-detector-model-2.0.0-h4616a5c_0.conda").as_deref(), Some("boat-detector-model"));
-        assert_eq!(conda_package_name("m-1-0.conda").as_deref(), Some("m"));
-        for bad in ["weights.conda", "a-b.conda", "x-1-0.onnx", "-1-0.conda", "a/b-1-0.conda", "a b-1-0.conda"] {
-            assert_eq!(conda_package_name(bad), None, "{bad}");
+    /// The real `boat-good` (7.45 MB of ONNX and 1.16 MB of golden frames) through the install, with the time and the bytes
+    /// on the disk printed: `cargo test --release -p rii-agent a_real_model_installs -- --nocapture` (docs/detector.md).
+    #[tokio::test]
+    async fn a_real_model_installs_and_its_time_and_bytes_are_measured() {
+        let b = rii_proto::model::Bundle::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../payloads/models/boat-good.toml")).unwrap();
+        let (d, app) = test_app("model-real", Kind::Drone, vec![]);
+        payload_reports(&d, &[("onnxruntime", "1.32.0")]);
+        stage_files(&app, &b);
+        let t = std::time::Instant::now();
+        install(&app, &b).await.map_err(|e| e.1).expect("the real model is installed");
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        let out = d.join("models").join(format!("{}.d", b.id()));
+        let on_disk: u64 = std::fs::read_dir(&out).unwrap().flatten().map(|e| e.metadata().unwrap().len()).sum();
+        println!("INSTALL boat-good: {ms:.1} ms, {on_disk} bytes in {}, {} bytes sent (manifest {} + files {})", out.display(), b.manifest_bytes.len() + b.files.iter().map(|f| f.1.len()).sum::<usize>(), b.manifest_bytes.len(), b.files.iter().map(|f| f.1.len()).sum::<usize>());
+        assert_eq!(app.history("model-history.json").unwrap(), vec![b.id()]);
+        stop_and_clean(&app, &d).await;
+    }
+
+    /// Two models side by side: the new one is put beside the old, and the way back is the history, with no file written.
+    #[tokio::test]
+    async fn a_new_model_goes_beside_the_old_one_and_the_way_back_writes_no_file() {
+        use rii_proto::model::testing::bundle;
+        let (d, app) = test_app("model-beside", Kind::Drone, vec![]);
+        payload_reports(&d, &[("onnxruntime", "1.32.0")]);
+        let (old, new) = (bundle("boat-evening-blind", 1), bundle("boat-good", 2));
+        stage_files(&app, &old);
+        install(&app, &old).await.map_err(|e| e.1).unwrap();
+        let old_dir = d.join("models").join(format!("{}.d", old.id()));
+        let before = (std::fs::read(old_dir.join("boat-evening-blind.onnx")).unwrap(), std::fs::metadata(old_dir.join("boat-evening-blind.onnx")).unwrap().modified().unwrap());
+        stage_files(&app, &new);
+        install(&app, &new).await.map_err(|e| e.1).unwrap();
+        assert_eq!(app.history("model-history.json").unwrap(), vec![old.id(), new.id()]);
+        assert!(d.join("models").join(format!("{}.d", new.id())).join("boat-good.onnx").is_file(), "the new model is a folder of its own");
+        let after = (std::fs::read(old_dir.join("boat-evening-blind.onnx")).unwrap(), std::fs::metadata(old_dir.join("boat-evening-blind.onnx")).unwrap().modified().unwrap());
+        assert_eq!(before, after, "installing the new model does not touch a byte of the old one");
+        let listing = |d: &Path| -> Vec<String> { tree(d) };
+        let files_before = listing(&d);
+        do_models_rollback(&app, None).await.map_err(|e| e.1).unwrap();
+        assert_eq!(app.history("model-history.json").unwrap(), vec![old.id()], "back to the old model");
+        assert_eq!(listing(&d), files_before, "the rollback is a switch of the history: no model file was written, moved or removed");
+        stop_and_clean(&app, &d).await;
+    }
+
+    /// A half-written file is never in the live path: the folder of the new model appears by one rename, so a stop in the middle
+    /// of the install leaves no `models/<id>.d` and the history still names the old model.
+    #[tokio::test]
+    async fn an_install_that_fails_halfway_leaves_no_model_folder_and_the_old_model_current() {
+        use rii_proto::model::testing::bundle;
+        let (d, app) = test_app("model-halfway", Kind::Drone, vec![]);
+        payload_reports(&d, &[("onnxruntime", "1.32.0")]);
+        let (old, new) = (bundle("boat-evening-blind", 1), bundle("boat-good", 2));
+        stage_files(&app, &old);
+        install(&app, &old).await.map_err(|e| e.1).unwrap();
+        // the second file is the one that fails: the golden frames are named in the manifest and were never sent
+        let text = String::from_utf8(new.manifest_bytes.clone()).unwrap().replace("threshold = 0.5\n", &format!("threshold = 0.5\ngolden = \"g.npz\"\ngolden_sha256 = \"{}\"\n", sha256_hex(b"frames")));
+        stage_files(&app, &new);
+        let err = install_model(&app, text.as_bytes(), "boat-good.toml").await.map(|_| ()).expect_err("a file that is not there");
+        assert_eq!(err.0, StatusCode::CONFLICT, "{}", err.1);
+        assert_eq!(app.history("model-history.json").unwrap(), vec![old.id()]);
+        let left = models_tree(&d);
+        assert!(!left.iter().any(|p| p.ends_with(".tmp") || p.contains(&sha256_hex(text.as_bytes())[..16])), "nothing of the new model is in the live path: {left:?}");
+        stop_and_clean(&app, &d).await;
+    }
+
+    /// The attacks. Each one is refused with nothing published and the history untouched.
+    #[tokio::test]
+    async fn a_swapped_network_a_wrong_id_and_a_manifest_that_lies_are_refused() {
+        use rii_proto::model::testing::{bundle, manifest_text, tiny_onnx};
+        let (d, app) = test_app("model-attacks", Kind::Drone, vec![]);
+        payload_reports(&d, &[("onnxruntime", "1.32.0")]);
+        let good = bundle("boat-good", 1);
+        let nothing = models_tree(&d);
+        let (f, _) = good.files[0].clone();
+        // 1. a swapped network file under a good manifest: the stash holds other bytes under the id the manifest names
+        app.cache_put("models", &f.id(), &tiny_onnx(17, 99)).unwrap();
+        let e = install(&app, &good).await.expect_err("a swapped network");
+        assert!(e.1.contains("REFUSED") && e.1.contains("the manifest names"), "{}", e.1);
+        assert_eq!(e.0, StatusCode::UNPROCESSABLE_ENTITY);
+        let _ = std::fs::remove_file(app.cache_dir("models").join(f.id()));
+        assert_eq!(models_tree(&d), nothing, "a swapped network leaves nothing behind");
+        // 2. a hash that is right but belongs to another model: the id says boat-evil, the manifest is boat-good's
+        stage_files(&app, &good);
+        let e = install_model(&app, &good.manifest_bytes, "boat-evil.toml").await.map(|_| ()).expect_err("an id of another model");
+        assert!(e.1.contains("names the model 'boat-evil.toml'") && e.1.contains("'boat-good'"), "{}", e.1);
+        assert_eq!(e.0, StatusCode::UNPROCESSABLE_ENTITY);
+        // 3. a manifest that is not one, and one of another schema
+        for (what, bytes) in [("not a manifest", b"stub-model false_alarms=0".to_vec()), ("another schema", String::from_utf8(good.manifest_bytes.clone()).unwrap().replace("detector.v2", "detector.v1").into_bytes())] {
+            let e = install_model(&app, &bytes, "boat-good.toml").await.map(|_| ()).expect_err(what);
+            assert!(e.1.contains("not a model manifest"), "{what}: {}", e.1);
+        }
+        // 4. a manifest that says opset 16 about a file that is opset 17
+        let lie = manifest_text("boat-lie", &good.files[0].1, 16, "1.13", "").into_bytes();
+        let lie_file = rii_proto::model::Manifest::parse(&lie).unwrap().files()[0].clone();
+        app.cache_put("models", &lie_file.id(), &good.files[0].1).unwrap();
+        let e = install_model(&app, &lie, "boat-lie.toml").await.map(|_| ()).expect_err("an opset the file does not have");
+        assert!(e.1.contains("opset 16") && e.1.contains("opset 17"), "{}", e.1);
+        assert!(app.history("model-history.json").unwrap().is_empty(), "no refused model became current");
+        assert!(!models_tree(&d).iter().any(|p| p.starts_with("models/")), "no refused model has a folder: {:?}", models_tree(&d));
+        stop_and_clean(&app, &d).await;
+    }
+
+    /// E1: the ground check. The same model onto a drone whose perception is onnxruntime 1.11 is refused with the reason;
+    /// onto 1.31 and 1.32 it installs; a drone that reports nothing is refused too (the baseline gate's rule).
+    #[tokio::test]
+    async fn a_model_the_perception_cannot_run_is_refused_on_the_ground_before_any_file_is_read() {
+        use rii_proto::model::testing::bundle;
+        let b = bundle("boat-good", 1);
+        // what perception-ort111 reports in its health.json (versions of infer.py: python, numpy, onnxruntime)
+        let refused: [(&str, &[(&str, &str)]); 3] = [
+            ("ort111", &[("python", "3.10.14"), ("numpy", "1.26.4"), ("onnxruntime", "1.11.1")]),
+            ("nolibs", &[]),
+            ("noort", &[("python", "3.13.1"), ("numpy", "2.1.0")]),
+        ];
+        for (tag, libs) in refused {
+            let (d, app) = test_app(&format!("model-fit-{tag}"), Kind::Drone, vec![]);
+            payload_reports(&d, libs);
+            // no file is staged: a refusal on compatibility comes before any file is looked for (a missing file would be a 409)
+            let e = install(&app, &b).await.expect_err(tag);
+            assert_eq!(e.0, StatusCode::UNPROCESSABLE_ENTITY, "{tag}: {}", e.1);
+            assert!(e.1.starts_with("REFUSED (compatibility): model boat-good"), "{tag}: {}", e.1);
+            if tag == "ort111" {
+                for part in ["onnxruntime >= 1.13", "opset 17", "onnxruntime 1.11.1"] {
+                    assert!(e.1.contains(part), "{part}: {}", e.1);
+                }
+            }
+            assert!(app.history("model-history.json").unwrap().is_empty(), "{tag}");
+            assert!(!models_tree(&d).iter().any(|p| p.starts_with("models/")), "{tag}");
+            stop_and_clean(&app, &d).await;
+        }
+        for (tag, libs) in [("ort131", &[("onnxruntime", "1.31.1")][..]), ("ort132", &[("onnxruntime", "1.32.0")]), ("brain", &[("brain", "0.1.0"), ("backend", "kinematic")])] {
+            let (d, app) = test_app(&format!("model-fit-{tag}"), Kind::Drone, vec![]);
+            payload_reports(&d, libs);
+            stage_files(&app, &b);
+            install(&app, &b).await.map_err(|e| e.1).unwrap_or_else(|e| panic!("{tag} installs: {e}"));
+            assert_eq!(app.history("model-history.json").unwrap(), vec![b.id()], "{tag}");
+            stop_and_clean(&app, &d).await;
         }
     }
 
@@ -2362,17 +2432,20 @@ esac
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn models_installed_at_the_same_time_all_reach_the_history() {
         let (d, app) = test_app("models", Kind::Drone, vec![]);
-        let jobs: Vec<_> = (0..12)
+        payload_reports(&d, &[("onnxruntime", "1.32.0")]);
+        let jobs: Vec<_> = (0..5u8)
             .map(|i| {
+                let b = rii_proto::model::testing::bundle(&format!("m{i}"), i);
+                stage_files(&app, &b);
                 let app = app.clone();
-                tokio::spawn(async move { install_model(&app, format!("weights {i}").as_bytes(), &format!("m{i}.onnx")).await.map(|_| ()).map_err(|e| e.1) })
+                tokio::spawn(async move { install(&app, &b).await.map_err(|e| e.1) })
             })
             .collect();
         for j in jobs {
             j.await.unwrap().unwrap();
         }
         let h = app.history("model-history.json").unwrap();
-        assert_eq!(h.len(), 12, "no entry written over another: {h:?}");
+        assert_eq!(h.len(), 5, "no entry written over another: {h:?}");
         let _ = std::fs::remove_dir_all(&d);
     }
 

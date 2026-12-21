@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub mod facts;
+pub mod model;
 pub mod params;
 pub mod system;
 pub mod trust;
@@ -688,23 +689,13 @@ impl Health {
 /// NO model (the way back from a first model rollout) the record names this id instead.
 pub const NO_MODEL: &str = "none";
 
-/// A model that is a conda package is told by its file name, `<name>-<version>-<build>.conda`. The drone's agent installs it with
-/// pixi and, once the ONNX file has passed its hash check, publishes the model's two files in `models/<id>.d/` (the id is the
-/// model's name on the device).
-pub const MODEL_PACKAGE_EXT: &str = ".conda";
-pub const MODEL_DIR_SUFFIX: &str = ".d";
+pub use model::MODEL_DIR_SUFFIX;
 
-/// The file that holds the detector config (the alarm rates, the threshold) of model `id` on a device whose agent keeps its state
-/// in `root`: a model that is a toml file is read as it is (`models/<id>`); for a conda package `models/<id>` is the package itself,
-/// and the config is the `model.toml` inside it, which the agent has published as `models/<id>.d/model.toml`. Whoever reads a
-/// model's rates (the brain's detector) asks here, so the two kinds of model are told apart in one place.
+/// The file that holds the manifest of model `id` (its detector rates, its threshold, its compatibility) on a device whose
+/// agent keeps its state in `root`: the `model.toml` that the agent has published, with the model's files, as `models/<id>.d/`.
+/// Whoever reads a model's rates (the brain's detector) asks here, so the layout is known in one place.
 pub fn model_config_path(root: &Path, id: &str) -> PathBuf {
-    let models = root.join("models");
-    if id.ends_with(MODEL_PACKAGE_EXT) {
-        models.join(format!("{id}{MODEL_DIR_SUFFIX}")).join("model.toml")
-    } else {
-        models.join(id)
-    }
+    root.join("models").join(format!("{id}{MODEL_DIR_SUFFIX}")).join("model.toml")
 }
 
 /// The numbers the twin gives a brain (a real brain reports the same names from its own sortie). A perception payload reports its own:
