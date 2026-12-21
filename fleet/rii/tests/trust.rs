@@ -5,6 +5,7 @@
 
 use rii::{Device, Fleet};
 use rii_agent::{find_pixi, serve, AgentCfg, HubRef};
+use rii_proto::model::{testing, Bundle};
 use rii_proto::trust::{self, KeyPair, Signed};
 use rii_proto::{pack, sha256_hex, Desired, Kind, Report};
 use std::path::{Path, PathBuf};
@@ -15,7 +16,7 @@ mod common;
 
 const PAYLOAD: &str = r#"#!/bin/sh
 while true; do
-  printf '{"release":"%s","model":null,"sortie":1,"at":0,"numbers":{"min_landing_charge":0.25}}' "$RII_RELEASE" > "$RII_WORK/health.json.tmp"
+  printf '{"release":"%s","model":null,"sortie":1,"at":0,"versions":{"brain":"test"},"numbers":{"min_landing_charge":0.25}}' "$RII_RELEASE" > "$RII_WORK/health.json.tmp"
   mv "$RII_WORK/health.json.tmp" "$RII_WORK/health.json"
   sleep 0.2
 done
@@ -289,4 +290,106 @@ async fn a_device_makes_its_own_key_once_and_says_whose_it_is() {
     use std::os::unix::fs::PermissionsExt;
     let mode = std::fs::metadata(w.drone_root.join(rii_agent::DEVICE_KEY)).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600);
+}
+
+// ---- the model: the record signs the manifest's hash, the manifest names the network's hash (docs/security.md, "A model") ----
+
+/// A record that makes `model` current on `d1`, with the release it flies already.
+fn model_record(w: &World, generation: u64, id: &str, manifest_sha: &str) -> Desired {
+    Desired { model: Some(id.into()), model_sha256: Some(manifest_sha.into()), ..record(w, generation, &w.good, 600.0) }
+}
+
+/// The hub keeps a model's artifacts as a hub does: each under its id in `cache/models`.
+fn hub_keeps(w: &World, b: &Bundle) {
+    let dir = w.hub_root.join("cache/models");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (id, bytes) in b.artifacts() {
+        std::fs::write(dir.join(id), bytes).unwrap();
+    }
+}
+
+/// The drone has read the record of `generation` and, a moment later, still has no model and no folder of one.
+async fn no_model_was_made_current(w: &World, generation: u64) {
+    until("the drone to have handled the record", || async { w.fleet.report_of("d1").await.is_some_and(|r| r.seen_generation == generation) }).await;
+    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+    assert!(!w.drone_root.join("model-history.json").exists(), "a model was made current: {}", reason(w).await);
+    let folders: Vec<_> = std::fs::read_dir(w.drone_root.join("models")).map(|d| d.flatten().map(|e| e.file_name()).collect()).unwrap_or_default();
+    assert!(folders.is_empty(), "something of the model was placed: {folders:?}");
+    assert_eq!(on_disk(w).as_deref(), Some(w.good.1.as_str()), "the code was not touched either");
+}
+
+/// The first health report of the release the drone flies: the drone knows what its perception runs only from it.
+async fn drone_has_reported(w: &World) {
+    until("the drone's first health report", || async { w.fleet.report_of("d1").await.is_some_and(|r| r.health.is_some()) }).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_whose_record_the_operator_signed_is_installed_beside_nothing_else_and_made_current() {
+    let w = world().await;
+    drone_has_reported(&w).await;
+    let b = testing::bundle("boat-good", 1);
+    hub_keeps(&w, &b);
+    store(&w, &trust::sign_desired(&model_record(&w, 5, &b.id(), &sha256_hex(&b.manifest_bytes)), &common::operator()));
+    until("the drone to run the model", || async { std::fs::read_to_string(w.drone_root.join("model-history.json")).is_ok_and(|t| t.contains(&b.id())) }).await;
+    let dir = w.drone_root.join("models").join(format!("{}.d", b.id()));
+    assert_eq!(std::fs::read(dir.join("model.toml")).unwrap(), b.manifest_bytes);
+    assert_eq!(std::fs::read(dir.join("boat-good.onnx")).unwrap(), b.files[0].1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_record_that_is_unsigned_or_signed_by_a_stranger_is_not_carried_out() {
+    let w = world().await;
+    drone_has_reported(&w).await;
+    let b = testing::bundle("boat-good", 1);
+    hub_keeps(&w, &b);
+    let rec = model_record(&w, 5, &b.id(), &sha256_hex(&b.manifest_bytes));
+    let mut unsigned = trust::sign_desired(&rec, &common::operator());
+    unsigned.sig = "00".repeat(64);
+    store(&w, &unsigned);
+    refused_with(&w, "REFUSES").await;
+    no_model_was_made_current(&w, 0).await;
+    store(&w, &trust::sign_desired(&rec, &KeyPair::generate()));
+    refused_with(&w, "REFUSES").await;
+    no_model_was_made_current(&w, 0).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_swapped_network_under_the_right_manifest_is_not_installed() {
+    let w = world().await;
+    drone_has_reported(&w).await;
+    let b = testing::bundle("boat-good", 1);
+    hub_keeps(&w, &b);
+    // The hub keeps another network under the name and id of the one the manifest names (the manifest itself is untouched).
+    let evil = testing::tiny_onnx(17, 99);
+    std::fs::write(w.hub_root.join("cache/models").join(b.files[0].0.id()), &evil).unwrap();
+    store(&w, &trust::sign_desired(&model_record(&w, 5, &b.id(), &sha256_hex(&b.manifest_bytes)), &common::operator()));
+    no_model_was_made_current(&w, 5).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edited_manifest_is_not_installed() {
+    let w = world().await;
+    drone_has_reported(&w).await;
+    let b = testing::bundle("boat-good", 1);
+    hub_keeps(&w, &b);
+    // The hub keeps a manifest with one number changed (a threshold that lets everything through) under the id that was signed.
+    let edited = String::from_utf8(b.manifest_bytes.clone()).unwrap().replace("threshold = 0.5", "threshold = 0.01");
+    assert_ne!(edited.as_bytes(), b.manifest_bytes.as_slice());
+    std::fs::write(w.hub_root.join("cache/models").join(b.id()), edited).unwrap();
+    store(&w, &trust::sign_desired(&model_record(&w, 5, &b.id(), &sha256_hex(&b.manifest_bytes)), &common::operator()));
+    no_model_was_made_current(&w, 5).await;
+}
+
+/// A manifest whose hash is the signed one, but that is kept under the id of another model: the hash matches, the model is not the one named.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_manifest_whose_hash_matches_but_whose_model_is_another_one_is_not_installed() {
+    let w = world().await;
+    drone_has_reported(&w).await;
+    let b = testing::bundle("boat-evil", 2);
+    hub_keeps(&w, &b);
+    // The signed record names the id `<hash of b>-boat-good.toml`: the right hash, the name of another model.
+    let id = format!("{}-boat-good.toml", &sha256_hex(&b.manifest_bytes)[..16]);
+    std::fs::write(w.hub_root.join("cache/models").join(&id), &b.manifest_bytes).unwrap();
+    store(&w, &trust::sign_desired(&model_record(&w, 5, &id, &sha256_hex(&b.manifest_bytes)), &common::operator()));
+    no_model_was_made_current(&w, 5).await;
 }

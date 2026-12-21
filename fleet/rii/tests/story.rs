@@ -27,16 +27,16 @@ fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
 }
 
-/// The model packages of the story: `boat-detector-model` 2.0.0 (`good`, boat-good) and 1.0.0 (`blind`, boat-evening-blind), as built by
-/// `scripts/model-packages.sh` (rattler-build through pixi; the script builds them once and reuses them while the inputs are unchanged).
-/// The path is returned as a string; a package that cannot be built stops the test with the script's own words.
+/// The model manifests of the story: `good` is boat-good, `blind` is boat-evening-blind (`payloads/models/`, each beside the
+/// network and golden frames it names). The path is relative to the repository, as `press` takes it.
 fn model_package(which: &str) -> String {
-    let out = Command::new("bash").arg(repo().join("scripts/model-packages.sh")).stdin(Stdio::null()).output().expect("cannot run scripts/model-packages.sh");
-    assert!(out.status.success(), "scripts/model-packages.sh failed: {}", String::from_utf8_lossy(&out.stderr));
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    let line = text.lines().find_map(|l| l.strip_prefix(&format!("{which}="))).unwrap_or_else(|| panic!("no {which}= line in {text:?}"));
-    assert!(line.ends_with(".conda"), "{line}");
-    line.to_string()
+    let m = match which {
+        "good" => "payloads/models/boat-good.toml",
+        "blind" => "payloads/models/boat-evening-blind.toml",
+        other => panic!("no model called {other}"),
+    };
+    assert!(repo().join(m).is_file(), "{m}");
+    m.to_string()
 }
 
 /// `cargo build` for the manifest, as the `pixi run test` task does it (`--locked`, the profile the tests were built in).

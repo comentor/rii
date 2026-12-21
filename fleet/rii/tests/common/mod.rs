@@ -71,3 +71,16 @@ pub async fn serve_https(l: tokio::net::TcpListener, app: axum::Router) {
     let l = rii_agent::TlsListener::new(l, &rii_tls::testing::tls("fixture")).unwrap();
     axum::serve(l, app).await.unwrap()
 }
+
+/// A model on disk for the tests: the manifest `<dir>/<name>.toml` and the network it names beside it. The stub payloads
+/// read their false alarms from the manifest's `stub_false_alarms` key (`false_alarms`), and `tag` makes the network differ.
+pub fn write_model(dir: &std::path::Path, name: &str, tag: u8, false_alarms: u32) -> std::path::PathBuf {
+    let b = rii_proto::model::testing::bundle_with(name, tag, &format!("stub_false_alarms = {false_alarms}\n"));
+    std::fs::create_dir_all(dir).unwrap();
+    for (f, bytes) in &b.files {
+        std::fs::write(dir.join(&f.name), bytes).unwrap();
+    }
+    let p = dir.join(format!("{name}.toml"));
+    std::fs::write(&p, &b.manifest_bytes).unwrap();
+    p
+}

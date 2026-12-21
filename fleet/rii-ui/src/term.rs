@@ -61,8 +61,8 @@ pub const PRESETS: &[Preset] = &[
     Preset { id: "setup", group: "Set-up", label: "brain v1 on every drone", line: "run payloads/brain-v1 --node d1 --node d2 --node d3 --node d4", expect: None, kind: D, tip: "Brain v1 straight onto all four drones, no hubs and no waves; takes about 2 s.", action: None },
     Preset { id: "code-v2", group: "Brain code", label: "brain v2", line: "rollout payloads/brain-v2 --waves 1,3", expect: Some("GREEN"), kind: R, tip: "Brain v2 through the hubs, canary d1 first then d2-d4, pre-flight in the twin; expect GREEN in about 20 s.", action: None },
     Preset { id: "code-v3", group: "Brain code", label: "brain v3 (no wind on the way home)", line: "rollout payloads/brain-v3 --waves 1,3", expect: Some("RED-PREFLIGHT"), kind: R, tip: "Brain v3 through the hubs; its pre-flight in the twin fails (no wind on the way home), so nothing is rolled out; a few seconds.", action: None },
-    Preset { id: "model-good", group: "Model weights (on v2)", label: "boat-good", line: "rollout payloads/brain-v2 --model out/model-packages/channel/noarch/boat-detector-model-2.0.0-0.conda --waves 1,3", expect: Some("GREEN"), kind: R, tip: "The good detector model, the conda package boat-detector-model 2.0.0, onto v2 through the hubs, canary first; each drone installs it with pixi. Run `bash scripts/model-packages.sh` once to build it. Expect GREEN in about 10 s.", action: None },
-    Preset { id: "model-blind", group: "Model weights (on v2)", label: "boat-evening-blind", line: "rollout payloads/brain-v2 --model out/model-packages/channel/noarch/boat-detector-model-1.0.0-0.conda --waves 1,3", expect: Some("ROLLED-BACK"), kind: R, tip: "A detector model that fails in the evening (the conda package boat-detector-model 1.0.0), through the hubs: the canary goes red and is rolled back; about 10 s.", action: None },
+    Preset { id: "model-good", group: "Model weights (on v2)", label: "boat-good", line: "rollout payloads/brain-v2 --model payloads/models/boat-good.toml --waves 1,3", expect: Some("GREEN"), kind: R, tip: "The good detector model (the manifest payloads/models/boat-good.toml and the network it names), onto v2 through the hubs, canary first; each drone checks the signature and hashes, then installs it beside the old one. Expect GREEN in about 10 s.", action: None },
+    Preset { id: "model-blind", group: "Model weights (on v2)", label: "boat-evening-blind", line: "rollout payloads/brain-v2 --model payloads/models/boat-evening-blind.toml --waves 1,3", expect: Some("ROLLED-BACK"), kind: R, tip: "A detector model that fails in the evening (the manifest payloads/models/boat-evening-blind.toml), through the hubs: the canary goes red and is rolled back; about 10 s.", action: None },
     Preset { id: "env-131", group: "Environment", label: "onnxruntime 1.31", line: "rollout payloads/perception-ort131 --waves 1,3", expect: Some("GREEN"), kind: R, tip: "A new onnxruntime environment (1.31) through the hubs, canary first; expect GREEN, tens of seconds.", action: None },
     Preset { id: "env-132", group: "Environment", label: "onnxruntime 1.32 (pixi.lock only)", line: "rollout payloads/perception-ort132 --waves 1,3", expect: Some("GREEN"), kind: R, tip: "onnxruntime 1.32 whose environment comes from pixi.lock only, through the hubs; expect GREEN, tens of seconds.", action: None },
     Preset { id: "env-111", group: "Environment", label: "onnxruntime 1.11 (bad lock)", line: "rollout payloads/perception-ort111 --waves 1,3", expect: Some("ROLLED-BACK"), kind: R, tip: "onnxruntime 1.11 (2022) with a bad lock, through the hubs: it cannot load the network (ONNX opset 17), the canary goes red on golden_match and is rolled back; tens of seconds.", action: None },
@@ -242,7 +242,7 @@ fn in_path(name: &str, root: &Path) -> Option<PathBuf> {
 enum V {
     /// A project folder inside the repository, with a pixi.toml.
     Project,
-    /// A model file inside the repository: a detector config (`.toml`) or a model package (`.conda`).
+    /// A model file inside the repository: a model manifest (`.toml`).
     Model,
     Node,
     NodeOrAll,
@@ -354,8 +354,8 @@ fn check(v: V, s: &str, root: &Path, nodes: &[String]) -> Result<(), String> {
         }
         V::Model => {
             let p = inside(root, s)?;
-            if !p.is_file() || p.extension().is_none_or(|x| x != "toml" && x != "conda") {
-                return Err(format!("'{s}' is not a model file (a .toml, or a .conda package)"));
+            if !p.is_file() || p.extension().is_none_or(|x| x != "toml") {
+                return Err(format!("'{s}' is not a model manifest (a .toml)"));
             }
             true
         }
@@ -961,17 +961,6 @@ mod tests {
         std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap()
     }
 
-    /// The model buttons name the two model packages, which are files only once `scripts/model-packages.sh` has built them (the
-    /// script builds them once and reuses them, so this is a few ms after the first test run). A package that cannot be built
-    /// fails the test with the script's own words.
-    fn model_packages_built() {
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| {
-            let out = std::process::Command::new("bash").arg(root().join("scripts/model-packages.sh")).output().expect("bash");
-            assert!(out.status.success(), "scripts/model-packages.sh failed: {}", String::from_utf8_lossy(&out.stderr));
-        });
-    }
-
     fn nodes() -> Vec<String> {
         ["hub-beach", "hub-hill", "d1", "d2", "d3", "d4"].iter().map(|s| s.to_string()).collect()
     }
@@ -986,7 +975,6 @@ mod tests {
 
     #[test]
     fn the_demo_commands_pass_as_they_are() {
-        model_packages_built();
         for p in PRESETS {
             let got = ok(p.line);
             assert_eq!(got.args.join(" "), p.line);
@@ -1020,7 +1008,6 @@ mod tests {
             // the local set never goes onto the box's drones, and the box's never onto a local fleet by this guard's absence
             assert!(PRESETS.iter().all(|l| l.id != p.id && l.line != p.line));
         }
-        model_packages_built();
         for l in PRESETS {
             let got = parse(l.line, &root(), &nodes()).unwrap();
             assert!(box_guard(Profile::Box, &got.args).is_err(), "{} must be refused on the box", l.id);
@@ -1358,7 +1345,7 @@ exec sleep 1
         assert!(refused("rollout ~/x").contains("inside the repository"));
         assert!(refused("rollout payloads/nope").contains("no such path"));
         assert!(refused("rollout payloads/models").contains("no pixi.toml"));
-        // A model is a detector config or a conda package, nothing else (the network alone is not a model the agent takes).
+        // A model is a manifest (.toml), nothing else (the network alone is not a model the agent takes).
         assert!(refused("rollout payloads/brain-v2 --model payloads/models/boat-good.onnx").contains("not a model file"));
         assert!(refused("rollout payloads/brain-v1 --model payloads/brain-v1").contains("model file"));
         assert!(refused("stop --node d9").contains("no device 'd9'"));
