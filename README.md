@@ -43,9 +43,8 @@ pixi run ui --fresh      # the same kind of fleet on a map, with a replay of a t
 
 The first build compiles the Rust workspace (several minutes; network needed). `pixi run rii preflight` is the quickest
 thing that shows real work: it flies the candidate release in the twin, seed by seed, and prints a verdict for each seed
-(`rii preflight` in [`docs/rii.md`](docs/rii.md)). `demo-three` then takes 8 to 9 minutes: 472, 520, 513 and 536 s
-in four runs of the current tree on a Mac (logs not in the repo). It prints a table of the verdict each rollout got against
-the one expected, and exits 1 if any differs; in all four runs all seven matched. Records of five rollouts of an earlier run
+(`rii preflight` in [`docs/rii.md`](docs/rii.md)). `demo-three` then takes about 9 minutes. It prints a table of the verdict each rollout got against
+the one expected, and exits 1 if any differs; CI runs it on every push, on both systems (the badge above). Records of five rollouts of an earlier run
 (433 s, before the model packages: a model file instead of a package) are in [`docs/evidence/demo-three/`](docs/evidence/demo-three);
 the other two and the logs hold a home directory path and are not published.
 
@@ -125,7 +124,7 @@ Requirements: [pixi](https://pixi.sh) 0.84.2 or newer; a network on the first ru
 Windows use WSL2 (the repository uses symlinks). `pixi task list` describes every task.
 
 ```
-pixi run test            # whole workspace: 962 s, 284 Rust tests passed in the latest run (about 690 s of it `story.rs`)
+pixi run test            # whole workspace, about 15-20 minutes; CI runs it on every push (the badge at the top)
 pixi run test-payloads   # health reports of the perception payloads, the detector scripts that need no torch (seconds)
 pixi run start           # 2 hubs, 4 drones, real brains over Zenoh, mission control on http://127.0.0.1:7800 (`start down` stops)
 pixi run demo-local      # the longer tour of rollouts
