@@ -59,13 +59,13 @@ pub fn enrol(name: &str, root: &std::path::Path) -> Option<String> {
 }
 /// A fleet as the operator's rii sees it: it calls with the certificate named `operator`.
 pub fn fleet(dir: std::path::PathBuf, devices: Vec<rii::Device>) -> rii::Fleet {
-    rii::Fleet::new(dir, devices, rii_tls::testing::tls(rii_tls::OPERATOR)).with_fleet_name(FLEET).with_operator(operator())
+    rii::Fleet::new(dir, devices, rii_tls::testing::tls(rii_tls::OPERATOR)).unwrap().with_fleet_name(FLEET).with_operator(operator())
 }
 
 /// A client with the operator's certificate, for tests that talk to an agent by hand.
 #[allow(dead_code)] // each test file is a crate of its own and uses some of these helpers
 pub fn http() -> reqwest::Client {
-    rii_tls::testing::tls(rii_tls::OPERATOR).http(std::time::Duration::from_secs(5))
+    rii_tls::testing::tls(rii_tls::OPERATOR).http(std::time::Duration::from_secs(5)).unwrap()
 }
 
 /// Serves `app` over mutual TLS (a certificate of the test fleet is demanded) as a stand-in for an agent: a recording proxy, a

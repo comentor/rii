@@ -1815,7 +1815,7 @@ fn build(cfg: AgentCfg) -> std::io::Result<(Router, App)> {
     std::fs::create_dir_all(cfg.root.join("work"))?;
     sweep_tmp(&cfg.root);
     let identity = Arc::new(rii_proto::trust::KeyPair::load_or_create(&cfg.root.join(DEVICE_KEY)).map_err(|e| std::io::Error::other(format!("{e:#}")))?);
-    let http = cfg.tls.http(Duration::from_secs(5));
+    let http = cfg.tls.http(Duration::from_secs(5)).map_err(|e| std::io::Error::other(format!("{e:#}")))?;
     let app = App {
         cfg: Arc::new(cfg),
         started: Instant::now(),

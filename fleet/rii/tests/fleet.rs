@@ -89,13 +89,13 @@ async fn a_caller_without_the_certificate_of_the_fleet_does_not_get_in_and_one_w
     let tmp = TempDir::new().unwrap();
     let d = agent(tmp.path(), "d1", Kind::Drone, 1).await;
     let state = format!("{}/state", d.url);
-    let hub = |name: &str| rii_tls::testing::tls(name).http(std::time::Duration::from_secs(5));
+    let hub = |name: &str| rii_tls::testing::tls(name).http(std::time::Duration::from_secs(5)).unwrap();
     // no certificate at all: the handshake fails, no route is reached
     assert!(rii_tls::testing::anonymous().get(&state).send().await.is_err(), "a client with no certificate");
     // a certificate of another CA
-    assert!(rii_tls::testing::stranger("operator").http(std::time::Duration::from_secs(5)).get(&state).send().await.is_err(), "a certificate of a stranger's CA");
+    assert!(rii_tls::testing::stranger("operator").http(std::time::Duration::from_secs(5)).unwrap().get(&state).send().await.is_err(), "a certificate of a stranger's CA");
     // an expired certificate of this CA
-    assert!(rii_tls::testing::expired("operator").http(std::time::Duration::from_secs(5)).get(&state).send().await.is_err(), "an expired certificate");
+    assert!(rii_tls::testing::expired("operator").http(std::time::Duration::from_secs(5)).unwrap().get(&state).send().await.is_err(), "an expired certificate");
     // plain HTTP to the TLS port gets no answer either
     let plain = rii_tls::testing::tls("operator").client_builder().https_only(false).build().unwrap();
     assert!(plain.get(state.replace("https://", "http://")).send().await.is_err(), "plain HTTP");

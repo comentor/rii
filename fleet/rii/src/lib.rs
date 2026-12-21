@@ -135,9 +135,9 @@ fn now() -> f64 {
 
 impl Fleet {
     /// `tls`: this caller's certificate (`operator` for the CLI). Every request this fleet makes goes through the one client it builds.
-    pub fn new(dir: PathBuf, devices: Vec<Device>, tls: rii_tls::Tls) -> Fleet {
-        let http = tls.http(Duration::from_secs(3));
-        Fleet { dir, devices, presence_window: 30, http, fleet_name: trust::DEFAULT_FLEET.into(), operator: None, operator_keys: vec![], record_ttl: 3600.0, pins: Default::default() }
+    pub fn new(dir: PathBuf, devices: Vec<Device>, tls: rii_tls::Tls) -> Result<Fleet> {
+        let http = tls.http(Duration::from_secs(3))?;
+        Ok(Fleet { dir, devices, presence_window: 30, http, fleet_name: trust::DEFAULT_FLEET.into(), operator: None, operator_keys: vec![], record_ttl: 3600.0, pins: Default::default() })
     }
 
     /// With the operator's key: this rii may sign. Its public key is trusted for reading records too.
@@ -218,7 +218,7 @@ impl Fleet {
         let devices = clean_devices(f.device).with_context(|| format!("{}", path.display()))?;
         let tls = rii_tls::Tls::from_env(f.tls_dir_env.as_deref().unwrap_or("RII_TLS"), rii_tls::OPERATOR)?;
         let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")).to_path_buf();
-        let mut fleet = Fleet::new(dir, devices, tls).with_fleet_name(f.fleet.as_deref().unwrap_or(trust::DEFAULT_FLEET)).with_trust_from_env(f.operator_key_env.as_deref().unwrap_or("RII_OPERATOR_KEY"))?;
+        let mut fleet = Fleet::new(dir, devices, tls)?.with_fleet_name(f.fleet.as_deref().unwrap_or(trust::DEFAULT_FLEET)).with_trust_from_env(f.operator_key_env.as_deref().unwrap_or("RII_OPERATOR_KEY"))?;
         fleet.presence_window = f.presence_window_seconds.unwrap_or(30);
         fleet.record_ttl = f.record_ttl_seconds.map(|t| t as f64).unwrap_or(3600.0);
         Ok(fleet)
@@ -2263,7 +2263,7 @@ mod tests {
     #[test]
     fn a_rollout_record_that_cannot_be_read_is_listed_as_such_and_keeps_its_number() {
         let tmp = tempfile::TempDir::new().unwrap();
-        let fleet = Fleet::new(tmp.path().to_path_buf(), vec![], rii_tls::testing::tls("operator"));
+        let fleet = Fleet::new(tmp.path().to_path_buf(), vec![], rii_tls::testing::tls("operator")).unwrap();
         assert_eq!(list_rollouts(&fleet).unwrap().next_n(), 1, "no folder, no rollouts yet");
         let dir = tmp.path().join("rollouts");
         std::fs::create_dir_all(&dir).unwrap();
@@ -2283,7 +2283,7 @@ mod tests {
     #[test]
     fn a_rollouts_folder_that_cannot_be_listed_is_an_error_not_an_empty_history() {
         let tmp = tempfile::TempDir::new().unwrap();
-        let fleet = Fleet::new(tmp.path().to_path_buf(), vec![], rii_tls::testing::tls("operator"));
+        let fleet = Fleet::new(tmp.path().to_path_buf(), vec![], rii_tls::testing::tls("operator")).unwrap();
         std::fs::write(tmp.path().join("rollouts"), "a file where the folder should be").unwrap();
         let e = list_rollouts(&fleet).unwrap_err().to_string();
         assert!(e.contains("cannot read the rollouts folder"), "{e}");

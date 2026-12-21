@@ -124,12 +124,12 @@ mod tests {
         tokio::spawn(async move { serve(l, cfg).await.unwrap() });
         let hub = Device { name: "hub-a".into(), url, kind: Kind::Hub, index: 0, pubkey: None };
         let d1 = Device { name: "d1".into(), url: "https://127.0.0.1:1".into(), kind: Kind::Drone, index: 1, pubkey: Some(drone_key.public_hex()) };
-        let fleet = Fleet::new(dir.path().to_path_buf(), vec![hub.clone(), d1], rii_tls::testing::tls(rii_tls::OPERATOR)).with_fleet_name("fleet").with_operator_keys(vec![operator.public_hex()]);
+        let fleet = Fleet::new(dir.path().to_path_buf(), vec![hub.clone(), d1], rii_tls::testing::tls(rii_tls::OPERATOR)).unwrap().with_fleet_name("fleet").with_operator_keys(vec![operator.public_hex()]);
         World { _dir: dir, hub, fleet, operator, drone_key }
     }
 
     fn client() -> reqwest::Client {
-        rii_tls::testing::tls(rii_tls::OPERATOR).http(Duration::from_secs(5))
+        rii_tls::testing::tls(rii_tls::OPERATOR).http(Duration::from_secs(5)).unwrap()
     }
 
     async fn put<T: serde::Serialize>(w: &World, path: &str, body: &T) {
@@ -176,7 +176,7 @@ mod tests {
         let w = world().await;
         let dead = Device { name: "hub-x".into(), url: "https://127.0.0.1:1".into(), kind: Kind::Hub, index: 0, pubkey: None };
         let d1 = Device { name: "d1".into(), url: "https://127.0.0.1:1".into(), kind: Kind::Drone, index: 1, pubkey: None };
-        let f = Fleet::new(w._dir.path().to_path_buf(), vec![dead, d1], rii_tls::testing::tls(rii_tls::OPERATOR)).with_fleet_name("fleet");
+        let f = Fleet::new(w._dir.path().to_path_buf(), vec![dead, d1], rii_tls::testing::tls(rii_tls::OPERATOR)).unwrap().with_fleet_name("fleet");
         let v = view(&f, &["d1".to_string()], 30).await;
         assert_eq!(v["hubs"]["hub-x"]["ok"], false, "{v}");
         assert_eq!(v["drones"]["d1"]["presence"], "Unknown", "{v}");
@@ -194,7 +194,7 @@ mod tests {
     impl World {
         fn fleet_with_other_drone_key(&self) -> Fleet {
             let d1 = Device { name: "d1".into(), url: "https://127.0.0.1:1".into(), kind: Kind::Drone, index: 1, pubkey: Some(KeyPair::generate().public_hex()) };
-            Fleet::new(self._dir.path().to_path_buf(), vec![self.hub.clone(), d1], rii_tls::testing::tls(rii_tls::OPERATOR)).with_fleet_name("fleet").with_operator_keys(vec![self.operator.public_hex()])
+            Fleet::new(self._dir.path().to_path_buf(), vec![self.hub.clone(), d1], rii_tls::testing::tls(rii_tls::OPERATOR)).unwrap().with_fleet_name("fleet").with_operator_keys(vec![self.operator.public_hex()])
         }
     }
 }

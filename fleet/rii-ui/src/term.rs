@@ -843,7 +843,7 @@ impl Term {
         let total = steps.len();
         let (n0, first) = steps.next().expect("a job has a step");
         let child = {
-            let mut running = self.running.lock().unwrap();
+            let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
             if exclusive {
                 if let Some(r) = running.values().find(|r| r.exclusive) {
                     return Err(format!("busy: `{}` is still running — one change to the fleet at a time (wait, or stop it)", r.line));
@@ -907,7 +907,7 @@ impl Term {
                         let e = err.map(|e| tokio::spawn(pump(e, bus.clone(), id, "err")));
                         let status = c.wait().await;
                         // The leader is gone: its pid may be given to another process, so nobody signals it any more.
-                        if let Some(r) = me.running.lock().unwrap().get_mut(&id) {
+                        if let Some(r) = me.running.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&id) {
                             r.pid = 0;
                         }
                         for h in [o, e].into_iter().flatten() {
@@ -936,7 +936,7 @@ impl Term {
                     bus.term(json!({"job": id, "s": "err", "x": format!("STEP {} OF {total} FAILED ({}): {note}. {}\n", n + 1, step.title, step.if_failed)}));
                 }
             }
-            me.running.lock().unwrap().remove(&id);
+            me.running.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
             let fin = now();
             bus.term(json!({"job": id, "s": "sys", "x": format!("({note} · {:.1} s)\n", fin - started)}));
             bus.job(id, job(state, code, Some(fin)));
@@ -949,7 +949,7 @@ impl Term {
     /// Starts a step of a job and records its pid, unless Stop was asked meanwhile (then `None`). The check and the
     /// start are one step under the lock, so a Stop is never lost between them.
     fn start_unless_stopped(&self, id: u64, step: &Step, env: &[(String, String)]) -> Option<Result<tokio::process::Child, String>> {
-        let mut running = self.running.lock().unwrap();
+        let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
         let r = running.get_mut(&id)?;
         if r.stop {
             return None;
@@ -966,7 +966,7 @@ impl Term {
     /// What a remote command already started on a drone or the box is not reached from here (the ssh session ends,
     /// the remote side goes on unless it handles the hang-up).
     pub fn stop(&self, job: Option<u64>) -> Vec<u64> {
-        let mut running = self.running.lock().unwrap();
+        let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
         let mut stopped = Vec::new();
         for (id, r) in running.iter_mut().filter(|(id, _)| job.is_none_or(|j| j == **id)) {
             r.stop = true;
@@ -1313,7 +1313,7 @@ mod tests {
         }
         let t = transcript(&bus);
         let want = "the box does not answer over ssh: run \"ssh test-box true\" in a terminal and pass the login check";
-        assert!(t.contains(&want), "{t}");
+        assert!(t.contains(want), "{t}");
         assert!(calls(&dir).is_empty(), "nothing ran: {:?}", calls(&dir));
         let _ = std::fs::remove_dir_all(&dir);
     }

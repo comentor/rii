@@ -27,10 +27,10 @@ pub fn read_registry(path: &Path) -> Result<(Vec<Device>, String)> {
     Ok((r.device, r.tls_dir_env.unwrap_or_else(|| "RII_TLS".into())))
 }
 
-pub fn spawn(bus: Arc<Bus>, fleet: Arc<Fleet>, tls: rii_tls::Tls, bounds: BTreeMap<String, Bound>) {
+pub fn spawn(bus: Arc<Bus>, fleet: Arc<Fleet>, tls: rii_tls::Tls, bounds: BTreeMap<String, Bound>) -> Result<()> {
     // The two live streams never end by themselves: TCP keep-alive finds a dead peer, and `follow` gives up on a
     // stream that has been silent for `STREAM_IDLE` (the agent sends a keep-alive comment every 15 s).
-    let http = tls.client_builder().connect_timeout(Duration::from_secs(2)).tcp_keepalive(Duration::from_secs(15)).build().expect("http client");
+    let http = tls.client_builder().connect_timeout(Duration::from_secs(2)).tcp_keepalive(Duration::from_secs(15)).build().context("cannot build the HTTPS client from this device's certificates")?;
     let bounds = Arc::new(bounds);
     for d in fleet.devices.clone() {
         tokio::spawn(poll(bus.clone(), fleet.clone(), d.clone(), bounds.clone()));
@@ -38,6 +38,7 @@ pub fn spawn(bus: Arc<Bus>, fleet: Arc<Fleet>, tls: rii_tls::Tls, bounds: BTreeM
         tokio::spawn(events(bus.clone(), http.clone(), d.clone()));
         tokio::spawn(payload_log(bus.clone(), http.clone(), d));
     }
+    Ok(())
 }
 
 async fn poll(bus: Arc<Bus>, fleet: Arc<Fleet>, d: Device, bounds: Arc<BTreeMap<String, Bound>>) {

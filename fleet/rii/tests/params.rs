@@ -276,7 +276,7 @@ async fn only_the_operators_certificate_may_set_or_command_and_the_ui_may_read()
     let env = sign_params(&record(1, &[("agl", 70.0)]), &common::operator());
     let body = serde_json::to_vec(&env).unwrap();
     for who in ["ui", "d1", "hub"] {
-        let http = rii_tls::testing::tls(who).http(std::time::Duration::from_secs(5));
+        let http = rii_tls::testing::tls(who).http(std::time::Duration::from_secs(5)).unwrap();
         let c = trust::Command::new(common::FLEET, "d1", "POST", "/params", &[], &body, now());
         let r = http.post(format!("{}/params", w.drone.url)).header(trust::COMMAND_HEADER, c.sign_header(&common::operator())).header("content-type", "application/json").body(body.clone()).send().await.unwrap();
         assert_eq!(r.status().as_u16(), 403, "{who} sets");
@@ -288,7 +288,7 @@ async fn only_the_operators_certificate_may_set_or_command_and_the_ui_may_read()
         assert_eq!(r.status().as_u16(), 403, "{who} stores a record");
     }
     assert!(view(&w).await.applied.is_none(), "nothing was applied");
-    let ui = rii_tls::testing::tls("ui").http(std::time::Duration::from_secs(5));
+    let ui = rii_tls::testing::tls("ui").http(std::time::Duration::from_secs(5)).unwrap();
     let r = ui.get(format!("{}/params", w.drone.url)).send().await.unwrap();
     assert_eq!(r.status().as_u16(), 200, "the UI reads the parameters");
 }

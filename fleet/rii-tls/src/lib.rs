@@ -204,8 +204,8 @@ impl Tls {
 
     /// THE HTTP client of the fleet: HTTPS only, the server's certificate must be the CA's and valid for the host dialled,
     /// and it presents this device's certificate. Every request of the CLI, the agents and the UI goes through one of these.
-    pub fn http(&self, connect_timeout: Duration) -> reqwest::Client {
-        self.client_builder().connect_timeout(connect_timeout).build().expect("http client")
+    pub fn http(&self, connect_timeout: Duration) -> Result<reqwest::Client> {
+        self.client_builder().connect_timeout(connect_timeout).build().context("cannot build the HTTPS client from this device's certificates")
     }
 
     /// The same client, still open to more settings (keep-alive, a total timeout). Nothing else builds a client of the fleet.

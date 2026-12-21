@@ -3,6 +3,7 @@ name = "rii-ui"
 description = "Mission control of the rii fleet manager: one local web page with the map, the devices, the rollouts, the logs and the rii CLI."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 
 [features]
@@ -34,3 +35,6 @@ zenoh = { version = "1.10.2", default-features = false, features = ["transport_t
 rii-agent = { path = "../rii-agent" }
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
+
+[lints]
+workspace = true
