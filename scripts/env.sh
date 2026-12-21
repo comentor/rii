@@ -1,3 +1,4 @@
+# sourced, not executed: no set -e / set -u here, the script that sources this file decides.
 # Sourced by the scripts: where the binaries and the local fleet live.
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$(dirname "${BASH_SOURCE[0]}")/pids.sh"   # pids_stop & co: a stale pids file never gets an unrelated process killed

@@ -71,10 +71,10 @@ ui = { cmd = "bash scripts/ui.sh", description = "Mission control on http://127.
 
 # OPTIONAL, "with the simulator": these need a Linux machine that runs Gazebo + PX4 over ssh (BOX=user@host, see docs/simulator.md).
 # the real brains flying real PX4 SITL drones on that machine (bc world): `pixi run swarm-box up|down|status|ui` (docs/brain.md)
-swarm-box = { cmd = "bash scripts/swarm-box.sh", description = "With the simulator (optional): the real brains flying PX4 SITL drones on the Linux machine, needs BOX=user@host (up, down, status, ui)" }
+swarm-box = { cmd = "bash scripts/swarm-box.sh", description = "[GPU box] With the simulator (optional): the real brains flying PX4 SITL drones on the Linux machine, needs BOX=user@host (up, down, status, ui)" }
 # the live boat detector of drone 1 in Rerun; the node runs on the simulator machine
 # (ssh "$BOX" "${RII_DETECTOR_DIR:-rii-detector}/live/run.sh start"; docs/detector.md, "Live")
-live-view = { cmd = "bash -c 'rerun --connect rerun+http://${RII_BOX_HOST:?set RII_BOX_HOST to the host of the simulator machine}:9877/proxy'", description = "With the simulator (optional): the live boat detector of drone 1 in Rerun; needs RII_BOX_HOST (the simulator machine)" }
+live-view = { cmd = "bash -c 'rerun --connect rerun+http://${RII_BOX_HOST:?set RII_BOX_HOST to the host of the simulator machine}:9877/proxy'", description = "[GPU box] With the simulator (optional): the live boat detector of drone 1 in Rerun; needs RII_BOX_HOST (the simulator machine)" }
 
 # The PX4 autopilot, built from a pinned release tag for software-in-the-loop (nightly-sitl.yml, scripts/sitl-px4-build.sh).
 # A separate environment on purpose: the default one (Rust, Python, Rerun) has no use for a C++ toolchain, and the
