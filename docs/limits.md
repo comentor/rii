@@ -59,4 +59,6 @@ The README has the short form of this table (Part, Real, Simulated or not run). 
 | Aircraft, camera, flight controller | | PX4 SITL and Gazebo, optional, on a Linux GPU machine | | | any real one |
 | Compatibility gate | the check | | faked device facts | tests only | a real Jetson |
 
+The first screenshot in the README is of an earlier `demo-three` with a stand-in brain, so its numbers differ from today's. In its rollout #4 the canary d1 read `false_alarms` 13.3, over its bound in `payloads/fleet-policy.toml`.
+
 More limits of the fleet manager itself (clocks, disk, memory): `rii.md`, "Known limits". Of the brain: `brain.md`, "Known gaps". Of the detector: `detector.md`, "Not verified".

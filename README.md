@@ -2,27 +2,23 @@
 
 [![Test](https://github.com/comentor/rii/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/comentor/rii/actions/workflows/test.yml)
 
-rii is a simulation-only experiment in delivering software and models safely to a fleet of robots. rii is a fleet manager for simulated drones: an agent on every device and a CLI on the operator's machine deliver releases in waves, with a pre-flight in a twin, a canary, health gates and a rollback.
-
-The problem it works on: the code, the models and the environments on many machines, any of which may be in the air, have
-to be updated without breaking the fleet. rii does it in waves: a pre-flight in a fast simulation, a canary, health gates
-and a rollback.
+rii is a simulation-only experiment in delivering software and models safely to a fleet of robots. The problem: the code, the
+models and the environments on many machines, any of which may be in the air, have to be updated without breaking the fleet.
+rii is a fleet manager for simulated drones: an agent on every device and a CLI on the operator's machine deliver releases in
+waves, with a pre-flight in a twin, a canary, health gates and a rollback.
 
 The scenario is civilian: four simulated drones patrol Nanaimo harbour (British Columbia), look for boats and share
 sectors among themselves, the kind of task used for coastal safety, inspection, and search and rescue. No aircraft,
 camera or footage is real.
 
-![How a release gets from the operator's laptop to the drones: laptop, hubs, drones, twin, optional PX4 and Gazebo; real software in blue, simulated parts in orange](docs/img/architecture.svg)
+![How a release gets from the operator's laptop to the drones: laptop, hubs, drones, twin, optional PX4; real software in blue, simulated parts in orange](docs/img/architecture.svg)
 
-The parts of the system and how they talk. Blue is real software, orange is simulated (the twin, the drone's body and world, and the optional PX4 and Gazebo).
+The parts of the system and how they talk. Blue is real software, orange is simulated (the twin, the drone's body and world, and the optional PX4 autopilot).
 
 ![Mission control: the Nanaimo map with the four drones and their sectors, the six devices, and rollout #4 rolled back by its canary](docs/img/mission-control.jpg)
 
-Mission control (`pixi run ui`) after four rollouts of an earlier `demo-three` with a stand-in brain, so its numbers differ from
-today's. In rollout #4 the canary d1 found its health red under a new model (`false_alarms` 13.3, over its bound in `payloads/fleet-policy.toml`) and went back
-to its previous release by itself. The map is a replay of a twin run and says so. Contains information licensed under the Open
-Government Licence - Canada. Contains information licenced under the Open Government Licence - Nanaimo. Contains modified
-Copernicus Sentinel data 2025.
+Mission control (`pixi run ui`) in an earlier `demo-three`: in rollout #4 the canary d1 found its health red under a new model
+and went back to its previous release by itself. The map is a replay of a twin run and says so.
 
 ![The whole demo-three on mission control, 8 times faster: seven rollouts, their verdicts in the history, the drones in flight](docs/img/demo-three.webp)
 
@@ -30,12 +26,12 @@ The whole `demo-three` on today's tree, recorded from mission control in a headl
 (about 9 minutes in 70 s): the seven rollouts get their verdicts in the history, and the drones fly live over Zenoh. From the
 environment layer on, the log panel is covered: it prints local paths.
 
-Contains information licensed under the Open Government Licence - Canada. Contains information licenced under the Open
+Map attribution for both pictures: contains information licensed under the Open Government Licence - Canada. Contains information licenced under the Open
 Government Licence - Nanaimo. Contains modified Copernicus Sentinel data 2025.
 
 ## Run the demo (the first build plus about 9 minutes)
 
-You need [pixi](https://pixi.sh) 0.84.2 or newer (CI uses 0.86.0), a network for the first run, and macOS on Apple silicon
+You need [pixi](https://pixi.sh) 0.84.2 or newer (CI uses 0.86.0), a network for the first run (it downloads the environments), and macOS on Apple silicon
 or Linux on x86-64 (the two systems CI tests on). On Linux a C compiler and linker (`build-essential`) are also needed.
 No GPU is needed.
 
@@ -48,13 +44,15 @@ pixi run demo-three down # stops the agents
 pixi run ui --fresh      # the same kind of fleet on a map, with a replay of a twin run
 ```
 
-The first build compiles the Rust workspace (several minutes; network needed). `pixi run rii preflight` is the quickest
-thing that shows real work: it flies the candidate release in the twin, seed by seed, and prints a verdict for each seed
-(`rii preflight` in [`docs/rii.md`](docs/rii.md)). `brain-v3` is the demo's deliberately bad release (`docs/limits.md`), so all three seeds come out RED and
-the line below the table names the first red run, which is why a rollout of it would not start. `demo-three` then takes about 9 minutes. It prints a table of the verdict each rollout got against
-the one expected, and exits 1 if any differs; CI runs it on every push, on both systems (the badge above). Records of five rollouts of an earlier run
-(433 s, before the model packages: a model file instead of a package) are in [`docs/evidence/demo-three/`](docs/evidence/demo-three);
-the other two and the logs hold a home directory path and are not published.
+The first build compiles the Rust workspace (several minutes). Then:
+
+- `pixi run rii preflight` flies the candidate release in the twin, seed by seed, and prints a verdict per seed (`rii preflight`
+  in [`docs/rii.md`](docs/rii.md)). `brain-v3` is the demo's deliberately bad release (`docs/limits.md`), so all three seeds come
+  out RED and the last lines name the first red run: a rollout of it would not start. It takes about a second.
+- `demo-three` takes about 9 minutes. It prints a table of the verdict each rollout got against the one expected, and exits 1 if
+  any differs. CI runs it on every push, on both systems (the badge above).
+- Records of five rollouts of an earlier run (433 s, before the model packages: a model file instead of a package) are in
+  [`docs/evidence/demo-three/`](docs/evidence/demo-three); the other two and the logs hold a home directory path and are not published.
 
 What is real and what is not:
 

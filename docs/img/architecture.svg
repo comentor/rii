@@ -42,14 +42,20 @@
   <text class="l" x="52" y="290">the CLI runs the pre-flight in it</text>
 
   <!-- hubs -->
-  <rect class="real" x="415" y="90" width="150" height="76" rx="6"/>
-  <text class="t" x="427" y="112">Hub 1</text>
-  <text class="s" x="427" y="130">stores releases and</text>
-  <text class="s" x="427" y="146">models, hands them out</text>
-  <rect class="real" x="415" y="186" width="150" height="76" rx="6"/>
-  <text class="t" x="427" y="208">Hub 2</text>
-  <text class="s" x="427" y="226">the same, a second</text>
-  <text class="s" x="427" y="242">copy for the drones</text>
+  <rect class="real" x="415" y="90" width="150" height="88" rx="6"/>
+  <text class="t" x="427" y="112">Hub 1 (hub-beach)</text>
+  <text class="s" x="427" y="130">keeps releases, models,</text>
+  <text class="s" x="427" y="146">desired state, reports;</text>
+  <text class="s" x="427" y="162">home hub of d1 and d2</text>
+  <rect class="real" x="415" y="198" width="150" height="88" rx="6"/>
+  <text class="t" x="427" y="220">Hub 2 (hub-hill)</text>
+  <text class="s" x="427" y="238">keeps releases, models,</text>
+  <text class="s" x="427" y="254">desired state, reports;</text>
+  <text class="s" x="427" y="270">home hub of d3 and d4</text>
+  <text class="s" x="415" y="312">A drone fetches from its home</text>
+  <text class="s" x="415" y="327">hub, and from the other one if</text>
+  <text class="s" x="415" y="342">that fails. Hubs do not talk to</text>
+  <text class="s" x="415" y="357">each other.</text>
 
   <!-- drone -->
   <rect class="real" x="695" y="90" width="210" height="52" rx="6"/>
@@ -66,12 +72,13 @@
   <text class="s" x="707" y="342">kinematic body, simulated wind</text>
 
   <!-- PX4 and Gazebo -->
-  <rect class="sim" x="1000" y="130" width="170" height="130" rx="8" stroke-dasharray="6 4"/>
-  <text class="t" x="1014" y="156">PX4 SITL</text>
-  <text class="t" x="1014" y="176">and Gazebo</text>
-  <text class="s" x="1014" y="200">optional: flight controller</text>
-  <text class="s" x="1014" y="216">and world, on a Linux</text>
-  <text class="s" x="1014" y="232">machine with a GPU</text>
+  <rect class="sim" x="1000" y="115" width="170" height="160" rx="8" stroke-dasharray="6 4"/>
+  <text class="t" x="1014" y="141">PX4 autopilot</text>
+  <text class="s" x="1014" y="165">optional, simulated:</text>
+  <text class="s" x="1014" y="181">SIH in the nightly CI</text>
+  <text class="s" x="1014" y="197">(no Gazebo, no GPU), or</text>
+  <text class="s" x="1014" y="213">SITL with Gazebo on a</text>
+  <text class="s" x="1014" y="229">Linux machine with a GPU</text>
 
   <!-- arrows between groups -->
   <path class="ln" d="M300,108 L400,108" marker-end="url(#a)"/>
@@ -79,10 +86,10 @@
   <text class="l" x="308" y="98">and releases</text>
   <text class="l" x="308" y="132">HTTPS with</text>
   <text class="l" x="308" y="148">mutual TLS</text>
-  <path class="ln" d="M680,230 L580,230" marker-end="url(#a)"/>
-  <text class="l" x="590" y="190">drones pull</text>
-  <text class="l" x="590" y="258">HTTPS with</text>
-  <text class="l" x="590" y="274">mutual TLS</text>
+  <path class="ln" d="M680,188 L580,188" marker-end="url(#a)"/>
+  <text class="l" x="590" y="170">drones pull</text>
+  <text class="l" x="590" y="208">HTTPS with</text>
+  <text class="l" x="590" y="224">mutual TLS</text>
   <path class="ln" d="M1000,195 L920,195" marker-start="url(#a)" marker-end="url(#a)"/>
   <text class="l" x="934" y="181">MAVLink</text>
 
