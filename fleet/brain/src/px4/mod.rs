@@ -37,7 +37,7 @@ use anyhow::{Context, Result};
 use geo::Bay;
 use mavlink::dialects::common::*;
 use mavlink::{MavConnection, MavHeader};
-use patrol_core::{energy_used, Body, Command, Params, Site};
+use patrol_core::{energy_used, Body, Command, LandProfile, Params, Site};
 use std::net::UdpSocket;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -109,6 +109,23 @@ pub struct Heard {
     pub acks: Vec<(MavCmd, MavResult)>,
     /// Messages heard per kind since the last trace line: HEARTBEAT, LOCAL_POSITION_NED, GLOBAL_POSITION_INT, BATTERY_STATUS, EXTENDED_SYS_STATE.
     pub counts: [u32; 5],
+    /// What PX4 answered to PARAM_REQUEST_READ for [`LAND_PARAMS`].
+    pub params: std::collections::BTreeMap<String, f32>,
+}
+
+/// The PX4 parameters that make up how it lands (v1.17): the descent speed above `MPC_LAND_ALT1`, the two altitudes
+/// between which it slows in a straight line, the speed below the second, and how long the land detector waits.
+/// The second field is PX4's documented default, used for a parameter PX4 does not answer.
+pub const LAND_PARAMS: [(&str, f32); 5] = [("MPC_Z_VEL_MAX_DN", 1.5), ("MPC_LAND_ALT1", 10.0), ("MPC_LAND_ALT2", 5.0), ("MPC_LAND_SPEED", 0.7), ("LNDMC_TRIG_TIME", 1.0)];
+/// Seconds without all of [`LAND_PARAMS`] after which the defaults stand for the missing ones, and say so.
+const PARAM_WAIT_S: f64 = 20.0;
+
+/// The landing profile of `answered` (name -> value), a default for each parameter missing from it.
+pub fn land_profile(answered: &std::collections::BTreeMap<String, f32>) -> LandProfile {
+    // a f32 off the wire, as the decimal it was set as (0.7 arrives as 0.699999988…)
+    let v = |i: usize| (*answered.get(LAND_PARAMS[i].0).unwrap_or(&LAND_PARAMS[i].1) as f64 * 1e4).round() / 1e4;
+    // PX4 itself never lands slower than it descends (mc_pos_control: MPC_LAND_SPEED = min(MPC_LAND_SPEED, MPC_Z_VEL_MAX_DN))
+    LandProfile { fast_ms: v(0), alt1: v(1), alt2: v(2), slow_ms: v(3).min(v(0)), settle_s: v(4) }
 }
 
 /// A HEARTBEAT of an autopilot (component 1): what tells the first PX4 on the link from a companion or a GCS.
@@ -156,6 +173,12 @@ impl Heard {
             MavMessage::EXTENDED_SYS_STATE(s) => self.landed_state = Some(s.landed_state),
             MavMessage::BATTERY_STATUS(b) if b.battery_remaining >= 0 => self.battery_pct = Some(b.battery_remaining),
             MavMessage::SYS_STATUS(s) if s.battery_remaining >= 0 && self.battery_pct.is_none() => self.battery_pct = Some(s.battery_remaining),
+            MavMessage::PARAM_VALUE(v) if v.param_value.is_finite() => {
+                let name: String = v.param_id.iter().take_while(|c| **c != 0).map(|c| *c as char).collect();
+                if LAND_PARAMS.iter().any(|(n, _)| *n == name) {
+                    self.params.insert(name, v.param_value);
+                }
+            }
             MavMessage::COMMAND_ACK(a) => {
                 self.acks.retain(|(c, _)| *c != a.command);
                 self.acks.push((a.command, a.result));
@@ -221,6 +244,11 @@ pub struct Px4 {
     streamed: u32,
     last_hb: f64,
     last_ask: f64,
+    /// When the landing parameters were last asked for; when the wait for them began (the link's first message).
+    last_param_ask: f64,
+    param_wait_since: Option<f64>,
+    /// Where the landing profile stands: None until said once, then `true` = read from PX4, `false` = defaults for some.
+    landing_said: Option<bool>,
     /// How the two commands that engage OFFBOARD (the mode, then arming) are going: [`Ask`].
     ask_mode: Ask,
     ask_arm: Ask,
@@ -363,6 +391,9 @@ impl Px4 {
             streamed: 0,
             last_hb: f64::NEG_INFINITY,
             last_ask: f64::NEG_INFINITY,
+            last_param_ask: f64::NEG_INFINITY,
+            param_wait_since: None,
+            landing_said: None,
             ask_mode: Ask::NEW,
             ask_arm: Ask::NEW,
             last_problem: None,
@@ -551,6 +582,11 @@ impl Px4 {
 }
 
 impl Vehicle for Px4 {
+    /// PX4's own landing, from its parameters (the defaults, until they are read): the kinematic descent speed is not PX4's.
+    fn landing_profile(&self) -> Option<LandProfile> {
+        Some(land_profile(&self.heard.params))
+    }
+
     fn state(&self) -> VehicleState {
         let wall = (self.wall)();
         let pos = self.site_pos();
@@ -608,6 +644,29 @@ impl Vehicle for Px4 {
             }
             if self.heard.origin.is_none() {
                 self.command(MavCmd::MAV_CMD_REQUEST_MESSAGE, [49.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+            }
+        }
+
+        // How PX4 lands: ask for the parameters until they are all answered (once a second), say what the forecast of the
+        // way home will use, and after PARAM_WAIT_S say that PX4's documented defaults stand for what it did not answer.
+        if self.heard.sysid.is_some() {
+            let since = *self.param_wait_since.get_or_insert(wall);
+            let missing: Vec<&str> = LAND_PARAMS.iter().map(|(n, _)| *n).filter(|n| !self.heard.params.contains_key(*n)).collect();
+            if !missing.is_empty() && wall - self.last_param_ask >= 1.0 {
+                self.last_param_ask = wall;
+                for name in &missing {
+                    let mut id = [0u8; 16];
+                    id[..name.len()].copy_from_slice(name.as_bytes());
+                    let (target_system, target_component) = (self.target(), 1);
+                    self.send(MavMessage::PARAM_REQUEST_READ(PARAM_REQUEST_READ_DATA { param_index: -1, target_system, target_component, param_id: id.into() }));
+                }
+            }
+            let state = if missing.is_empty() { Some(true) } else if wall - since >= PARAM_WAIT_S { Some(false) } else { None };
+            if state.is_some() && state != self.landing_said {
+                self.landing_said = state;
+                let l = land_profile(&self.heard.params);
+                let line = if missing.is_empty() { format!("landing profile read from PX4: {l:?}") } else { format!("PX4 did not answer {missing:?}; its documented defaults stand for them: {l:?}") };
+                eprintln!("px4 d{}: {line}", self.id);
             }
         }
 

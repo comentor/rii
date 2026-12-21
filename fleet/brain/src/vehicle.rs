@@ -3,7 +3,7 @@
 //! (a PX4 autopilot over MAVLink).
 
 use anyhow::{Context, Result};
-use patrol_core::{Body, Command, Params, Site};
+use patrol_core::{Body, Command, LandProfile, Params, Site};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -66,6 +66,10 @@ pub trait Vehicle: Send {
     }
     /// The wind the vehicle measures, if it measures one (the air's velocity, site frame).
     fn measured_wind(&self) -> Option<[f64; 2]> {
+        None
+    }
+    /// How the autopilot lands, if the vehicle knows (PX4: read from its parameters). None: it descends at `Params::descend_ms`.
+    fn landing_profile(&self) -> Option<LandProfile> {
         None
     }
     /// A person takes the drone over (true) or gives it back (false): the kinematic backend's

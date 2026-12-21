@@ -892,3 +892,72 @@ fn land_here_sends_nav_land_where_the_drone_is_and_asks_again_if_it_did_not_take
     let (_, out) = step(&f, &mut v, &Command::LandHere);
     assert!(commands(&out).iter().any(|(k, _)| *k == MavCmd::MAV_CMD_NAV_LAND), "asked again after a while");
 }
+
+/// PX4's answer to a PARAM_REQUEST_READ.
+fn param_value(name: &str, v: f32) -> MavMessage {
+    let mut id = [0u8; 16];
+    id[..name.len()].copy_from_slice(name.as_bytes());
+    MavMessage::PARAM_VALUE(PARAM_VALUE_DATA { param_value: v, param_count: 1000, param_index: 0, param_id: id.into(), param_type: MavParamType::MAV_PARAM_TYPE_REAL32 })
+}
+
+#[test]
+fn the_landing_parameters_are_asked_for_read_from_px4_and_reach_the_way_home_forecast() {
+    use crate::drone::{DroneCfg, DroneCore};
+    use patrol_core::{Logic, OwnState};
+
+    let (f, px4) = Fake::new();
+    let params = Params { agl: 75.0, ..Params::default() };
+    let cfg = DroneCfg { id: 1, logic: Logic::V2StaleGreedy, params: params.clone(), wind: [0.0; 2], circle_s: 60.0, hub_charging: false, start_t: 0.0, release: None, backend: "px4", profile: None };
+    let mut core = DroneCore::new(cfg, site(), Box::new(px4), 0.0);
+    let own = OwnState { pos: [15.0, 15.0, 75.0], battery: 0.5, landed: None, wind: [0.0; 2] };
+    let kinematic = core.brain.return_cost(&own, 0);
+
+    // PX4 heard: the five parameters are asked for, by name, from its autopilot component.
+    f.say();
+    core.tick(0.0, 0.1, vec![]);
+    f.tick(1.0);
+    f.say();
+    core.tick(1.0, 0.1, vec![]);
+    let asked: Vec<String> = f
+        .sent()
+        .iter()
+        .filter_map(|m| match m {
+            MavMessage::PARAM_REQUEST_READ(r) if r.param_index == -1 && r.target_component == 1 => Some(r.param_id.iter().take_while(|c| **c != 0).map(|c| *c as char).collect()),
+            _ => None,
+        })
+        .collect();
+    for (name, _) in LAND_PARAMS {
+        assert!(asked.iter().any(|a| a == name), "{name} not asked for: {asked:?}");
+    }
+    // Until PX4 answers, its documented defaults stand: already longer than the kinematic descent.
+    let by_default = core.brain.return_cost(&own, 0);
+    assert!(by_default > kinematic, "{by_default} vs {kinematic}");
+    let default_land = patrol_core::LandProfile::default().time(75.0);
+    assert!(((by_default - kinematic) * params.batt_s - (default_land - 75.0 / params.descend_ms)).abs() < 1e-6);
+
+    // It answers with another landing: a slow descent. That is what the forecast uses afterwards.
+    for (name, v) in [("MPC_Z_VEL_MAX_DN", 1.0), ("MPC_LAND_ALT1", 12.0), ("MPC_LAND_ALT2", 4.0), ("MPC_LAND_SPEED", 0.5), ("LNDMC_TRIG_TIME", 2.0)] {
+        f.push(param_value(name, v));
+    }
+    f.tick(0.1);
+    core.tick(1.2, 0.1, vec![]);
+    core.tick(1.3, 0.1, vec![]); // the profile is taken at the start of a step, after the step that read it
+    let read = patrol_core::LandProfile { fast_ms: 1.0, alt1: 12.0, alt2: 4.0, slow_ms: 0.5, settle_s: 2.0 };
+    assert_eq!(core.vehicle.landing_profile(), Some(read));
+    let slow = core.brain.return_cost(&own, 0);
+    assert!(((slow - kinematic) * params.batt_s - (read.time(75.0) - 75.0 / params.descend_ms)).abs() < 1e-6, "{slow} {kinematic}");
+    assert!(slow > by_default, "a slower PX4 landing costs more charge than its defaults");
+    assert!(core.events.iter().any(|e| e.kind == "energy.landing_profile"), "{:?}", core.events);
+}
+
+#[test]
+fn a_px4_that_does_not_answer_the_parameter_read_lands_by_its_documented_defaults_and_says_so() {
+    let (f, mut px4) = Fake::new();
+    f.say();
+    px4.poll(0.0);
+    f.tick(25.0);
+    f.say();
+    px4.poll(25.0);
+    assert_eq!(px4.landing_profile(), Some(patrol_core::LandProfile::default()));
+    assert_eq!(px4.landing_said, Some(false));
+}
